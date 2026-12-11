@@ -19,7 +19,7 @@
   * 后端 API (`sophora-api.service`) 与 Celery (`sophora-worker.service`) 均由 `systemd` 托管保活（配置 `Restart=always`）。
   * 修改后端代码或数据库迁移（`uv run alembic upgrade head`）后，**必须执行** `sudo systemctl restart sophora-api sophora-worker` 使变更生效（防止 Celery 残留旧内存代码）。
 * **Web 网关与静态托管 (`Caddy`)**：
-  * Caddy 配置文件 `/etc/caddy/Caddyfile`，自动处理 HTTPS，将 `/` 指向 `apps/web/dist` 静态文件，将 `/api/*` 与 `/openapi.json` 反向代理至用户指定的网站。
+  * Caddy 配置文件 `/etc/caddy/Caddyfile`，自动处理 HTTPS，将 `/` 指向 `apps/web/dist` 静态文件，将 `/api/*` 与 `/openapi.json` 反向代理至用户指定的网站。 `Caddyfile` 需同时为 MinIO 配置 HTTPS 反向代理至用户指定的网站。
 * **端到端全自动交付闭环（CRITICAL）**：
   * **一次全干完（No Half-Measures）**：接到开发任务后，必须从后端 API、数据库迁移到前端 UI 与联调**一气呵成全量实现**，禁止在完成一半时中途停顿向用户索要“是否继续”的确认；遇到报错自行排查修复直至全链路跑通。
   * **标准验收与自动 Commit 流水线**：每次完成一个任务/模块后，必须按序自动执行以下全部动作后方可汇报完成：

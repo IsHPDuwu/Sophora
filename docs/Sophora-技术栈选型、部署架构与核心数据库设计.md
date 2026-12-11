@@ -1,6 +1,6 @@
 # 槐序（Sophora Press）— 技术栈选型、部署架构与核心数据库设计
 
-> **文档说明**：本文档为「槐序（Sophora Press）」的研发与运维专用技术规格书，与面向编辑部成员的业务方案文档保持独立。
+> **文档说明**：本文档为「槐序（Sophora Press）」（《槐霁暇志》等刊物编辑部全流程协作工作台）的研发与运维专用技术规格书，与面向编辑部成员的业务方案文档保持独立。
 
 ## 1. 全栈技术选型清单（Tech Stack）
 
@@ -12,7 +12,7 @@
 
 * **样式与组件库**：**Tailwind CSS v4 + Shadcn UI (Radix Primitives)**（支持暗色模式切换、高密度数据工作台布局）。
 
-* **状态管理与数据请求**：**TanStack Query (React Query)**（处理缓存、乐观更新与轮询任务状态） + **Zustand**（管理在线看样器缩放比例、画笔工具、叠图透明度等本地交互状态）。
+* **状态管理与数据请求**：**TanStack Query (React Query)**（处理缓存、乐观更新与轮询任务状态） + **Zustand**（管理在线看样器缩放比例、画笔工具、叠图透明度及当前选中的刊物工作空间 `web`）。
 
 * **核心业务交互组件**：
 
@@ -40,7 +40,10 @@
 
 * **无损合刊与印前 Box 操作**：**pikepdf**（基于 QPDF，无损合并 PDF、操作 `TrimBox`/`BleedBox`、写入侧边栏书签 Outline，100% 保留 CMYK 色彩配置与矢量精度）。
 
-* **动态页码与自动目录生成**：**WeasyPrint**（用 HTML + CSS 渲染高精度目录页 PDF） + **ReportLab**（在指定坐标精准叠加全局连续页码与栏目眉题图层）。
+* **动态页码与自动目录生成（印前色彩与字体铁律）**：
+  * **组件选型**：**WeasyPrint**（HTML + CSS 渲染高精度目录页 PDF） + **ReportLab**（在指定坐标精准叠加全局连续页码与栏目眉题图层）。
+  * **字体挂载规范**：Linux 宿主机须在 `/usr/local/share/fonts/sophora/` 目录集中放置刊物授权的 `.ttf`/`.otf` 字体文件并执行 `fc-cache -fv`，确保 `WeasyPrint` 与 `ReportLab` 正确嵌入中文字体子集，杜绝缺字方块。
+  * **CMYK `K100` 纯单色黑铁律**：使用 `ReportLab` 注入全局页码、眉题及 `WeasyPrint` 生成目录文字时，**必须强制使用 CMYK 纯单色黑 `CMYKColor(0, 0, 0, 1)`（即 `K100`）**，严禁使用 RGB 默认黑色 `(0, 0, 0)`（防止转换为四色套印黑导致微字重影、被印厂拒收）。
 
 * **电子传阅版压缩**：**Ghostscript (`gs`)** 命令行封装（重采样图片至 150 DPI 并裁剪出血位）。
 
@@ -54,40 +57,46 @@
 
 * **对象存储**：**MinIO**（S3 协议兼容，支持前端直传 Presigned URL 分片上传大体积 `.indd` 打包文件，内置生命周期管理）。
 
-* **消息通知**：`httpx` 异步推送飞书 / 钉钉 / 企业微信 / Slack Webhook 卡片消息及 SMTP 邮件。
+## 2. 系统部署拓扑架构与认证安全设计
 
-## 2. 系统部署拓扑架构（Deployment Topology）
+### 2.1 部署拓扑（Deployment Topology）
 
-系统设计为**全容器化部署（Docker Compose）**，主服务全部运行在 Linux 服务器上；可选挂载一台 Windows 节点用于处理 `.indd` 源文件转换。
+系统设计为**全容器化底座 + 宿主机 `systemd` 托管直跑**，主服务全部运行在 Linux 服务器上；可选挂载一台 Windows 节点用于处理 `.indd` 源文件转换。
 
 ```text
                         ┌─────────────────────────────────────────┐
                         │           客户端浏览器 (React SPA)        │
                         └───────┬─────────────────────────┬───────┘
-                                │ HTTPS (API / SSE)       │ S3 Presigned URL (大文件直传/预览)
+                                │ HTTPS (API / SSE)       │ HTTPS Presigned URL (大文件直传/预览)
                                 ▼                         ▼
 ┌──────────────────────────────────────────────────────────────────────────────────────┐
-│  Linux 宿主机 (Docker Compose 网络环境 - sophora-press)                                │
+│  Linux 宿主机 (sophora-press)                                                         │
 │                                                                                      │
-│   ┌───────────────────────┐       ┌───────────────────────┐                          │
-│   │   Nginx / Caddy       │──────▶│   FastAPI Backend     │                          │
-│   │   (反向代理 & 静态托管)  │       │   (Uvicorn Workers)   │                          │
-│   └───────────────────────┘       └─────┬───────────┬─────┘                          │
-│                                         │           │                                │
-│               ┌─────────────────────────┘           └──────────────────┐             │
-│               ▼                                                        ▼             │
-│   ┌───────────────────────┐       ┌───────────────────────┐   ┌───────────────────┐  │
-│   │   PostgreSQL 16       │       │       Redis 7         │   │      MinIO        │  │
-│   │   (业务数据 + JSONB)    │       │  (Broker + 状态缓存)   │   │  (原稿/PDF/缩略图) │  │
-│   └───────────────────────┘       └───────────┬───────────┘   └─────────▲─────────┘  │
-│                                               │                         │            │
-│                         ┌─────────────────────┴──────────────┐          │            │
-│                         ▼                                    ▼          │            │
-│   ┌──────────────────────────────────────────┐   ┌──────────────────────┴─────────┐  │
-│   │  Celery Worker - Preflight & Sandbox     │   │  Celery Worker - Assembly      │  │
-│   │  • PyMuPDF 提取元数据/缩略图               │   │  • pikepdf 无损合刊与书签      │  │
-│   │  • 拉起隔离沙箱容器执行自定义校验脚本        │   │  • ReportLab 页码 / WeasyPrint │  │
-│   └──────────────────────────────────────────┘   └────────────────────────────────┘  │
+│   ┌───────────────────────────────────────────────┐                                  │
+│   │   Caddy (HTTPS 自动证书 & 统一反向代理网关)      │                                  │
+│   │   • /           ──▶ apps/web/dist 静态托管     │                                  │
+│   │   • /api/*      ──▶ 127.0.0.1:8000 (FastAPI)  │                                  │
+│   │   • S3 子域/路径 ──▶ 127.0.0.1:9000 (MinIO)    │                                  │
+│   └───────────────────────┬───────────────────────┴───────────────────────┐          │
+│                           ▼                                               ▼          │
+│   ┌───────────────────────────────┐                               ┌───────────────┐  │
+│   │   FastAPI Backend             │                               │     MinIO     │  │
+│   │   (systemd 保活, :8000)        │──────────────────────────────▶│ (Docker, :9000│  │
+│   └───────┬───────────────┬───────┘                               └───────▲───────┘  │
+│           │               │                                               │          │
+│           ▼               ▼                                               │          │
+│   ┌───────────────┐   ┌───────────────┐                                   │          │
+│   │ PostgreSQL 16 │   │    Redis 7    │                                   │          │
+│   │ (Docker)      │   │    (Docker)   │                                   │          │
+│   └───────────────┘   └───────┬───────┘                                   │          │
+│                               │                                           │          │
+│             ┌─────────────────┴───────────────────┐                       │          │
+│             ▼                                     ▼                       │          │
+│   ┌───────────────────────────────────┐   ┌───────────────────────────────┴───────┐  │
+│   │ Celery Worker - Preflight/Sandbox │   │ Celery Worker - Assembly              │  │
+│   │ • PyMuPDF 提取元数据/缩略图         │   │ • pikepdf 无损合刊与书签              │  │
+│   │ • 拉起隔离沙箱容器执行校验脚本       │   │ • ReportLab (K100) / WeasyPrint       │  │
+│   └───────────────────────────────────┘   └───────────────────────────────────────┘  │
 └───────────────────────────────────────────────┬──────────────────────────────────────┘
                                                 │ 仅监听 queue_indesign (可选挂载)
                                                 ▼
@@ -98,66 +107,94 @@
                         └──────────────────────────────────────────────────────────────┘
 ```
 
-### 2.1 沙箱执行安全隔离细节
+#### HTTPS 浏览器直传 MinIO 与 CORS 规范（防 Mixed Content 拦截）
+
+1. **必须经 Caddy 提供 HTTPS S3 入口**：由于前端工作台运行在 HTTPS 下，浏览器安全策略会严格拦截向明文 `http://...:9000` 发起的直传请求（`Mixed Content` 报错）。必须在 `Caddyfile` 中配置独立的 HTTPS 反向代理入口（如 `https://s3.你的域名` 反代至 `127.0.0.1:9000`），并将 `.env` 中的 `S3_PUBLIC_ENDPOINT` 设为该 HTTPS 地址，供后端签发 Presigned URL。
+2. **CORS 跨域放行**：MinIO 服务端或桶级别需配置 `MINIO_API_CORS_ALLOW_ORIGIN`（或桶 CORS 策略），放行前端 Web 域名及 `PUT`、`POST`、`GET`、`HEAD` 方法与 `ETag` 响应头，确保大文件直传与分片上传顺畅完成。
+
+### 2.2 双层权限隔离与免登约稿认证体系（Auth & Multi-Publication）
+
+为兼顾多本刊物（如《槐霁暇志》正刊与特刊/兄弟刊物）的业务数据隔离与内部编辑部的轻量管理，系统采用**“系统级超管 + 刊物工作空间（Publication）成员角色映射”**双层权限架构：
+
+1. **首个超管引导（Bootstrap）**：后端启动时若检测到 `users` 表为空，自动读取 `.env` 中的 `INITIAL_SUPER_ADMIN_USER` 与 `INITIAL_SUPER_ADMIN_PASSWORD` 初始化系统级超级管理员账号。
+2. **双 Token 鉴权**：内部成员登录采用 `Access Token (JWT, 15min)` + `HttpOnly Secure Cookie Refresh Token (7d)`；所有涉及刊物业务的请求均需在 Header 中携带 `X-Publication-ID`，后端依赖注入中间件自动校验当前用户是否为该刊物成员（或系统超管），从底层阻断跨刊物越权访问。
+3. **外部作者免注册约稿链接（Magic Upload Token）**：内部成员由超管或刊物主编在后台直接创建账号；外部作者无需注册账号，责编在指定刊物下生成带有效期的 `Magic Token` 约稿链接（支持一次性投稿或退修后凭同一链接上传修订版）。
+
+### 2.3 沙箱执行安全隔离细节
 
 1. **数据剥离原则（Zero-File-Access）**：沙箱容器**不挂载**宿主机磁盘，也不连接 MinIO 或数据库。主 Worker 先用 `PyMuPDF` / `python-docx` 将待检文件解析为纯 JSON 结构的 `target` 字典，通过标准输入（`stdin`）或内存临时卷传给沙箱。
-
 2. **AST 静态检查白名单**：管理员在网页端保存脚本时，后端解析 AST 语法树，任何 `Import` / `ImportFrom` 节点若不在白名单 `{"re", "math", "datetime", "json", "statistics", "collections", "itertools"}` 内，或调用 `eval`、`exec`、`open`、`__import__`，直接拒绝保存。
-
-3. **资源熔断**：沙箱容器固定启动参数 `--network none --read-only --memory 256m --cpus 0.5`，外部守护协程设置 `timeout=5.0s`，超时立即触发 `SIGKILL` 并返回超时异常提示。
+3. **运行时资源熔断**：沙箱容器固定启动参数 `--network none --read-only --memory 256m --cpus 0.5`，外部守护协程设置 `timeout=5.0s`，超时立即触发 `SIGKILL` 并返回超时异常提示。
 
 ## 3. 核心数据库表结构设计（PostgreSQL 16）
 
-数据库共划分为**五大表组（12 张核心表）**，兼顾严谨的关系约束与 `JSONB` 的灵活扩展性。
+数据库共划分为**五大表组（15 张核心表）**，通过 `publication_id` 实现多刊物工作空间彻底隔离，并利用 `JSONB` 支撑灵活的版面属性与动态沙箱体检报告。
 
-### 3.1 用户、资产库与公共母版（3 张表）
+### 3.1 用户、多刊物工作空间与公共资产库（5 张表）
 
-#### 1. `users`（用户与角色权限表）
+#### 1. `users`（全站用户账号表）
 
 | 字段名 | 类型 | 约束 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `id` | `UUID` | PK | 用户唯一标识 |
 | `username` | `VARCHAR(64)` | UNIQUE, NOT NULL | 登录账号 |
 | `display_name` | `VARCHAR(64)` | NOT NULL | 署名/显示名称（用于自动生成版权页名单） |
-| `email` | `VARCHAR(128)` | UNIQUE | 邮箱（用于通知提醒） |
+| `email` | `VARCHAR(128)` | UNIQUE, NULL | 邮箱（用于通知提醒） |
 | `password_hash` | `VARCHAR(255)` | NOT NULL | Argon2 密码哈希 |
-| `role` | `VARCHAR(32)` | NOT NULL | 枚举：`chief_editor`（主编）, `text_editor`（责编）, `designer`（美编）, `proofreader`（校对）, `author`（作者） |
+| `is_super_admin` | `BOOLEAN` | DEFAULT FALSE | **系统级超级管理员**：可创建新刊物、管理全站账号与全局系统设置 |
 | `is_active` | `BOOLEAN` | DEFAULT TRUE | 账号启用状态 |
 | `created_at` | `TIMESTAMPTZ` | DEFAULT NOW() | 创建时间 |
 
-#### 2. `public_assets`（公共母版与视觉资产库）
+#### 2. `publications`（刊物工作空间主表）
+
+| 字段名 | 类型 | 约束 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `id` | `UUID` | PK | 刊物唯一标识（如《槐霁暇志》主刊） |
+| `slug` | `VARCHAR(64)` | UNIQUE, NOT NULL | URL 路由标识（如 `huaiji-xiazhi`） |
+| `name` | `VARCHAR(128)` | NOT NULL | 刊物全称（如“《槐霁暇志》”） |
+| `description` | `TEXT` | NULL | 刊物简介与定位说明 |
+| `default_width_mm` | `NUMERIC(6,2)` | DEFAULT 210.00 | 默认单页宽度（mm） |
+| `default_height_mm` | `NUMERIC(6,2)` | DEFAULT 297.00 | 默认单页高度（mm） |
+| `default_bleed_mm` | `NUMERIC(4,2)` | DEFAULT 3.00 | 默认出血位（mm） |
+| `is_archived` | `BOOLEAN` | DEFAULT FALSE | 是否已停刊归档 |
+| `created_by` | `UUID` | FK -> `users.id` | 创建该刊物的超级管理员 |
+| `created_at` | `TIMESTAMPTZ` | DEFAULT NOW() | 创建时间 |
+
+#### 3. `publication_members`（刊物成员与角色权限映射表）
+
+| 字段名 | 类型 | 约束 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `id` | `UUID` | PK | 映射记录 ID |
+| `publication_id` | `UUID` | FK -> `publications.id` | 所属刊物工作空间 |
+| `user_id` | `UUID` | FK -> `users.id` | 成员用户 ID（`UNIQUE(publication_id, user_id)`） |
+| `roles` | `JSONB` | NOT NULL | 在该刊物担任的角色数组（支持一人兼多岗）：`["chief_editor", "text_editor", "designer", "proofreader"]` |
+| `joined_at` | `TIMESTAMPTZ` | DEFAULT NOW() | 加入该刊物时间 |
+
+#### 4. `public_assets`（公共母版与视觉资产库）
 
 | 字段名 | 类型 | 约束 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `id` | `UUID` | PK | 资产 ID |
+| `publication_id` | `UUID` | FK -> `publications.id`, NULL | 所属刊物 ID（为 `NULL` 时表示超管发布的全站通用母版/字体包） |
 | `category` | `VARCHAR(32)` | NOT NULL | 枚举：`indesign_template`（母版）, `font_pack`（授权字体包）, `graphic_element`（视觉装饰元素） |
 | `name` | `VARCHAR(128)` | NOT NULL | 资产名称（如“2026标准内芯母版.idml”） |
 | `description` | `TEXT` | NULL | 适用栏目与使用说明 |
 | `file_key` | `VARCHAR(255)` | NOT NULL | MinIO 对象存储路径 |
 | `file_size` | `BIGINT` | NOT NULL | 文件大小（字节） |
 | `version_tag` | `VARCHAR(32)` | DEFAULT 'v1.0' | 母版版本号 |
-| `uploaded_by` | `UUID` | FK -> `users.id` | 上传管理员 |
+| `uploaded_by` | `UUID` | FK -> `users.id` | 上传人 |
 | `updated_at` | `TIMESTAMPTZ` | DEFAULT NOW() | 更新时间 |
 
-#### 3. `webhook_configs`（消息通知配置表）
-
-| 字段名 | 类型 | 约束 | 说明 |
-| :--- | :--- | :--- | :--- |
-| `id` | `UUID` | PK | 配置 ID |
-| `name` | `VARCHAR(64)` | NOT NULL | 通知渠道名称（如“槐霁编辑部飞书群”） |
-| `provider` | `VARCHAR(32)` | NOT NULL | 枚举：`feishu`, `dingtalk`, `wecom`, `slack`, `custom` |
-| `webhook_url` | `VARCHAR(512)` | NOT NULL | 回调地址 |
-| `subscribed_events` | `JSONB` | NOT NULL | 订阅事件数组（如 `["preflight_failed", "submission_rejected", "issue_assembled"]`） |
-| `is_active` | `BOOLEAN` | DEFAULT TRUE | 是否启用 |
 
 ### 3.2 自动化沙箱体检引擎（2 张表）
 
-#### 4. `preflight_rules`（Python 校验脚本库）
+#### 6. `preflight_rules`（Python 校验脚本库）
 
 | 字段名 | 类型 | 约束 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `id` | `UUID` | PK | 规则 ID |
-| `code` | `VARCHAR(64)` | UNIQUE, NOT NULL | 规则唯一标识码（如 `preset_anti_cross_image_read`） |
+| `publication_id` | `UUID` | FK -> `publications.id`, NULL | 所属刊物（`is_builtin = TRUE` 时为 `NULL`，全站所有刊物均可浏览并克隆） |
+| `code` | `VARCHAR(64)` | NOT NULL | 规则唯一标识码（如 `preset_anti_cross_image_read`） |
 | `name` | `VARCHAR(128)` | NOT NULL | 规则显示名称 |
 | `description` | `TEXT` | NULL | 规则校验逻辑说明 |
 | `target_type` | `VARCHAR(16)` | NOT NULL | 适用对象：`pdf`（版面交付物） 或 `doc`（上游文稿） |
@@ -168,34 +205,53 @@
 | `created_by` | `UUID` | FK -> `users.id`, NULL | 创建人 |
 | `updated_at` | `TIMESTAMPTZ` | DEFAULT NOW() | 最后修改时间 |
 
-#### 5. `preflight_profiles`（预检规则方案包）
+#### 7. `preflight_profiles`（预检规则方案包）
 
 | 字段名 | 类型 | 约束 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `id` | `UUID` | PK | 方案 ID（如“跨页外封专检方案”、“标准内页方案”） |
+| `publication_id` | `UUID` | FK -> `publications.id` | 所属刊物工作空间 |
 | `name` | `VARCHAR(128)` | NOT NULL | 方案名称 |
 | `target_type` | `VARCHAR(16)` | NOT NULL | `pdf` 或 `doc` |
 | `rules_binding` | `JSONB` | NOT NULL | 绑定的规则集合及覆写参数，例：`[{"rule_id": "...", "severity": "ERROR", "params": {"min_dpi": 300}}]` |
 | `created_at` | `TIMESTAMPTZ` | DEFAULT NOW() | 创建时间 |
 
-### 3.3 上游文稿初审与素材打包（3 张表）
+### 3.3 上游文稿初审、免登约稿与素材打包（4 张表）
 
-#### 6. `submissions`（投稿与文稿主表）
+#### 8. `submission_invites`（外部作者免注册约稿链接表）
+
+| 字段名 | 类型 | 约束 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `id` | `UUID` | PK | 邀请记录 ID |
+| `publication_id` | `UUID` | FK -> `publications.id` | 所属刊物工作空间 |
+| `token` | `VARCHAR(128)` | UNIQUE, NOT NULL | 高熵随机加密令牌（拼入免登投稿 URL） |
+| `invitee_name` | `VARCHAR(64)` | NULL | 约稿对象备注（如“特约作者-林先生”） |
+| `target_section` | `VARCHAR(64)` | NULL | 预设约稿栏目 |
+| `submission_id` | `UUID` | FK -> `submissions.id`, NULL | 首次投稿后绑定该稿件 ID（后续退修作者可凭同一链接直接上传 `v2`） |
+| `max_uses` | `INT` | DEFAULT 5 | 最大提交/修订次数上限 |
+| `used_count` | `INT` | DEFAULT 0 | 已使用次数 |
+| `expires_at` | `TIMESTAMPTZ` | NOT NULL | 链接过期时间 |
+| `created_by` | `UUID` | FK -> `users.id` | 生成链接的责编/主编 |
+| `created_at` | `TIMESTAMPTZ` | DEFAULT NOW() | 创建时间 |
+
+#### 9. `submissions`（投稿与文稿主表）
 
 | 字段名 | 类型 | 约束 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `id` | `UUID` | PK | 稿件 ID |
+| `publication_id` | `UUID` | FK -> `publications.id` | 所属刊物工作空间 |
 | `title` | `VARCHAR(255)` | NOT NULL | 稿件主标题 |
 | `subtitle` | `VARCHAR(255)` | NULL | 副标题 |
 | `author_name` | `VARCHAR(128)` | NOT NULL | 作者署名 |
-| `author_user_id` | `UUID` | FK -> `users.id`, NULL | 关联投稿人账号 |
+| `author_contact` | `VARCHAR(128)` | NULL | 作者联系方式（免登投稿时填写的邮箱/微信） |
+| `author_user_id` | `UUID` | FK -> `users.id`, NULL | 若为内部成员投稿则关联用户 ID |
 | `assigned_editor_id` | `UUID` | FK -> `users.id`, NULL | 负责初审的责任编辑 |
 | `status` | `VARCHAR(32)` | NOT NULL | 状态机：`draft`（草稿） -> `submitted`（待初审） -> `revision_needed`（退修中） -> `under_review`（审校中） -> `text_locked`（已定稿锁定） -> `rejected`（退稿） |
 | `current_version_id` | `UUID` | NULL | 指向最新文稿版本 |
 | `asset_package_key` | `VARCHAR(255)` | NULL | 定稿后自动生成的《排版素材包》ZIP 路径（MinIO） |
 | `created_at` | `TIMESTAMPTZ` | DEFAULT NOW() | 投稿时间 |
 
-#### 7. `submission_versions`（文稿修改历史版本表）
+#### 10. `submission_versions`（文稿修改历史版本表）
 
 | 字段名 | 类型 | 约束 | 说明 |
 | :--- | :--- | :--- | :--- |
@@ -208,10 +264,10 @@
 | `attachments_meta` | `JSONB` | DEFAULT '[]' | 配图元数据数组：`[{"filename": "fig1.jpg", "file_key": "...", "width": 3000, "height": 2000, "caption": "..."}]` |
 | `preflight_report` | `JSONB` | NULL | 文稿沙箱体检结果（字数、原图清晰度检查） |
 | `editor_notes` | `TEXT` | NULL | 本次修改或退修说明 |
-| `created_by` | `UUID` | FK -> `users.id` | 提交人 |
+| `created_by` | `UUID` | FK -> `users.id`, NULL | 提交人（免登作者提交时可为 `NULL`） |
 | `created_at` | `TIMESTAMPTZ` | DEFAULT NOW() | 提交时间 |
 
-#### 8. `submission_comments`（文稿审校批注表）
+#### 11. `submission_comments`（文稿审校批注表）
 
 | 字段名 | 类型 | 约束 | 说明 |
 | :--- | :--- | :--- | :--- |
@@ -226,13 +282,14 @@
 
 ### 3.4 刊期大纲、四类坑位与版面交付（3 张表）
 
-#### 9. `issues`（刊期主表）
+#### 12. `issues`（刊期主表）
 
 | 字段名 | 类型 | 约束 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `id` | `UUID` | PK | 刊期 ID |
-| `name` | `VARCHAR(128)` | NOT NULL | 刊期名称（如“《槐霁暇志》2026 冬季刊”） |
-| `issue_code` | `VARCHAR(32)` | UNIQUE, NOT NULL | 刊号编码（如 `VOL.12`） |
+| `publication_id` | `UUID` | FK -> `publications.id` | 所属刊物工作空间 |
+| `name` | `VARCHAR(128)` | NOT NULL | 刊期名称（如“2026 冬季刊”） |
+| `issue_code` | `VARCHAR(32)` | NOT NULL | 刊号编码（同一刊物内唯一，如 `VOL.12`） |
 | `status` | `VARCHAR(32)` | NOT NULL | 状态机：`planning`（筹划排期） -> `in_production`（排版审校中） -> `ready_to_publish`（待合刊签发） -> `archived`（已成刊归档） |
 | `page_width_mm` | `NUMERIC(6,2)` | DEFAULT 210.00 | 单页净尺寸宽度（mm） |
 | `page_height_mm` | `NUMERIC(6,2)` | DEFAULT 297.00 | 单页净尺寸高度（mm） |
@@ -242,7 +299,7 @@
 | `editorial_board_meta` | `JSONB` | DEFAULT '{}' | 本期编委会与版权页元数据（主编、责编、美编名单等） |
 | `created_at` | `TIMESTAMPTZ` | DEFAULT NOW() | 创建时间 |
 
-#### 10. `issue_slots`（刊期四类版面坑位表 —— 电子落版图核心表）
+#### 13. `issue_slots`（刊期四类版面坑位表 —— 电子落版图核心表）
 
 | 字段名 | 类型 | 约束 | 说明 |
 | :--- | :--- | :--- | :--- |
@@ -263,7 +320,7 @@
 | `computed_start_page` | `INT` | NULL | 落版图锁定后动态计算出的内芯起始物理页码 |
 | `current_delivery_id` | `UUID` | NULL | 指向最新一次上传的版面交付记录 |
 
-#### 11. `slot_deliveries` & `proofread_annotations`（版面多版本交付与坐标批注闭环）
+#### 14. `slot_deliveries` & `proofread_annotations`（版面多版本交付与坐标批注闭环）
 
 * **`slot_deliveries`（版面多版本交付表）**
 
@@ -298,7 +355,7 @@
 
 ### 3.5 成刊合成导出归档（1 张表）
 
-#### 12. `issue_exports`（整刊拼版导出历史表）
+#### 15. `issue_exports`（整刊拼版导出历史表）
 
 | 字段名 | 类型 | 约束 | 说明 |
 | :--- | :--- | :--- | :--- |
@@ -307,14 +364,15 @@
 | `version_label` | `VARCHAR(64)` | NOT NULL | 版本标签（如“一校清样合刊”、“最终印厂定稿”） |
 | `cover_print_pdf_key` | `VARCHAR(255)` | NULL | 独立跨页外封印刷级 PDF（含书脊与出血） |
 | `inner_print_pdf_key` | `VARCHAR(255)` | NOT NULL | 内芯印刷级 PDF（保留 3mm 出血、CMYK、已注入页码与目录） |
-| `digital_reader_pdf_key` | `VARCHAR(255)` | NOT NULL | 电子传阅一体化 PDF（含 C1\~C4、裁出血、150dpi 压缩与书签） |
+| `digital_reader_pdf_key` | `VARCHAR(255)` | NOT NULL | 电子传阅一体化 PDF（含 `C1~C4`、裁出血、150dpi 压缩与书签） |
 | `toc_snapshot` | `JSONB` | NOT NULL | 导出时刻的全刊目录与页码快照 |
 | `created_by` | `UUID` | FK -> `users.id` | 触发合成的主编 |
 | `created_at` | `TIMESTAMPTZ` | DEFAULT NOW() | 导出时间 |
 
 ## 4. 核心性能优化索引设计
 
-1. **`idx_issue_slots_flatplan`**：建立于 `issue_slots (issue_id, sort_order)`，保障主编打开电子落版图墙时，按页序毫秒级拉取全刊 40+ 个坑位状态与最新缩略图。
-2. **`idx_slot_deliveries_version`**：建立于 `slot_deliveries (slot_id, version_num DESC)`，支持审校界面秒级定位最新版本及相邻版本（如 `v1` vs `v2`）进行半透明叠图对比。
-3. **`idx_annotations_open_check`**：建立于 `proofread_annotations (delivery_id, status)`，合刊前一键检查全刊是否仍有未销项的 `open` 批注，防止漏改出刊。
-4. **`idx_preflight_rules_scope`**：建立于 `preflight_rules (target_type, is_builtin)`，规则管理台按适用对象分类加载预置模板与自定义克隆规则。
+1. **`idx_pub_members_lookup`**：建立于 `publication_members (user_id, publication_id)`，每次 API 请求鉴权时毫秒级判定用户所属刊物及岗位角色权限。
+2. **`idx_submissions_pub_status`**：建立于 `submissions (publication_id, status, created_at DESC)`，支撑各刊物投稿池按状态高速筛选与隔离查询。
+3. **`idx_issue_slots_flatplan`**：建立于 `issue_slots (issue_id, sort_order)`，保障主编打开电子落版图墙时，按页序毫秒级拉取全刊 40+ 个坑位状态与最新缩略图。
+4. **`idx_slot_deliveries_version`**：建立于 `slot_deliveries (slot_id, version_num DESC)`，支持审校界面秒级定位最新版本及相邻版本（如 `v1` vs `v2`）进行半透明叠图对比。
+5. **`idx_annotations_open_check`**：建立于 `proofread_annotations (delivery_id, status)`，合刊前一键检查全刊是否仍有未销项的 `open` 批注，防止漏改出刊。
