@@ -18,6 +18,7 @@ import { toast } from "sonner";
 import { apiClient, extractErrorMessage, type Schemas } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/lib/useIsMobile";
+import { registerSandboxPythonCompletions } from "@/features/preflight/registerSandboxCompletions";
 import { useActiveRoles, useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -464,6 +465,7 @@ export function PreflightStudioPage() {
           defaultLanguage="python"
           theme={resolvedTheme === "dark" ? "vs-dark" : "vs"}
           value={editorCode}
+          beforeMount={registerSandboxPythonCompletions}
           onChange={(val) => setEditorCode(val ?? "")}
           options={{
             readOnly: selectedRule.is_builtin || !isChief,
@@ -474,6 +476,8 @@ export function PreflightStudioPage() {
             scrollBeyondLastLine: false,
             wordWrap: "on",
             padding: { top: 12 },
+            suggestOnTriggerCharacters: true,
+            quickSuggestions: { other: true, comments: false, strings: false },
           }}
         />
       </div>
