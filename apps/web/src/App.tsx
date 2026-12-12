@@ -1,0 +1,110 @@
+import { useEffect, useState } from "react";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { Toaster } from "sonner";
+import { refreshAccessToken } from "@/lib/api";
+import { useAppStore } from "@/stores/appStore";
+import { AppShell } from "@/components/layout/AppShell";
+import { LoginPage } from "@/features/auth/LoginPage";
+import { DashboardFlatplanPage } from "@/features/dashboard/DashboardFlatplanPage";
+import { IssuesPage } from "@/features/issues/IssuesPage";
+import { SubmissionsPage } from "@/features/submissions/SubmissionsPage";
+import { PublicMagicSubmitPage } from "@/features/submissions/PublicMagicSubmitPage";
+import { PreflightStudioPage } from "@/features/preflight/PreflightStudioPage";
+import { PdfViewerPage } from "@/features/viewer/PdfViewerPage";
+import { AssemblyExportPage } from "@/features/assembly/AssemblyExportPage";
+import { AssetsHubPage } from "@/features/assets-hub/AssetsHubPage";
+import { SettingsPage } from "@/features/settings/SettingsPage";
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 15_000,
+      retry: 1,
+    },
+  },
+});
+
+function ProtectedRoute({ children }: { children: React.ReactNode }) {
+  const user = useAppStore((s) => s.user);
+  const accessToken = useAppStore((s) => s.accessToken);
+  if (!user || !accessToken) {
+    return <Navigate to="/login" replace />;
+  }
+  return <>{children}</>;
+}
+
+export function App() {
+  const theme = useAppStore((s) => s.theme);
+  const accessToken = useAppStore((s) => s.accessToken);
+  const [booting, setBooting] = useState(true);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", theme === "dark");
+  }, [theme]);
+
+  // Silently restore session from HttpOnly Refresh Token cookie on page load
+  useEffect(() => {
+    let active = true;
+    if (accessToken) {
+      setBooting(false);
+      return;
+    }
+    refreshAccessToken().finally(() => {
+      if (active) setBooting(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  if (booting) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background">
+        <div className="text-center space-y-2">
+          <div className="mx-auto h-10 w-10 rounded-xl bg-primary text-primary-foreground flex items-center justify-center font-editorial text-lg font-bold animate-pulse">
+            槐
+          </div>
+          <div className="text-xs text-muted-foreground">正在连接槐序工作台...</div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <QueryClientProvider client={queryClient}>
+      <BrowserRouter>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/submit/:token" element={<PublicMagicSubmitPage />} />
+          <Route
+            path="/viewer/:slotId"
+            element={
+              <ProtectedRoute>
+                <PdfViewerPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/"
+            element={
+              <ProtectedRoute>
+                <AppShell />
+              </ProtectedRoute>
+            }
+          >
+            <Route index element={<DashboardFlatplanPage />} />
+            <Route path="issues" element={<IssuesPage />} />
+            <Route path="submissions" element={<SubmissionsPage />} />
+            <Route path="preflight" element={<PreflightStudioPage />} />
+            <Route path="assembly" element={<AssemblyExportPage />} />
+            <Route path="assets" element={<AssetsHubPage />} />
+            <Route path="settings" element={<SettingsPage />} />
+          </Route>
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </BrowserRouter>
+      <Toaster richColors position="top-right" />
+    </QueryClientProvider>
+  );
+}
