@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as pdfjsLib from "pdfjs-dist";
 import { Stage, Layer, Rect, Text as KonvaText } from "react-konva";
@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { apiClient, extractErrorMessage } from "@/lib/api";
-import { cn, formatDateTime, SLOT_STATUS_META } from "@/lib/utils";
+import { cn, formatDateTime, formatSlotPageRange, getSlotPipelineStage } from "@/lib/utils";
 import { useActiveRoles, useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -40,6 +40,7 @@ interface DraftBox {
 
 export function PdfViewerPage() {
   const { slotId } = useParams<{ slotId: string }>();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const roles = useActiveRoles();
@@ -62,14 +63,17 @@ export function PdfViewerPage() {
     setViewerShowAnnotations,
   } = useAppStore();
 
+  const initialPage = Math.max(1, Number(searchParams.get("page") || 1) || 1);
+  const initialFinding =
+    searchParams.get("finding") !== null ? Number(searchParams.get("finding")) : null;
+
   const [selectedDeliveryId, setSelectedDeliveryId] = useState<string | null>(null);
   const [compareDeliveryId, setCompareDeliveryId] = useState<string>("");
-  const [pageNumber, setPageNumber] = useState(1);
+  const [pageNumber, setPageNumber] = useState(initialPage);
   const [numPages, setNumPages] = useState(1);
   const [canvasSize, setCanvasSize] = useState({ width: 600, height: 848 });
-  const [activeFindingIdx, setActiveFindingIdx] = useState<number | null>(null);
+  const [activeFindingIdx, setActiveFindingIdx] = useState<number | null>(initialFinding);
 
-  // Annotation drawing state (normalized [0,1])
   const [isDrawing, setIsDrawing] = useState(false);
   const [drawStart, setDrawStart] = useState<{ x: number; y: number } | null>(null);
   const [draftBox, setDraftBox] = useState<DraftBox | null>(null);
@@ -163,7 +167,7 @@ export function PdfViewerPage() {
     };
   }, [activeDelivery?.normalized_pdf_url, pageNumber, viewerZoom]);
 
-  // Render Diff Overlay comparison PDF version
+  // Render translucent Diff Overlay comparison PDF version
   useEffect(() => {
     let cancelled = false;
     const diffUrl = compareDelivery?.normalized_pdf_url;
@@ -218,6 +222,7 @@ export function PdfViewerPage() {
       setNewComment("");
       setViewerTool("pan");
       queryClient.invalidateQueries({ queryKey: ["delivery-annotations", activeDelivery?.id] });
+      queryClient.invalidateQueries({ queryKey: ["slot-detail", slotId] });
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
@@ -235,6 +240,8 @@ export function PdfViewerPage() {
       toast.success("批注状态已更新");
       queryClient.invalidateQueries({ queryKey: ["delivery-annotations", activeDelivery?.id] });
       queryClient.invalidateQueries({ queryKey: ["slot-detail", slotId] });
+      queryClient.invalidateQueries({ queryKey: ["issue-slots"] });
+      queryClient.invalidateQueries({ queryKey: ["issue-dashboard"] });
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
@@ -248,8 +255,10 @@ export function PdfViewerPage() {
       return data;
     },
     onSuccess: () => {
-      toast.success("已签发「可合刊」并归档源包");
+      toast.success("已签发版面过审（Approved）并永久归档源包");
       queryClient.invalidateQueries({ queryKey: ["slot-detail", slotId] });
+      queryClient.invalidateQueries({ queryKey: ["issue-slots"] });
+      queryClient.invalidateQueries({ queryKey: ["issue-dashboard"] });
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
@@ -263,7 +272,7 @@ export function PdfViewerPage() {
       if (error) throw new Error(extractErrorMessage(error));
     },
     onSuccess: () => {
-      toast.success("已重新提交无网 Docker 沙箱体检");
+      toast.success("已重新提交无网沙箱体检");
       queryClient.invalidateQueries({ queryKey: ["slot-detail", slotId] });
       queryClient.invalidateQueries({ queryKey: ["slot-deliveries", slotId] });
     },
@@ -310,40 +319,57 @@ export function PdfViewerPage() {
     suggestion?: string;
   }>;
 
+  const thumbs = (activeDelivery?.thumbnails_meta ?? []) as Array<{
+    page?: number;
+    url?: string;
+  }>;
+
   const pageFindings = findings.filter((f) => f.bbox && (f.page ?? 1) === pageNumber);
   const annotations = annotationsQuery.data ?? [];
   const pageAnnotations = annotations.filter((a) => a.page_number === pageNumber);
+  const unresolvedCount = annotations.filter((a) => a.status !== "verified").length;
+  const readyToApprove = Boolean(
+    activeDelivery?.preflight_passed && unresolvedCount === 0 && slotQuery.data?.status !== "approved"
+  );
+
   const slot = slotQuery.data;
-  const stMeta = slot ? (SLOT_STATUS_META[slot.status] ?? SLOT_STATUS_META.empty) : null;
+  const stage = slot ? getSlotPipelineStage(slot) : null;
 
   return (
-    <div className="h-[calc(100vh)] flex flex-col bg-background">
-      {/* Top Viewer Toolbar */}
-      <header className="h-14 px-4 border-b border-border bg-card flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
-          <Button variant="ghost" size="sm" onClick={() => navigate(-1)}>
+    <div className="h-screen flex flex-col bg-background overflow-hidden">
+      {/* Top Viewer Toolbar (52px) */}
+      <header className="h-[52px] px-4 border-b border-border bg-card flex items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <Button variant="ghost" size="sm" className="h-8 px-2" onClick={() => navigate(-1)}>
             <ArrowLeft className="h-4 w-4" /> 返回
           </Button>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="font-editorial font-bold text-sm truncate">
-                {slot?.section_name ?? "加载中..."}
-              </span>
-              {slot?.submission_title && (
-                <span className="text-xs text-muted-foreground truncate">
-                  《{slot.submission_title}》
-                </span>
+          {slot && (
+            <Badge variant="outline" className="font-mono text-[11px] shrink-0">
+              {formatSlotPageRange(slot)}
+            </Badge>
+          )}
+          <span className="font-editorial font-bold text-sm truncate">
+            {slot?.section_name ?? "加载中..."}
+          </span>
+          {slot?.submission_title && (
+            <span className="hidden lg:inline text-xs text-muted-foreground truncate">
+              《{slot.submission_title}》
+            </span>
+          )}
+          {stage && (
+            <span
+              className={cn(
+                "hidden sm:inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium shrink-0",
+                stage.badgeClass
               )}
-              {stMeta && (
-                <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", stMeta.badgeClass)}>
-                  {stMeta.label}
-                </span>
-              )}
-            </div>
-          </div>
+            >
+              <span className={cn("h-1.5 w-1.5 rounded-full", stage.dotClass)} />
+              {stage.label}
+            </span>
+          )}
         </div>
 
-        {/* Center Controls: Version / Diff / Zoom / Tool */}
+        {/* Center Controls: Version / Diff Overlay / Tool / Zoom / Page */}
         <div className="flex items-center gap-2 flex-wrap">
           <select
             value={activeDelivery?.id ?? ""}
@@ -365,12 +391,12 @@ export function PdfViewerPage() {
                 onChange={(e) => setCompareDeliveryId(e.target.value)}
                 className="text-xs bg-transparent focus:outline-none"
               >
-                <option value="">叠图对比: 关闭</option>
+                <option value="">叠图对比: 关</option>
                 {deliveries
                   .filter((d) => d.id !== activeDelivery?.id)
                   .map((d) => (
                     <option key={d.id} value={d.id}>
-                      叠加对比 v{d.version_num}
+                      对比 v{d.version_num}
                     </option>
                   ))}
               </select>
@@ -395,7 +421,9 @@ export function PdfViewerPage() {
               onClick={() => setViewerTool("pan")}
               className={cn(
                 "px-2.5 h-8 text-xs inline-flex items-center gap-1 cursor-pointer",
-                viewerTool === "pan" ? "bg-primary text-primary-foreground" : "bg-card hover:bg-secondary"
+                viewerTool === "pan"
+                  ? "bg-primary text-primary-foreground"
+                  : "bg-card hover:bg-secondary"
               )}
             >
               <MousePointer2 className="h-3.5 w-3.5" /> 浏览
@@ -411,7 +439,7 @@ export function PdfViewerPage() {
                     : "bg-card hover:bg-secondary"
                 )}
               >
-                <SquarePen className="h-3.5 w-3.5" /> 圈点批注
+                <SquarePen className="h-3.5 w-3.5" /> 拉框批注
               </button>
             )}
           </div>
@@ -425,7 +453,7 @@ export function PdfViewerPage() {
             >
               <ZoomOut className="h-3.5 w-3.5" />
             </Button>
-            <span className="text-xs font-mono w-11 text-center">
+            <span className="text-xs font-mono w-10 text-center">
               {Math.round(viewerZoom * 100)}%
             </span>
             <Button
@@ -468,6 +496,7 @@ export function PdfViewerPage() {
           <Button
             size="sm"
             variant="outline"
+            className="h-8"
             onClick={() => rerunPreflightMutation.mutate()}
             disabled={rerunPreflightMutation.isPending}
           >
@@ -476,19 +505,72 @@ export function PdfViewerPage() {
           {isChief && slot && slot.status !== "approved" && (
             <Button
               size="sm"
+              className={cn(
+                "h-8",
+                readyToApprove && "bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm"
+              )}
               onClick={() => approveMutation.mutate(!activeDelivery?.preflight_passed)}
               disabled={approveMutation.isPending}
             >
-              <CheckCircle2 className="h-3.5 w-3.5" /> 签发可合刊
+              <CheckCircle2 className="h-3.5 w-3.5" /> 签发版面过审
             </Button>
           )}
         </div>
       </header>
 
-      {/* Main Split Workspace */}
-      <div className="flex-1 min-h-0 flex">
-        {/* Left PDF + Konva Canvas */}
-        <div className="flex-1 overflow-auto flatplan-grid p-6 flex flex-col items-center">
+      {/* Three-Column Immersive Workspace: Left 160px Thumbs | Center Canvas | Right 340px Panel */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        {/* Left 160px Page Thumbnails Strip */}
+        <aside className="w-[160px] shrink-0 border-r border-border bg-card/70 overflow-y-auto p-2.5 space-y-2.5">
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground px-1">
+            版面缩略图 ({numPages}P)
+          </div>
+          {Array.from({ length: numPages }, (_, i) => i + 1).map((pNum) => {
+            const th = thumbs.find((t) => (t.page ?? 0) === pNum) ?? thumbs[pNum - 1];
+            const pErrs = findings.filter(
+              (f) => f.level === "ERROR" && (f.page ?? 1) === pNum
+            ).length;
+            const pAnns = annotations.filter(
+              (a) => a.page_number === pNum && a.status !== "verified"
+            ).length;
+            return (
+              <button
+                key={pNum}
+                type="button"
+                onClick={() => setPageNumber(pNum)}
+                className={cn(
+                  "w-full rounded-lg border p-1.5 text-left transition-all cursor-pointer space-y-1",
+                  pageNumber === pNum
+                    ? "border-primary bg-accent/60 ring-1 ring-primary"
+                    : "border-border bg-background/60 hover:border-primary/40"
+                )}
+              >
+                <div className="aspect-[210/297] w-full rounded bg-white border border-border/70 overflow-hidden flex items-center justify-center relative">
+                  {th?.url ? (
+                    <img
+                      src={th.url}
+                      alt={`Page ${pNum}`}
+                      className="w-full h-full object-cover"
+                      loading="lazy"
+                    />
+                  ) : (
+                    <span className="font-mono text-xs text-muted-foreground">P{pNum}</span>
+                  )}
+                </div>
+                <div className="flex items-center justify-between text-[10px] font-mono px-0.5">
+                  <span className="font-semibold">第 {pNum} 页</span>
+                  <span className="flex items-center gap-1">
+                    {pErrs > 0 && <span className="text-red-600 font-bold">E{pErrs}</span>}
+                    {pAnns > 0 && <span className="text-amber-600 font-bold">批{pAnns}</span>}
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </aside>
+
+        {/* Center Adaptive PDF.js + Konva Canvas */}
+        <div className="flex-1 overflow-auto flatplan-grid p-5 flex flex-col items-center">
           <div className="mb-3 flex items-center gap-4 text-xs text-muted-foreground">
             <label className="flex items-center gap-1.5 cursor-pointer">
               <input
@@ -496,7 +578,7 @@ export function PdfViewerPage() {
                 checked={viewerShowPreflightBoxes}
                 onChange={(e) => setViewerShowPreflightBoxes(e.target.checked)}
               />
-              显示沙箱红框 ({pageFindings.length})
+              沙箱报错红色虚线框 ({pageFindings.length})
             </label>
             <label className="flex items-center gap-1.5 cursor-pointer">
               <input
@@ -504,10 +586,10 @@ export function PdfViewerPage() {
                 checked={viewerShowAnnotations}
                 onChange={(e) => setViewerShowAnnotations(e.target.checked)}
               />
-              显示校对批注框 ({pageAnnotations.length})
+              校对批注框 ({pageAnnotations.length})
             </label>
             {viewerTool === "annotate" && (
-              <Badge variant="default">按住鼠标左键在版面上拖拽画框添加定位批注</Badge>
+              <Badge variant="default">按住左键拖拽画框创建定位批注</Badge>
             )}
           </div>
 
@@ -515,10 +597,8 @@ export function PdfViewerPage() {
             className="relative shadow-xl border border-border bg-white select-none"
             style={{ width: canvasSize.width, height: canvasSize.height }}
           >
-            {/* Base PDF.js Canvas */}
             <canvas ref={mainCanvasRef} className="block" />
 
-            {/* Translucent Diff Overlay Canvas */}
             {compareDelivery && (
               <canvas
                 ref={diffCanvasRef}
@@ -531,7 +611,6 @@ export function PdfViewerPage() {
               />
             )}
 
-            {/* Interactive Konva Overlay Layer */}
             <div
               className={cn(
                 "absolute inset-0",
@@ -546,7 +625,6 @@ export function PdfViewerPage() {
                 onMouseUp={handleStageMouseUp}
               >
                 <Layer>
-                  {/* Sandbox Preflight BBox Highlights */}
                   {viewerShowPreflightBoxes &&
                     pageFindings.map((f, idx) => {
                       const b = f.bbox!;
@@ -565,7 +643,7 @@ export function PdfViewerPage() {
                           height={h}
                           stroke={isErr ? "#dc2626" : "#d97706"}
                           strokeWidth={isFocused ? 3.5 : 2}
-                          dash={isErr ? undefined : [6, 4]}
+                          dash={[7, 4]}
                           fill={
                             isErr
                               ? "rgba(220, 38, 38, 0.14)"
@@ -575,7 +653,6 @@ export function PdfViewerPage() {
                       );
                     })}
 
-                  {/* Proofread Coordinate Annotations */}
                   {viewerShowAnnotations &&
                     pageAnnotations.map((a, idx) => {
                       const b = a.bbox as { x?: number; y?: number; w?: number; h?: number };
@@ -614,7 +691,6 @@ export function PdfViewerPage() {
                       );
                     })}
 
-                  {/* Active Draft Drawing Box */}
                   {draftBox && (
                     <Rect
                       x={draftBox.x * canvasSize.width}
@@ -633,11 +709,10 @@ export function PdfViewerPage() {
           </div>
         </div>
 
-        {/* Right Inspection Sidebar: Preflight Report + Annotations State Machine */}
-        <aside className="w-96 shrink-0 border-l border-border bg-card flex flex-col">
-          {/* New Annotation Composer when user drew a box */}
+        {/* Right 340px Inspection & Annotations Sidebar */}
+        <aside className="w-[340px] shrink-0 border-l border-border bg-card flex flex-col">
           {draftBox && (
-            <div className="p-4 border-b border-border bg-accent/40 space-y-2.5">
+            <div className="p-3.5 border-b border-border bg-accent/40 space-y-2">
               <div className="text-xs font-semibold text-primary">
                 新建第 {pageNumber} 页坐标批注
               </div>
@@ -670,30 +745,35 @@ export function PdfViewerPage() {
             </div>
           )}
 
-          <Tabs defaultValue="preflight" className="flex-1 flex flex-col min-h-0">
-            <div className="p-3 border-b border-border">
+          {readyToApprove && isChief && (
+            <div className="p-3 border-b border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-emerald-800 dark:text-emerald-300">
+                体检通过且批注已清零
+              </span>
+              <Button
+                size="sm"
+                className="h-7 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                onClick={() => approveMutation.mutate(false)}
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" /> 签发过审
+              </Button>
+            </div>
+          )}
+
+          <Tabs defaultValue={findings.length > 0 ? "preflight" : "annotations"} className="flex-1 flex flex-col min-h-0">
+            <div className="p-2.5 border-b border-border">
               <TabsList className="w-full grid grid-cols-2">
-                <TabsTrigger value="preflight">
-                  沙箱体检 ({findings.length})
-                </TabsTrigger>
-                <TabsTrigger value="annotations">
-                  批注销项 ({annotations.length})
-                </TabsTrigger>
+                <TabsTrigger value="preflight">沙箱体检 ({findings.length})</TabsTrigger>
+                <TabsTrigger value="annotations">批注销项 ({annotations.length})</TabsTrigger>
               </TabsList>
             </div>
 
-            <TabsContent
-              value="preflight"
-              className="flex-1 overflow-y-auto p-3 space-y-2.5 mt-0"
-            >
+            <TabsContent value="preflight" className="flex-1 overflow-y-auto p-3 space-y-2 mt-0">
               {findings.length === 0 ? (
-                <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 p-4 text-center space-y-1.5">
+                <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 p-4 text-center space-y-1">
                   <CheckCircle2 className="h-6 w-6 mx-auto text-emerald-600" />
-                  <div className="text-sm font-semibold text-emerald-800 dark:text-emerald-300">
+                  <div className="text-xs font-semibold text-emerald-800 dark:text-emerald-300">
                     沙箱印前体检全部通过
-                  </div>
-                  <div className="text-xs text-muted-foreground">
-                    出血尺寸、CMYK/DPI、字体嵌入与防跨图跳读均符合规范
                   </div>
                 </div>
               ) : (
@@ -706,10 +786,11 @@ export function PdfViewerPage() {
                       setActiveFindingIdx(idx);
                     }}
                     className={cn(
-                      "w-full text-left rounded-xl border p-3 space-y-1.5 transition-all cursor-pointer",
+                      "w-full text-left rounded-xl border p-3 space-y-1 transition-all cursor-pointer",
                       f.level === "ERROR"
                         ? "border-red-200 bg-red-50/60 hover:bg-red-50 dark:border-red-900/60 dark:bg-red-950/20"
-                        : "border-amber-200 bg-amber-50/60 hover:bg-amber-50 dark:border-amber-900/60 dark:bg-amber-950/20"
+                        : "border-amber-200 bg-amber-50/60 hover:bg-amber-50 dark:border-amber-900/60 dark:bg-amber-950/20",
+                      activeFindingIdx === idx && "ring-2 ring-primary"
                     )}
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -717,7 +798,7 @@ export function PdfViewerPage() {
                         <AlertTriangle className="h-3 w-3 mr-1" />
                         {f.level}
                       </Badge>
-                      <span className="text-[11px] font-mono text-muted-foreground">
+                      <span className="text-[10px] font-mono text-muted-foreground">
                         {f.location || (f.page ? `第 ${f.page} 页` : "")}
                       </span>
                     </div>
@@ -725,23 +806,17 @@ export function PdfViewerPage() {
                     {f.suggestion && (
                       <div className="text-[11px] text-muted-foreground">建议：{f.suggestion}</div>
                     )}
-                    <div className="text-[10px] font-mono text-muted-foreground/80">
-                      规则：{f.rule_name || f.rule_code}
-                    </div>
                   </button>
                 ))
               )}
             </TabsContent>
 
-            <TabsContent
-              value="annotations"
-              className="flex-1 overflow-y-auto p-3 space-y-2.5 mt-0"
-            >
+            <TabsContent value="annotations" className="flex-1 overflow-y-auto p-3 space-y-2 mt-0">
               {annotations.length === 0 ? (
                 <div className="py-10 text-center text-xs text-muted-foreground space-y-1.5">
                   <SquarePen className="h-6 w-6 mx-auto opacity-40" />
                   <div>暂无校对批注</div>
-                  <div>点击顶部「圈点批注」在版面上拖框提出修改意见</div>
+                  <div>切换顶部「拉框批注」即可在页面画框批注</div>
                 </div>
               ) : (
                 annotations.map((ann, idx) => (
@@ -788,7 +863,7 @@ export function PdfViewerPage() {
                             updateAnnStatusMutation.mutate({ id: ann.id, status: "fixed" })
                           }
                         >
-                          标记已修改 (Fixed)
+                          标为已修改 (Fixed)
                         </Button>
                       )}
                       {ann.status === "fixed" && canVerify && (
@@ -800,7 +875,7 @@ export function PdfViewerPage() {
                               updateAnnStatusMutation.mutate({ id: ann.id, status: "verified" })
                             }
                           >
-                            核验销项 (Verified)
+                            一键核验 (Verified)
                           </Button>
                           <Button
                             size="sm"
@@ -810,13 +885,13 @@ export function PdfViewerPage() {
                               updateAnnStatusMutation.mutate({ id: ann.id, status: "open" })
                             }
                           >
-                            退回重改
+                            退回
                           </Button>
                         </>
                       )}
                       {ann.status === "verified" && (
                         <span className="text-[11px] text-emerald-700 dark:text-emerald-400">
-                          ✓ 已由 {ann.resolver_name || "校对"} 核验闭环
+                          ✓ 已由 {ann.resolver_name || "校对"} 核验销项
                         </span>
                       )}
                     </div>
