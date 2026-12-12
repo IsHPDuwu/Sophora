@@ -136,16 +136,16 @@ export function CommandPalette() {
       });
     }
 
-    if (roles.has("chief_editor") || roles.has("designer")) {
+    if (roles.has("chief_editor") || roles.has("designer") || roles.has("proofreader")) {
       items.push({
-        id: "act-my-layouts",
+        id: "act-studio",
         group: "快捷指令",
-        title: "上传版面交付物（我的排版坑位）",
-        subtitle: "直达美编交付工位下载素材包并上传 PDF / .indd",
+        title: "上传版面交付物 / 看样校对台",
+        subtitle: "直达一体化排版与看样校对台下载素材包、上传 PDF 或框选批注",
         icon: <Paintbrush className="h-4 w-4 text-primary" />,
         onSelect: () => {
           close();
-          navigate("/my-layouts");
+          navigate("/studio");
         },
       });
     }
@@ -192,11 +192,7 @@ export function CommandPalette() {
         icon: <Layers className="h-4 w-4 text-muted-foreground" />,
         onSelect: () => {
           close();
-          if (s.latest_delivery) {
-            navigate(`/viewer/${s.id}`);
-          } else {
-            navigate(`/flatplan?slotId=${s.id}`);
-          }
+          navigate(`/studio?slotId=${s.id}`);
         },
       });
     }

@@ -9,7 +9,6 @@ import {
   Command,
   Compass,
   Crown,
-  Eye,
   FileCode2,
   FileText,
   FolderArchive,
@@ -18,6 +17,8 @@ import {
   LogOut,
   Moon,
   Paintbrush,
+  PanelLeftClose,
+  PanelLeftOpen,
   PenTool,
   Plus,
   Printer,
@@ -40,12 +41,19 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input, Label } from "@/components/ui/input";
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+  usePanelRef,
+} from "@/components/ui/resizable";
 
 interface NavItemDef {
   to: string;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
   badgeText?: string;
+  badgeCount?: number;
   badgeVariant?: "default" | "warning" | "destructive";
 }
 
@@ -77,6 +85,9 @@ export function AppShell() {
   } = useAppStore();
   const roles = useActiveRoles();
 
+  const sidebarPanelRef = usePanelRef();
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+
   // Create Publication modal
   const [createPubOpen, setCreatePubOpen] = useState(false);
   const [pubName, setPubName] = useState("");
@@ -86,7 +97,7 @@ export function AppShell() {
   const [pubH, setPubH] = useState("297");
   const [pubBleed, setPubBleed] = useState("3");
 
-  // Create Issue modal (globally accessible from breadcrumb header & Cmd+K)
+  // Create Issue modal (globally accessible from dual breadcrumb header & Cmd+K)
   const [issueName, setIssueName] = useState("");
   const [issueCode, setIssueCode] = useState("");
   const [spineW, setSpineW] = useState("6.0");
@@ -145,15 +156,18 @@ export function AppShell() {
   const pendingReviewSubs = (subsQuery.data ?? []).filter(
     (s) => s.status === "submitted" || s.status === "under_review"
   ).length;
-  const myPendingLayouts = (slotsQuery.data ?? []).filter(
-    (s) =>
-      s.designer_id === user?.id &&
-      s.status !== "approved" &&
-      s.status !== "in_proofreading"
-  ).length;
-  const pendingProofreadSlots = (slotsQuery.data ?? []).filter(
-    (s) => s.status === "in_proofreading" || s.status === "layout_revision"
-  ).length;
+
+  const studioTodoCount = new Set(
+    (slotsQuery.data ?? [])
+      .filter(
+        (s) =>
+          (s.designer_id === user?.id && s.status !== "approved") ||
+          s.status === "in_proofreading" ||
+          s.status === "layout_revision" ||
+          s.status === "preflight_failed"
+      )
+      .map((s) => s.id)
+  ).size;
 
   const createPubMutation = useMutation({
     mutationFn: async () => {
@@ -236,6 +250,18 @@ export function AppShell() {
     navigate("/login");
   };
 
+  const toggleSidebar = () => {
+    const panel = sidebarPanelRef.current;
+    if (!panel) return;
+    if (panel.isCollapsed()) {
+      panel.expand();
+      setSidebarCollapsed(false);
+    } else {
+      panel.collapse();
+      setSidebarCollapsed(true);
+    }
+  };
+
   const memberships = user?.memberships ?? [];
   const activePub = memberships.find((m) => m.publication_id === activePublicationId);
 
@@ -244,6 +270,13 @@ export function AppShell() {
   const isTextEditor = isChief || roles.has("text_editor");
   const isVisual = isChief || roles.has("designer") || roles.has("proofreader");
 
+  const activePubRoleSummary = activePub
+    ? activePub.roles.map((r) => ROLE_LABELS[r] ?? r).join("·") || (isSuper ? "系统超管" : "成员")
+    : isSuper
+      ? "系统超管"
+      : "";
+
+  // Converged 7-view Role-Based Navigation per updated spec
   const navGroups: NavGroupDef[] = [
     {
       key: "overview",
@@ -269,6 +302,7 @@ export function AppShell() {
           label: "投稿池与三审台",
           icon: FileText,
           badgeText: pendingReviewSubs > 0 ? `待审 ${pendingReviewSubs}` : undefined,
+          badgeCount: pendingReviewSubs,
           badgeVariant: "default",
         },
       ],
@@ -280,17 +314,11 @@ export function AppShell() {
       visible: isVisual,
       items: [
         {
-          to: "/my-layouts",
-          label: "我的排版坑位",
+          to: "/studio",
+          label: "排版与看样校对",
           icon: Paintbrush,
-          badgeText: myPendingLayouts > 0 ? `待交 ${myPendingLayouts}` : undefined,
-          badgeVariant: "warning",
-        },
-        {
-          to: "/proofreading",
-          label: "看样与校对台",
-          icon: Eye,
-          badgeText: pendingProofreadSlots > 0 ? `待校 ${pendingProofreadSlots}` : undefined,
+          badgeText: studioTodoCount > 0 ? `待排/校 ${studioTodoCount}` : undefined,
+          badgeCount: studioTodoCount,
           badgeVariant: "warning",
         },
         {
@@ -331,215 +359,297 @@ export function AppShell() {
       : 0;
 
   return (
-    <div className="h-screen overflow-hidden flex bg-background text-foreground">
-      {/* Left 232px Role-Based Sidebar */}
-      <aside className="w-[232px] shrink-0 border-r border-border bg-card flex flex-col select-none">
-        {/* Merged Brand + Workspace Switcher */}
-        <div className="p-2.5 border-b border-border">
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger asChild>
-              <button
-                type="button"
-                className="w-full flex items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-secondary/80 transition-colors cursor-pointer text-left"
-              >
-                <div className="h-8 w-8 rounded-lg bg-primary text-primary-foreground flex items-center justify-center font-editorial text-base font-bold shrink-0 shadow-xs">
-                  槐
-                </div>
-                <div className="min-w-0 flex-1">
+    <div className="h-screen overflow-hidden bg-background text-foreground">
+      <ResizablePanelGroup
+        storageId="sophora-shell-split"
+        orientation="horizontal"
+        className="h-full w-full"
+      >
+        {/* Left Fluid Resizable & Collapsible Sidebar (~14% default, collapses to 3.5rem icon rail) */}
+        <ResizablePanel
+          id="shell-sidebar"
+          panelRef={sidebarPanelRef}
+          defaultSize="14%"
+          minSize="11%"
+          maxSize="24%"
+          collapsible
+          collapsedSize="3.5rem"
+          onResize={(sz) => setSidebarCollapsed(sz.inPixels <= 84)}
+          className="bg-card flex flex-col select-none overflow-hidden"
+        >
+          {/* Pure Static Brand Header (3rem / h-12, aligned with top context header) */}
+          <div
+            className={cn(
+              "h-12 shrink-0 border-b border-border flex items-center",
+              sidebarCollapsed ? "justify-center px-1" : "justify-between px-3"
+            )}
+          >
+            <Link
+              to="/flatplan"
+              className="flex items-center gap-2.5 min-w-0"
+              title="槐序 · Sophora Press"
+            >
+              <div className="h-8 w-8 rounded-lg bg-primary text-primary-foreground flex items-center justify-center font-editorial text-base font-bold shrink-0 shadow-xs">
+                槐
+              </div>
+              {!sidebarCollapsed && (
+                <div className="min-w-0">
                   <div className="font-editorial font-bold text-sm truncate leading-tight">
-                    {activePub ? activePub.publication_name : "槐序 · Sophora"}
+                    槐序
                   </div>
-                  <div className="text-[10px] text-muted-foreground truncate mt-0.5">
-                    {activePub
-                      ? Array.from(roles)
-                          .slice(0, 3)
-                          .map((r) => ROLE_LABELS[r] ?? r)
-                          .join(" · ") || (isSuper ? "系统超管" : "成员")
-                      : "未选择刊物工作空间"}
+                  <div className="text-[10px] font-mono text-muted-foreground truncate leading-tight">
+                    Sophora Press
                   </div>
                 </div>
-                <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-              </button>
-            </DropdownMenu.Trigger>
-            <DropdownMenu.Portal>
-              <DropdownMenu.Content
-                align="start"
-                sideOffset={6}
-                className="z-50 w-60 rounded-xl border border-border bg-popover p-1.5 shadow-xl"
+              )}
+            </Link>
+            {!sidebarCollapsed && (
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7 text-muted-foreground shrink-0"
+                onClick={toggleSidebar}
+                title="折叠侧边栏为极简图标条"
               >
-                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  切换刊物工作空间
-                </div>
-                {memberships.length > 0 ? (
-                  memberships.map((m) => (
-                    <DropdownMenu.Item
-                      key={m.publication_id}
-                      onSelect={() => {
-                        setActivePublicationId(m.publication_id);
-                        queryClient.invalidateQueries();
-                      }}
-                      className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs outline-none hover:bg-accent cursor-pointer"
+                <PanelLeftClose className="h-3.5 w-3.5" />
+              </Button>
+            )}
+          </div>
+
+          {/* Role-Based Navigation Groups (7 converged views) */}
+          <nav
+            className={cn(
+              "flex-1 overflow-y-auto py-3",
+              sidebarCollapsed ? "px-1.5 space-y-2.5" : "px-2.5 space-y-4"
+            )}
+          >
+            {navGroups
+              .filter((g) => g.visible)
+              .map((group, gIdx) => {
+                const GroupIcon = group.icon;
+                return (
+                  <div key={group.key} className="space-y-1">
+                    {sidebarCollapsed ? (
+                      gIdx > 0 && <div className="mx-2 my-1.5 h-px bg-border/80" />
+                    ) : (
+                      <div className="px-2 flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-muted-foreground/85 truncate">
+                        <GroupIcon className="h-3 w-3 shrink-0" />
+                        <span className="truncate">{group.title}</span>
+                      </div>
+                    )}
+                    <div className="space-y-0.5">
+                      {group.items.map((item) => {
+                        const ItemIcon = item.icon;
+                        return (
+                          <NavLink
+                            key={item.to}
+                            to={item.to}
+                            title={
+                              sidebarCollapsed
+                                ? item.badgeText
+                                  ? `${item.label}（${item.badgeText}）`
+                                  : item.label
+                                : undefined
+                            }
+                            className={({ isActive }) =>
+                              cn(
+                                "relative flex items-center rounded-lg text-[13px] font-medium transition-colors",
+                                sidebarCollapsed
+                                  ? "justify-center h-9 w-9 mx-auto"
+                                  : "justify-between gap-2 px-2.5 py-1.5",
+                                isActive
+                                  ? "bg-primary/12 text-primary font-semibold"
+                                  : "text-foreground/75 hover:bg-secondary hover:text-foreground"
+                              )
+                            }
+                          >
+                            {sidebarCollapsed ? (
+                              <>
+                                <ItemIcon className="h-4 w-4 shrink-0" />
+                                {(item.badgeCount ?? 0) > 0 && (
+                                  <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-amber-500 ring-2 ring-card" />
+                                )}
+                              </>
+                            ) : (
+                              <>
+                                <span className="flex items-center gap-2 min-w-0">
+                                  <ItemIcon className="h-3.5 w-3.5 shrink-0" />
+                                  <span className="truncate">{item.label}</span>
+                                </span>
+                                {item.badgeText && (
+                                  <span
+                                    className={cn(
+                                      "shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-mono leading-none",
+                                      item.badgeVariant === "warning"
+                                        ? "bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300"
+                                        : "bg-primary/15 text-primary"
+                                    )}
+                                  >
+                                    {item.badgeText}
+                                  </span>
+                                )}
+                              </>
+                            )}
+                          </NavLink>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+          </nav>
+
+          {/* Bottom Account Bar (adapts cleanly in collapsed icon rail mode) */}
+          <div
+            className={cn(
+              "shrink-0 border-t border-border",
+              sidebarCollapsed
+                ? "py-2 px-1 flex flex-col items-center gap-1"
+                : "h-12 px-2.5 flex items-center justify-between gap-1.5"
+            )}
+          >
+            {sidebarCollapsed ? (
+              <>
+                <DropdownMenu.Root>
+                  <DropdownMenu.Trigger asChild>
+                    <button
+                      type="button"
+                      title={`${user?.display_name ?? "账户"} — 点击管理账户`}
+                      className="h-8 w-8 rounded-full bg-primary/15 text-primary font-semibold text-xs flex items-center justify-center hover:ring-2 hover:ring-primary/40 cursor-pointer"
                     >
-                      <div className="min-w-0">
-                        <div className="font-medium truncate">{m.publication_name}</div>
+                      {getInitials(user?.display_name)}
+                    </button>
+                  </DropdownMenu.Trigger>
+                  <DropdownMenu.Portal>
+                    <DropdownMenu.Content
+                      side="right"
+                      align="end"
+                      sideOffset={8}
+                      className="z-50 w-48 rounded-xl border border-border bg-popover p-1.5 shadow-xl"
+                    >
+                      <div className="px-2 py-1.5 border-b border-border mb-1">
+                        <div className="text-xs font-semibold truncate">{user?.display_name}</div>
                         <div className="text-[10px] text-muted-foreground truncate">
-                          {m.roles.map((r) => ROLE_LABELS[r] ?? r).join(" · ")}
+                          {isSuper ? "超级管理员" : `@${user?.username}`}
                         </div>
                       </div>
-                      {m.publication_id === activePublicationId && (
-                        <Check className="h-3.5 w-3.5 text-primary shrink-0" />
-                      )}
-                    </DropdownMenu.Item>
-                  ))
-                ) : (
-                  <div className="px-2 py-2 text-xs text-muted-foreground">暂无刊物</div>
-                )}
-                {isSuper && (
-                  <>
-                    <DropdownMenu.Separator className="my-1 h-px bg-border" />
-                    <DropdownMenu.Item
-                      onSelect={() => setCreatePubOpen(true)}
-                      className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs font-medium text-primary outline-none hover:bg-accent cursor-pointer"
-                    >
-                      <Plus className="h-3.5 w-3.5" /> 新建刊物工作空间
-                    </DropdownMenu.Item>
-                  </>
-                )}
-              </DropdownMenu.Content>
-            </DropdownMenu.Portal>
-          </DropdownMenu.Root>
-        </div>
-
-        {/* Role-Based Navigation Groups */}
-        <nav className="flex-1 overflow-y-auto px-2.5 py-3 space-y-4">
-          {navGroups
-            .filter((g) => g.visible)
-            .map((group) => {
-              const GroupIcon = group.icon;
-              return (
-                <div key={group.key} className="space-y-1">
-                  <div className="px-2 flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-muted-foreground/85">
-                    <GroupIcon className="h-3 w-3" />
-                    <span>{group.title}</span>
+                      <DropdownMenu.Item
+                        onSelect={toggleTheme}
+                        className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs outline-none hover:bg-accent cursor-pointer"
+                      >
+                        {theme === "dark" ? (
+                          <Sun className="h-3.5 w-3.5" />
+                        ) : (
+                          <Moon className="h-3.5 w-3.5" />
+                        )}
+                        切换暗黑 / 纸感主题
+                      </DropdownMenu.Item>
+                      <DropdownMenu.Item
+                        onSelect={() => setPwdOpen(true)}
+                        className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs outline-none hover:bg-accent cursor-pointer"
+                      >
+                        <KeyRound className="h-3.5 w-3.5" /> 修改密码
+                      </DropdownMenu.Item>
+                      <DropdownMenu.Separator className="my-1 h-px bg-border" />
+                      <DropdownMenu.Item
+                        onSelect={handleLogout}
+                        className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-destructive outline-none hover:bg-destructive/10 cursor-pointer"
+                      >
+                        <LogOut className="h-3.5 w-3.5" /> 退出登录
+                      </DropdownMenu.Item>
+                    </DropdownMenu.Content>
+                  </DropdownMenu.Portal>
+                </DropdownMenu.Root>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7 text-muted-foreground"
+                  onClick={toggleSidebar}
+                  title="展开侧边栏"
+                >
+                  <PanelLeftOpen className="h-3.5 w-3.5" />
+                </Button>
+              </>
+            ) : (
+              <>
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="h-7 w-7 rounded-full bg-primary/15 text-primary font-semibold text-xs flex items-center justify-center shrink-0">
+                    {getInitials(user?.display_name)}
                   </div>
-                  <div className="space-y-0.5">
-                    {group.items.map((item) => {
-                      const ItemIcon = item.icon;
-                      return (
-                        <NavLink
-                          key={item.to}
-                          to={item.to}
-                          className={({ isActive }) =>
-                            cn(
-                              "flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition-colors",
-                              isActive
-                                ? "bg-primary/12 text-primary font-semibold"
-                                : "text-foreground/75 hover:bg-secondary hover:text-foreground"
-                            )
-                          }
-                        >
-                          <span className="flex items-center gap-2 min-w-0">
-                            <ItemIcon className="h-3.5 w-3.5 shrink-0" />
-                            <span className="truncate">{item.label}</span>
-                          </span>
-                          {item.badgeText && (
-                            <span
-                              className={cn(
-                                "shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-mono leading-none",
-                                item.badgeVariant === "warning"
-                                  ? "bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300"
-                                  : "bg-primary/15 text-primary"
-                              )}
-                            >
-                              {item.badgeText}
-                            </span>
-                          )}
-                        </NavLink>
-                      );
-                    })}
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium truncate leading-tight">
+                      {user?.display_name}
+                    </div>
+                    <div className="text-[10px] text-muted-foreground truncate">
+                      {isSuper ? "超级管理员" : `@${user?.username}`}
+                    </div>
                   </div>
                 </div>
-              );
-            })}
-        </nav>
-
-        {/* Bottom Compact Account Bar */}
-        <div className="h-12 px-2.5 border-t border-border flex items-center justify-between gap-1.5">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="h-7 w-7 rounded-full bg-primary/15 text-primary font-semibold text-xs flex items-center justify-center shrink-0">
-              {getInitials(user?.display_name)}
-            </div>
-            <div className="min-w-0">
-              <div className="text-xs font-medium truncate leading-tight">{user?.display_name}</div>
-              <div className="text-[10px] text-muted-foreground truncate">
-                {isSuper ? "超级管理员" : `@${user?.username}`}
-              </div>
-            </div>
+                <div className="flex items-center shrink-0">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-7 w-7"
+                    onClick={toggleTheme}
+                    title="切换暗黑 / 纸感亮色主题"
+                  >
+                    {theme === "dark" ? (
+                      <Sun className="h-3.5 w-3.5" />
+                    ) : (
+                      <Moon className="h-3.5 w-3.5" />
+                    )}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-7 w-7"
+                    onClick={() => setPwdOpen(true)}
+                    title="修改密码"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-7 w-7 text-destructive hover:text-destructive"
+                    onClick={handleLogout}
+                    title="退出登录"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+              </>
+            )}
           </div>
-          <div className="flex items-center shrink-0">
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-7 w-7"
-              onClick={toggleTheme}
-              title="切换暗黑 / 纸感亮色主题"
-            >
-              {theme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-7 w-7"
-              onClick={() => setPwdOpen(true)}
-              title="修改密码"
-            >
-              <KeyRound className="h-3.5 w-3.5" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-7 w-7 text-destructive hover:text-destructive"
-              onClick={handleLogout}
-              title="退出登录"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-            </Button>
-          </div>
-        </div>
-      </aside>
+        </ResizablePanel>
 
-      {/* Right Column: 48px Global Context Header + High-Density Main Canvas */}
-      <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-        {/* Global Context Header (48px) */}
-        <header className="h-12 shrink-0 border-b border-border bg-card/85 backdrop-blur-xs px-4 flex items-center justify-between gap-3">
-          {/* Left Breadcrumb + Global Issue Switcher */}
-          <div className="flex items-center gap-2 min-w-0 text-sm">
-            <span className="font-editorial font-semibold text-muted-foreground truncate max-w-[160px]">
-              {activePub ? activePub.publication_name : "未选择刊物"}
-            </span>
-            {activePub && <span className="text-muted-foreground/50">/</span>}
+        <ResizableHandle withHandle={false} />
 
-            {activePub && (
+        {/* Right Main Area: 3rem Global Dual-Dropdown Context Header + Main Canvas */}
+        <ResizablePanel
+          id="shell-main"
+          defaultSize="86%"
+          minSize="60%"
+          className="flex flex-col min-w-0 overflow-hidden"
+        >
+          {/* Global Context Header (3rem / h-12) */}
+          <header className="h-12 shrink-0 border-b border-border bg-card/85 backdrop-blur-xs px-3.5 flex items-center justify-between gap-3">
+            {/* Left: Dual-Dropdown Breadcrumb ([Publication · Roles ▾] / [Issue · Status ▾]) */}
+            <div className="flex items-center gap-1.5 min-w-0 text-sm">
+              {/* Level 1 Dropdown: Publication Workspace Selector */}
               <DropdownMenu.Root>
                 <DropdownMenu.Trigger asChild>
                   <button
                     type="button"
-                    className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium hover:bg-secondary/70 transition-colors cursor-pointer max-w-[260px]"
+                    className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-xs hover:bg-secondary/70 transition-colors cursor-pointer max-w-[260px]"
+                    title="切换刊物工作空间"
                   >
-                    <span className="truncate font-semibold">
-                      {activeIssue
-                        ? `${activeIssue.name} (${activeIssue.issue_code})`
-                        : "暂无刊期 · 点击新建"}
+                    <span className="font-editorial font-bold text-foreground truncate">
+                      {activePub ? activePub.publication_name : "未选择刊物"}
                     </span>
-                    {activeIssue && (
-                      <span
-                        className={cn(
-                          "hidden sm:inline-block rounded px-1.5 py-0 text-[10px]",
-                          (ISSUE_STATUS_LABELS[activeIssue.status] ?? ISSUE_STATUS_LABELS.planning)
-                            .className
-                        )}
-                      >
-                        {(ISSUE_STATUS_LABELS[activeIssue.status] ?? ISSUE_STATUS_LABELS.planning).label}
+                    {activePubRoleSummary && (
+                      <span className="hidden md:inline-block rounded bg-primary/10 text-primary px-1.5 py-0 text-[10px] font-medium truncate max-w-[110px]">
+                        {activePubRoleSummary}
                       </span>
                     )}
                     <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
@@ -549,127 +659,213 @@ export function AppShell() {
                   <DropdownMenu.Content
                     align="start"
                     sideOffset={6}
-                    className="z-50 w-72 rounded-xl border border-border bg-popover p-1.5 shadow-xl"
+                    className="z-50 w-64 rounded-xl border border-border bg-popover p-1.5 shadow-xl"
                   >
                     <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      全局刊期上下文
+                      切换刊物工作空间
                     </div>
-                    {(issuesQuery.data ?? []).map((iss) => {
-                      const st = ISSUE_STATUS_LABELS[iss.status] ?? ISSUE_STATUS_LABELS.planning;
-                      return (
+                    {memberships.length > 0 ? (
+                      memberships.map((m) => (
                         <DropdownMenu.Item
-                          key={iss.id}
+                          key={m.publication_id}
                           onSelect={() => {
-                            setActiveIssueId(iss.id);
-                            queryClient.invalidateQueries({ queryKey: ["issue-slots"] });
-                            queryClient.invalidateQueries({ queryKey: ["issue-dashboard"] });
+                            setActivePublicationId(m.publication_id);
+                            queryClient.invalidateQueries();
                           }}
                           className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs outline-none hover:bg-accent cursor-pointer"
                         >
                           <div className="min-w-0">
-                            <div className="font-medium truncate flex items-center gap-1.5">
-                              <span>{iss.name}</span>
-                              <span className="font-mono text-[10px] text-muted-foreground">
-                                {iss.issue_code}
-                              </span>
-                            </div>
-                            <div className="text-[10px] font-mono text-muted-foreground">
-                              {iss.page_width_mm}×{iss.page_height_mm}mm · {iss.total_inner_pages}P ·{" "}
-                              {st.label}
+                            <div className="font-medium truncate">{m.publication_name}</div>
+                            <div className="text-[10px] text-muted-foreground truncate">
+                              {m.roles.map((r) => ROLE_LABELS[r] ?? r).join(" · ") || "成员"}
                             </div>
                           </div>
-                          {iss.id === activeIssueId && (
+                          {m.publication_id === activePublicationId && (
                             <Check className="h-3.5 w-3.5 text-primary shrink-0" />
                           )}
                         </DropdownMenu.Item>
-                      );
-                    })}
-                    {(issuesQuery.data ?? []).length === 0 && (
-                      <div className="px-2 py-2.5 text-xs text-muted-foreground">
-                        当前刊物尚未规划刊期
-                      </div>
+                      ))
+                    ) : (
+                      <div className="px-2 py-2 text-xs text-muted-foreground">暂无已加入刊物</div>
                     )}
-                    {isChief && (
+                    {isSuper && (
                       <>
                         <DropdownMenu.Separator className="my-1 h-px bg-border" />
                         <DropdownMenu.Item
-                          onSelect={() => setCreateIssueModalOpen(true)}
+                          onSelect={() => setCreatePubOpen(true)}
                           className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs font-medium text-primary outline-none hover:bg-accent cursor-pointer"
                         >
-                          <Plus className="h-3.5 w-3.5" /> 新建刊期
+                          <Plus className="h-3.5 w-3.5" /> 新建刊物
                         </DropdownMenu.Item>
                       </>
                     )}
                   </DropdownMenu.Content>
                 </DropdownMenu.Portal>
               </DropdownMenu.Root>
-            )}
-          </div>
 
-          {/* Right: Cmd+K Trigger + Active Issue Progress */}
-          <div className="flex items-center gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={() => setCommandPaletteOpen(true)}
-              className="inline-flex items-center gap-2 h-8 rounded-lg border border-border bg-background/80 px-2.5 text-xs text-muted-foreground hover:text-foreground hover:bg-secondary/60 transition-colors cursor-pointer"
-            >
-              <Search className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">搜索文章 / 坑位 / 快捷指令</span>
-              <kbd className="inline-flex items-center gap-0.5 rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[10px]">
-                <Command className="h-2.5 w-2.5" />K
-              </kbd>
-            </button>
+              {activePub && <span className="text-muted-foreground/45 font-light">/</span>}
 
-            {activeIssue && (
-              <div
-                className="hidden sm:flex items-center gap-2 text-xs font-mono"
-                title={`过审坑位 ${activeIssue.approved_slot_count} / ${activeIssue.slot_count}`}
-              >
-                <div className="w-20 h-1.5 rounded-full bg-secondary overflow-hidden">
-                  <div
-                    className="h-full bg-primary transition-all"
-                    style={{ width: `${approvalPct}%` }}
-                  />
-                </div>
-                <span className="text-[11px] text-muted-foreground">
-                  {activeIssue.approved_slot_count}/{activeIssue.slot_count} ({approvalPct}%)
-                </span>
-              </div>
-            )}
-          </div>
-        </header>
-
-        {/* Main Work Canvas */}
-        <main className="flex-1 min-h-0 overflow-y-auto">
-          {!activePublicationId && location.pathname !== "/settings" ? (
-            <div className="h-full flex items-center justify-center p-8">
-              <div className="max-w-md text-center space-y-4 rounded-2xl border border-border bg-card p-8 shadow-xs">
-                <div className="mx-auto h-14 w-14 rounded-2xl bg-primary/10 text-primary flex items-center justify-center">
-                  <BookOpen className="h-7 w-7" />
-                </div>
-                <h2 className="font-editorial text-2xl font-bold">欢迎来到槐序编辑部工作台</h2>
-                <p className="text-sm text-muted-foreground leading-relaxed">
-                  当前尚未创建刊物工作空间。您可以直接在此新建一本刊物（例如《槐霁暇志》），系统将自动隔离刊期、稿件池、预检方案与对象存储空间；7 套官方印前沙箱脚本已随系统就绪。
-                </p>
-                <div className="flex items-center justify-center gap-3 pt-2">
-                  {isSuper ? (
-                    <Button onClick={() => setCreatePubOpen(true)}>
-                      <Plus className="h-4 w-4" /> 创建首个刊物工作空间
-                    </Button>
-                  ) : (
-                    <Badge variant="outline">请联系系统管理员为您分配刊物工作空间</Badge>
-                  )}
-                  <Button variant="outline" asChild>
-                    <Link to="/settings">进入管理设置</Link>
-                  </Button>
-                </div>
-              </div>
+              {/* Level 2 Dropdown: Active Issue Context Selector */}
+              {activePub && (
+                <DropdownMenu.Root>
+                  <DropdownMenu.Trigger asChild>
+                    <button
+                      type="button"
+                      className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium hover:bg-secondary/70 transition-colors cursor-pointer max-w-[290px]"
+                      title="切换当前在编刊期"
+                    >
+                      <span className="truncate font-semibold">
+                        {activeIssue
+                          ? `${activeIssue.name} (${activeIssue.issue_code})`
+                          : "暂无刊期 · 点击新建"}
+                      </span>
+                      {activeIssue && (
+                        <span
+                          className={cn(
+                            "hidden sm:inline-block rounded px-1.5 py-0 text-[10px] shrink-0",
+                            (
+                              ISSUE_STATUS_LABELS[activeIssue.status] ??
+                              ISSUE_STATUS_LABELS.planning
+                            ).className
+                          )}
+                        >
+                          {
+                            (
+                              ISSUE_STATUS_LABELS[activeIssue.status] ??
+                              ISSUE_STATUS_LABELS.planning
+                            ).label
+                          }
+                        </span>
+                      )}
+                      <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                    </button>
+                  </DropdownMenu.Trigger>
+                  <DropdownMenu.Portal>
+                    <DropdownMenu.Content
+                      align="start"
+                      sideOffset={6}
+                      className="z-50 w-72 rounded-xl border border-border bg-popover p-1.5 shadow-xl"
+                    >
+                      <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                        当前刊期上下文
+                      </div>
+                      {(issuesQuery.data ?? []).map((iss) => {
+                        const st = ISSUE_STATUS_LABELS[iss.status] ?? ISSUE_STATUS_LABELS.planning;
+                        return (
+                          <DropdownMenu.Item
+                            key={iss.id}
+                            onSelect={() => {
+                              setActiveIssueId(iss.id);
+                              queryClient.invalidateQueries({ queryKey: ["issue-slots"] });
+                              queryClient.invalidateQueries({ queryKey: ["issue-dashboard"] });
+                            }}
+                            className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs outline-none hover:bg-accent cursor-pointer"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-medium truncate flex items-center gap-1.5">
+                                <span>{iss.name}</span>
+                                <span className="font-mono text-[10px] text-muted-foreground">
+                                  {iss.issue_code}
+                                </span>
+                              </div>
+                              <div className="text-[10px] font-mono text-muted-foreground">
+                                {iss.page_width_mm}×{iss.page_height_mm}mm · {iss.total_inner_pages}
+                                P · {st.label}
+                              </div>
+                            </div>
+                            {iss.id === activeIssueId && (
+                              <Check className="h-3.5 w-3.5 text-primary shrink-0" />
+                            )}
+                          </DropdownMenu.Item>
+                        );
+                      })}
+                      {(issuesQuery.data ?? []).length === 0 && (
+                        <div className="px-2 py-2.5 text-xs text-muted-foreground">
+                          当前刊物尚未规划刊期
+                        </div>
+                      )}
+                      {isChief && (
+                        <>
+                          <DropdownMenu.Separator className="my-1 h-px bg-border" />
+                          <DropdownMenu.Item
+                            onSelect={() => setCreateIssueModalOpen(true)}
+                            className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs font-medium text-primary outline-none hover:bg-accent cursor-pointer"
+                          >
+                            <Plus className="h-3.5 w-3.5" /> 新建刊期
+                          </DropdownMenu.Item>
+                        </>
+                      )}
+                    </DropdownMenu.Content>
+                  </DropdownMenu.Portal>
+                </DropdownMenu.Root>
+              )}
             </div>
-          ) : (
-            <Outlet />
-          )}
-        </main>
-      </div>
+
+            {/* Right: Cmd+K Trigger + Active Issue Progress */}
+            <div className="flex items-center gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => setCommandPaletteOpen(true)}
+                className="inline-flex items-center gap-2 h-8 rounded-lg border border-border bg-background/80 px-2.5 text-xs text-muted-foreground hover:text-foreground hover:bg-secondary/60 transition-colors cursor-pointer"
+              >
+                <Search className="h-3.5 w-3.5" />
+                <span className="hidden lg:inline">搜索文章 / 坑位 / 快捷指令</span>
+                <kbd className="inline-flex items-center gap-0.5 rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[10px]">
+                  <Command className="h-2.5 w-2.5" />K
+                </kbd>
+              </button>
+
+              {activeIssue && (
+                <div
+                  className="hidden sm:flex items-center gap-2 text-xs font-mono"
+                  title={`过审坑位 ${activeIssue.approved_slot_count} / ${activeIssue.slot_count}`}
+                >
+                  <div className="w-16 h-1.5 rounded-full bg-secondary overflow-hidden">
+                    <div
+                      className="h-full bg-primary transition-all"
+                      style={{ width: `${approvalPct}%` }}
+                    />
+                  </div>
+                  <span className="text-[11px] text-muted-foreground">
+                    {activeIssue.approved_slot_count}/{activeIssue.slot_count} ({approvalPct}%)
+                  </span>
+                </div>
+              )}
+            </div>
+          </header>
+
+          {/* Main Adaptive Work Canvas */}
+          <main className="flex-1 min-h-0 overflow-y-auto">
+            {!activePublicationId && location.pathname !== "/settings" ? (
+              <div className="h-full flex items-center justify-center p-8">
+                <div className="max-w-md text-center space-y-4 rounded-2xl border border-border bg-card p-8 shadow-xs">
+                  <div className="mx-auto h-14 w-14 rounded-2xl bg-primary/10 text-primary flex items-center justify-center">
+                    <BookOpen className="h-7 w-7" />
+                  </div>
+                  <h2 className="font-editorial text-2xl font-bold">欢迎来到槐序编辑部工作台</h2>
+                  <p className="text-sm text-muted-foreground leading-relaxed">
+                    当前尚未创建刊物工作空间。您可以直接在此新建一本刊物（例如《槐霁暇志》），系统将自动隔离刊期、稿件池、预检方案与对象存储空间；7 套官方印前沙箱脚本已随系统就绪。
+                  </p>
+                  <div className="flex items-center justify-center gap-3 pt-2">
+                    {isSuper ? (
+                      <Button onClick={() => setCreatePubOpen(true)}>
+                        <Plus className="h-4 w-4" /> 创建首个刊物工作空间
+                      </Button>
+                    ) : (
+                      <Badge variant="outline">请联系系统管理员为您分配刊物工作空间</Badge>
+                    )}
+                    <Button variant="outline" asChild>
+                      <Link to="/settings">进入管理设置</Link>
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <Outlet />
+            )}
+          </main>
+        </ResizablePanel>
+      </ResizablePanelGroup>
 
       {/* Global Cmd+K Command Palette */}
       <CommandPalette />
