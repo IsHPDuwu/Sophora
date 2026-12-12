@@ -17,6 +17,7 @@ import {
 import { toast } from "sonner";
 import { apiClient, extractErrorMessage, type Schemas } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { useIsMobile } from "@/lib/useIsMobile";
 import { useActiveRoles, useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -51,10 +52,12 @@ def validate(target, context):
 
 export function PreflightStudioPage() {
   const queryClient = useQueryClient();
+  const isMobile = useIsMobile();
   const { activePublicationId, theme } = useAppStore();
   const roles = useActiveRoles();
   const isChief = roles.has("chief_editor");
 
+  const [mobileScriptPane, setMobileScriptPane] = useState<"rules" | "editor" | "dryrun">("rules");
   const [selectedRuleId, setSelectedRuleId] = useState<string | null>(null);
   const [editorCode, setEditorCode] = useState("");
   const [ruleName, setRuleName] = useState("");
@@ -205,12 +208,13 @@ export function PreflightStudioPage() {
     },
     onSuccess: (res) => {
       setDryRunResult(res);
+      if (isMobile) setMobileScriptPane("dryrun");
       if (res.ok) {
         toast.success(
           `无网沙箱试跑完成（${res.elapsed_ms ?? 0}ms），共检出 ${(res.findings ?? []).length} 条记录`
         );
       } else {
-        toast.error("试跑拦截或报错，请查看右侧输出");
+        toast.error("试跑拦截或报错，请查看输出面板");
       }
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
@@ -330,24 +334,262 @@ export function PreflightStudioPage() {
     );
   };
 
+  const rulesListPanel = (
+    <>
+      <div className="py-2.5 px-3.5 border-b border-border shrink-0">
+        <div className="text-xs font-semibold">规则脚本清单</div>
+        <div className="text-[11px] text-muted-foreground">
+          官方预置只读 · 点击克隆即可自定义
+        </div>
+      </div>
+      <div className="flex-1 divide-y divide-border overflow-y-auto">
+        {(rulesQuery.data ?? []).map((rule) => (
+          <button
+            key={rule.id}
+            type="button"
+            onClick={() => {
+              setSelectedRuleId(rule.id);
+              if (isMobile) setMobileScriptPane("editor");
+            }}
+            className={cn(
+              "w-full text-left p-3 hover:bg-secondary/50 transition-colors cursor-pointer space-y-1",
+              selectedRule?.id === rule.id && "bg-accent/70 border-l-2 border-primary"
+            )}
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-xs font-semibold truncate">{rule.name}</span>
+              {rule.is_builtin ? (
+                <Lock className="h-3 w-3 text-muted-foreground shrink-0" />
+              ) : (
+                <Badge variant="default" className="text-[9px] px-1.5 py-0 shrink-0">
+                  自定义
+                </Badge>
+              )}
+            </div>
+            <div className="flex items-center justify-between text-[10px] font-mono text-muted-foreground">
+              <span className="truncate">{rule.code}</span>
+              <span className="uppercase shrink-0 ml-1">{rule.target_type}</span>
+            </div>
+          </button>
+        ))}
+      </div>
+    </>
+  );
+
+  const ruleEditorPanel = selectedRule ? (
+    <>
+      <div className="p-3 border-b border-border space-y-2.5 shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+            <Badge variant={selectedRule.is_builtin ? "secondary" : "default"}>
+              {selectedRule.is_builtin ? "官方只读基准模板" : "本刊自定义脚本"}
+            </Badge>
+            <Badge variant="outline" className="font-mono text-[10px]">
+              {selectedRule.target_type.toUpperCase()}
+            </Badge>
+            <span className="text-xs font-mono text-muted-foreground truncate">
+              {selectedRule.code}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {isChief && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7 text-xs"
+                onClick={() => cloneRuleMutation.mutate(selectedRule.id)}
+                disabled={cloneRuleMutation.isPending}
+              >
+                <Copy className="h-3.5 w-3.5" /> 克隆自定义
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="secondary"
+              className="h-7 text-xs"
+              onClick={() => dryRunMutation.mutate()}
+              disabled={dryRunMutation.isPending}
+            >
+              <Play className="h-3.5 w-3.5" />{" "}
+              {dryRunMutation.isPending ? "试跑中..." : "沙箱试跑"}
+            </Button>
+            {isChief && !selectedRule.is_builtin && (
+              <>
+                <Button
+                  size="sm"
+                  className="h-7 text-xs"
+                  onClick={() => saveRuleMutation.mutate()}
+                  disabled={saveRuleMutation.isPending}
+                >
+                  <Save className="h-3.5 w-3.5" /> 保存
+                </Button>
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  className="h-7 w-7 text-destructive"
+                  onClick={() => deleteRuleMutation.mutate(selectedRule.id)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </Button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {!selectedRule.is_builtin && isChief ? (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <Input
+              className="sm:col-span-2 h-8 text-xs"
+              value={ruleName}
+              onChange={(e) => setRuleName(e.target.value)}
+              placeholder="规则名称"
+            />
+            <select
+              value={ruleSeverity}
+              onChange={(e) => setRuleSeverity(e.target.value as "ERROR" | "WARNING")}
+              className="h-8 rounded-md border border-input bg-card px-2 text-xs"
+            >
+              <option value="ERROR">默认阻断 (ERROR)</option>
+              <option value="WARNING">默认警告 (WARNING)</option>
+            </select>
+          </div>
+        ) : (
+          <p className="text-xs text-muted-foreground">{selectedRule.description}</p>
+        )}
+      </div>
+
+      <div className="flex-1 min-h-[260px]">
+        <Editor
+          height="100%"
+          defaultLanguage="python"
+          theme={theme === "dark" ? "vs-dark" : "vs"}
+          value={editorCode}
+          onChange={(val) => setEditorCode(val ?? "")}
+          options={{
+            readOnly: selectedRule.is_builtin || !isChief,
+            automaticLayout: true,
+            minimap: { enabled: false },
+            fontSize: isMobile ? 12 : 13,
+            fontFamily: "'JetBrains Mono', monospace",
+            scrollBeyondLastLine: false,
+            wordWrap: "on",
+            padding: { top: 12 },
+          }}
+        />
+      </div>
+    </>
+  ) : (
+    <div className="flex-1 flex items-center justify-center text-sm text-muted-foreground p-6">
+      请选择规则查看源码
+    </div>
+  );
+
+  const dryRunPanel = (
+    <>
+      <div className="py-2.5 px-3.5 border-b border-border shrink-0">
+        <div className="text-xs font-semibold">无网沙箱试跑输出</div>
+        <div className="text-[11px] text-muted-foreground">
+          内置含缺陷样本（跨图跳读 / RGB低清 / 缺出血 / 空白页）即时验证
+        </div>
+      </div>
+      <div className="flex-1 p-3.5 space-y-3 overflow-y-auto">
+        {!dryRunResult ? (
+          <div className="py-12 text-center text-xs text-muted-foreground space-y-2">
+            <Play className="h-6 w-6 mx-auto opacity-40" />
+            <div>点击「沙箱试跑」在隔离 Docker 容器中实测当前代码</div>
+          </div>
+        ) : (
+          <>
+            <div className="flex items-center justify-between text-xs">
+              <Badge variant={dryRunResult.ok ? "success" : "destructive"}>
+                {dryRunResult.ok ? "执行成功" : "拦截 / 报错"}
+              </Badge>
+              <span className="font-mono text-muted-foreground">
+                耗时 {dryRunResult.elapsed_ms} ms
+              </span>
+            </div>
+
+            {(dryRunResult.ast_errors ?? []).length > 0 && (
+              <div className="rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 p-3 space-y-1">
+                <div className="text-xs font-semibold text-red-700 dark:text-red-300 flex items-center gap-1">
+                  <ShieldAlert className="h-3.5 w-3.5" /> AST 安全拦截
+                </div>
+                {(dryRunResult.ast_errors ?? []).map((e, i) => (
+                  <div key={i} className="text-[11px] text-red-700 dark:text-red-300">
+                    • {e}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {dryRunResult.runtime_error && (
+              <div className="rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 p-3 text-[11px] font-mono text-red-700 dark:text-red-300 break-all">
+                {dryRunResult.runtime_error}
+              </div>
+            )}
+
+            {dryRunResult.ok && (dryRunResult.findings ?? []).length === 0 && (
+              <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 p-3 text-xs text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+                <CheckCircle2 className="h-4 w-4" /> 试跑零告警通过
+              </div>
+            )}
+
+            <div className="space-y-2">
+              {(dryRunResult.findings ?? []).map((f, idx) => (
+                <div
+                  key={idx}
+                  className={cn(
+                    "rounded-lg border p-2.5 text-xs space-y-1",
+                    f.level === "ERROR"
+                      ? "border-red-200 bg-red-50/70 dark:border-red-900/60 dark:bg-red-950/30"
+                      : "border-amber-200 bg-amber-50/70 dark:border-amber-900/60 dark:bg-amber-950/30"
+                  )}
+                >
+                  <div className="flex items-center justify-between">
+                    <Badge variant={f.level === "ERROR" ? "destructive" : "warning"}>
+                      {f.level}
+                    </Badge>
+                    <span className="font-mono text-[10px] text-muted-foreground">
+                      {f.location || (f.page ? `P${f.page}` : "")}
+                    </span>
+                  </div>
+                  <div className="font-medium leading-snug">{f.message}</div>
+                  {f.suggestion && (
+                    <div className="text-[11px] text-muted-foreground">
+                      建议：{f.suggestion}
+                    </div>
+                  )}
+                  {f.bbox && (
+                    <div className="text-[10px] font-mono text-muted-foreground">
+                      bbox: [{f.bbox.map((v) => v.toFixed(2)).join(", ")}]
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+    </>
+  );
+
   return (
     <div className="h-full flex flex-col overflow-hidden">
       <Tabs defaultValue="rules" className="flex-1 flex flex-col min-h-0">
         {/* Compact Top Bar with Tabs + LLM Prompt + New Rule */}
-        <div className="min-h-12 shrink-0 border-b border-border bg-card/60 px-4 py-1.5 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3 flex-wrap">
+        <div className="min-h-12 shrink-0 border-b border-border bg-card/60 px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 flex-wrap">
             <h1 className="font-editorial text-base font-bold">沙箱体检规则引擎</h1>
-            <TabsList className="h-8">
+            <TabsList className="h-auto flex-wrap p-0.5">
               <TabsTrigger value="rules" className="text-xs h-7">
-                <FileCode2 className="h-3.5 w-3.5 mr-1.5" /> Python 校验脚本库（
-                {(rulesQuery.data ?? []).length}）
+                <FileCode2 className="h-3.5 w-3.5 mr-1" /> 校验脚本 ({(rulesQuery.data ?? []).length})
               </TabsTrigger>
               <TabsTrigger value="profiles" className="text-xs h-7">
-                预检规则方案包（{(profilesQuery.data ?? []).length}）
+                规则方案包 ({(profilesQuery.data ?? []).length})
               </TabsTrigger>
             </TabsList>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap shrink-0">
             <Button
               variant="outline"
               size="sm"
@@ -356,287 +598,103 @@ export function PreflightStudioPage() {
                 handleCopyLLMPrompt(selectedRule?.target_type === "doc" ? "doc" : "pdf")
               }
             >
-              <ClipboardCopy className="h-3.5 w-3.5" /> 复制 LLM 编写提示词
+              <ClipboardCopy className="h-3.5 w-3.5" /> 复制 LLM 提示词
             </Button>
             {isChief && (
               <Button size="sm" className="h-8 text-xs" onClick={() => setNewRuleOpen(true)}>
-                <Plus className="h-3.5 w-3.5" /> 新建自定义规则
+                <Plus className="h-3.5 w-3.5" /> 新建规则
               </Button>
             )}
           </div>
         </div>
 
-        {/* Tab 1: Draggable 3-Pane Python Script Studio (22% : 48% : 30%) */}
-        <TabsContent value="rules" className="flex-1 min-h-0 mt-0 overflow-hidden">
-          <ResizablePanelGroup
-            storageId="sophora-preflight-split"
-            orientation="horizontal"
-            className="h-full w-full"
-          >
-            {/* Left Rule List (default 22%) */}
-            <ResizablePanel
-              id="pf-rules"
-              defaultSize="22%"
-              minSize="15%"
-              maxSize="35%"
-              className="flex flex-col bg-card/60 overflow-hidden"
-            >
-              <div className="py-2.5 px-3.5 border-b border-border shrink-0">
-                <div className="text-xs font-semibold">规则脚本清单</div>
-                <div className="text-[11px] text-muted-foreground">
-                  官方预置只读 · 点击克隆即可自定义
-                </div>
-              </div>
-              <div className="flex-1 divide-y divide-border overflow-y-auto">
-                {(rulesQuery.data ?? []).map((rule) => (
+        {/* Tab 1: Draggable 3-Pane Python Script Studio (Mobile Segmented Switcher | Desktop 22%:48%:30%) */}
+        <TabsContent value="rules" className="flex-1 min-h-0 mt-0 overflow-hidden flex flex-col">
+          {isMobile ? (
+            <>
+              <div className="shrink-0 border-b border-border bg-card px-2.5 py-1.5 grid grid-cols-3 gap-1">
+                {[
+                  { k: "rules" as const, label: `规则清单 (${(rulesQuery.data ?? []).length})` },
+                  { k: "editor" as const, label: "脚本源码" },
+                  {
+                    k: "dryrun" as const,
+                    label: dryRunResult
+                      ? `试跑 (${(dryRunResult.findings ?? []).length})`
+                      : "试跑输出",
+                  },
+                ].map((tab) => (
                   <button
-                    key={rule.id}
+                    key={tab.k}
                     type="button"
-                    onClick={() => setSelectedRuleId(rule.id)}
+                    onClick={() => setMobileScriptPane(tab.k)}
                     className={cn(
-                      "w-full text-left p-3 hover:bg-secondary/50 transition-colors cursor-pointer space-y-1",
-                      selectedRule?.id === rule.id && "bg-accent/70 border-l-2 border-primary"
+                      "rounded-md py-1.5 text-xs font-medium transition-colors cursor-pointer",
+                      mobileScriptPane === tab.k
+                        ? "bg-primary text-primary-foreground shadow-2xs"
+                        : "bg-secondary/70 text-muted-foreground hover:text-foreground"
                     )}
                   >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-xs font-semibold truncate">{rule.name}</span>
-                      {rule.is_builtin ? (
-                        <Lock className="h-3 w-3 text-muted-foreground shrink-0" />
-                      ) : (
-                        <Badge variant="default" className="text-[9px] px-1.5 py-0 shrink-0">
-                          自定义
-                        </Badge>
-                      )}
-                    </div>
-                    <div className="flex items-center justify-between text-[10px] font-mono text-muted-foreground">
-                      <span className="truncate">{rule.code}</span>
-                      <span className="uppercase shrink-0 ml-1">{rule.target_type}</span>
-                    </div>
+                    {tab.label}
                   </button>
                 ))}
               </div>
-            </ResizablePanel>
-
-            <ResizableHandle />
-
-            {/* Center Monaco Editor (default 48%) */}
-            <ResizablePanel
-              id="pf-editor"
-              defaultSize="48%"
-              minSize="30%"
-              className="flex flex-col bg-card overflow-hidden"
-            >
-              {selectedRule ? (
-                <>
-                  <div className="p-3 border-b border-border space-y-2.5 shrink-0">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <Badge variant={selectedRule.is_builtin ? "secondary" : "default"}>
-                          {selectedRule.is_builtin ? "官方只读基准模板" : "本刊自定义脚本"}
-                        </Badge>
-                        <Badge variant="outline" className="font-mono text-[10px]">
-                          {selectedRule.target_type.toUpperCase()}
-                        </Badge>
-                        <span className="text-xs font-mono text-muted-foreground truncate">
-                          {selectedRule.code}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        {isChief && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="h-7 text-xs"
-                            onClick={() => cloneRuleMutation.mutate(selectedRule.id)}
-                            disabled={cloneRuleMutation.isPending}
-                          >
-                            <Copy className="h-3.5 w-3.5" /> 克隆自定义
-                          </Button>
-                        )}
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          className="h-7 text-xs"
-                          onClick={() => dryRunMutation.mutate()}
-                          disabled={dryRunMutation.isPending}
-                        >
-                          <Play className="h-3.5 w-3.5" />{" "}
-                          {dryRunMutation.isPending ? "试跑中..." : "沙箱试跑"}
-                        </Button>
-                        {isChief && !selectedRule.is_builtin && (
-                          <>
-                            <Button
-                              size="sm"
-                              className="h-7 text-xs"
-                              onClick={() => saveRuleMutation.mutate()}
-                              disabled={saveRuleMutation.isPending}
-                            >
-                              <Save className="h-3.5 w-3.5" /> 保存
-                            </Button>
-                            <Button
-                              size="icon"
-                              variant="ghost"
-                              className="h-7 w-7 text-destructive"
-                              onClick={() => deleteRuleMutation.mutate(selectedRule.id)}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
-                          </>
-                        )}
-                      </div>
-                    </div>
-
-                    {!selectedRule.is_builtin && isChief ? (
-                      <div className="grid grid-cols-3 gap-2">
-                        <Input
-                          className="col-span-2 h-8 text-xs"
-                          value={ruleName}
-                          onChange={(e) => setRuleName(e.target.value)}
-                          placeholder="规则名称"
-                        />
-                        <select
-                          value={ruleSeverity}
-                          onChange={(e) => setRuleSeverity(e.target.value as "ERROR" | "WARNING")}
-                          className="h-8 rounded-md border border-input bg-card px-2 text-xs"
-                        >
-                          <option value="ERROR">默认阻断 (ERROR)</option>
-                          <option value="WARNING">默认警告 (WARNING)</option>
-                        </select>
-                      </div>
-                    ) : (
-                      <p className="text-xs text-muted-foreground">{selectedRule.description}</p>
-                    )}
-                  </div>
-
-                  <div className="flex-1 min-h-0">
-                    <Editor
-                      height="100%"
-                      defaultLanguage="python"
-                      theme={theme === "dark" ? "vs-dark" : "vs"}
-                      value={editorCode}
-                      onChange={(val) => setEditorCode(val ?? "")}
-                      options={{
-                        readOnly: selectedRule.is_builtin || !isChief,
-                        automaticLayout: true,
-                        minimap: { enabled: false },
-                        fontSize: 13,
-                        fontFamily: "'JetBrains Mono', monospace",
-                        scrollBeyondLastLine: false,
-                        wordWrap: "on",
-                        padding: { top: 12 },
-                      }}
-                    />
-                  </div>
-                </>
-              ) : (
-                <div className="flex-1 flex items-center justify-center text-sm text-muted-foreground">
-                  请选择左侧规则查看源码
-                </div>
-              )}
-            </ResizablePanel>
-
-            <ResizableHandle />
-
-            {/* Right Dry-Run Output Panel (default 30%) */}
-            <ResizablePanel
-              id="pf-dryrun"
-              defaultSize="30%"
-              minSize="20%"
-              maxSize="46%"
-              className="flex flex-col bg-card/70 overflow-hidden"
-            >
-              <div className="py-2.5 px-3.5 border-b border-border shrink-0">
-                <div className="text-xs font-semibold">无网沙箱试跑输出</div>
-                <div className="text-[11px] text-muted-foreground">
-                  内置含缺陷样本（跨图跳读 / RGB低清 / 缺出血 / 空白页）即时验证
-                </div>
+              <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-card">
+                {mobileScriptPane === "rules"
+                  ? rulesListPanel
+                  : mobileScriptPane === "editor"
+                    ? ruleEditorPanel
+                    : dryRunPanel}
               </div>
-              <div className="flex-1 p-3.5 space-y-3 overflow-y-auto">
-                {!dryRunResult ? (
-                  <div className="py-12 text-center text-xs text-muted-foreground space-y-2">
-                    <Play className="h-6 w-6 mx-auto opacity-40" />
-                    <div>点击「沙箱试跑」在隔离 Docker 容器中实测当前代码</div>
-                  </div>
-                ) : (
-                  <>
-                    <div className="flex items-center justify-between text-xs">
-                      <Badge variant={dryRunResult.ok ? "success" : "destructive"}>
-                        {dryRunResult.ok ? "执行成功" : "拦截 / 报错"}
-                      </Badge>
-                      <span className="font-mono text-muted-foreground">
-                        耗时 {dryRunResult.elapsed_ms} ms
-                      </span>
-                    </div>
+            </>
+          ) : (
+            <ResizablePanelGroup
+              storageId="sophora-preflight-split"
+              orientation="horizontal"
+              className="h-full w-full"
+            >
+              {/* Left Rule List (default 22%) */}
+              <ResizablePanel
+                id="pf-rules"
+                defaultSize="22%"
+                minSize="15%"
+                maxSize="35%"
+                className="flex flex-col bg-card/60 overflow-hidden"
+              >
+                {rulesListPanel}
+              </ResizablePanel>
 
-                    {(dryRunResult.ast_errors ?? []).length > 0 && (
-                      <div className="rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 p-3 space-y-1">
-                        <div className="text-xs font-semibold text-red-700 dark:text-red-300 flex items-center gap-1">
-                          <ShieldAlert className="h-3.5 w-3.5" /> AST 安全拦截
-                        </div>
-                        {(dryRunResult.ast_errors ?? []).map((e, i) => (
-                          <div key={i} className="text-[11px] text-red-700 dark:text-red-300">
-                            • {e}
-                          </div>
-                        ))}
-                      </div>
-                    )}
+              <ResizableHandle />
 
-                    {dryRunResult.runtime_error && (
-                      <div className="rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 p-3 text-[11px] font-mono text-red-700 dark:text-red-300 break-all">
-                        {dryRunResult.runtime_error}
-                      </div>
-                    )}
+              {/* Center Monaco Editor (default 48%) */}
+              <ResizablePanel
+                id="pf-editor"
+                defaultSize="48%"
+                minSize="30%"
+                className="flex flex-col bg-card overflow-hidden"
+              >
+                {ruleEditorPanel}
+              </ResizablePanel>
 
-                    {dryRunResult.ok && (dryRunResult.findings ?? []).length === 0 && (
-                      <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 p-3 text-xs text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
-                        <CheckCircle2 className="h-4 w-4" /> 试跑零告警通过
-                      </div>
-                    )}
+              <ResizableHandle />
 
-                    <div className="space-y-2">
-                      {(dryRunResult.findings ?? []).map((f, idx) => (
-                        <div
-                          key={idx}
-                          className={cn(
-                            "rounded-lg border p-2.5 text-xs space-y-1",
-                            f.level === "ERROR"
-                              ? "border-red-200 bg-red-50/70 dark:border-red-900/60 dark:bg-red-950/30"
-                              : "border-amber-200 bg-amber-50/70 dark:border-amber-900/60 dark:bg-amber-950/30"
-                          )}
-                        >
-                          <div className="flex items-center justify-between">
-                            <Badge variant={f.level === "ERROR" ? "destructive" : "warning"}>
-                              {f.level}
-                            </Badge>
-                            <span className="font-mono text-[10px] text-muted-foreground">
-                              {f.location || (f.page ? `P${f.page}` : "")}
-                            </span>
-                          </div>
-                          <div className="font-medium leading-snug">{f.message}</div>
-                          {f.suggestion && (
-                            <div className="text-[11px] text-muted-foreground">
-                              建议：{f.suggestion}
-                            </div>
-                          )}
-                          {f.bbox && (
-                            <div className="text-[10px] font-mono text-muted-foreground">
-                              bbox: [{f.bbox.map((v) => v.toFixed(2)).join(", ")}]
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </>
-                )}
-              </div>
-            </ResizablePanel>
-          </ResizablePanelGroup>
+              {/* Right Dry-Run Output Panel (default 30%) */}
+              <ResizablePanel
+                id="pf-dryrun"
+                defaultSize="30%"
+                minSize="20%"
+                maxSize="46%"
+                className="flex flex-col bg-card/70 overflow-hidden"
+              >
+                {dryRunPanel}
+              </ResizablePanel>
+            </ResizablePanelGroup>
+          )}
         </TabsContent>
 
         {/* Profiles Tab */}
-        <TabsContent value="profiles" className="flex-1 overflow-y-auto p-5 mt-0">
+        <TabsContent value="profiles" className="flex-1 overflow-y-auto p-3.5 sm:p-5 mt-0">
           <Card>
-            <CardHeader className="flex flex-row items-center justify-between">
+            <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <CardTitle>预检规则方案包（Preflight Profiles）</CardTitle>
                 <CardDescription>
@@ -644,13 +702,13 @@ export function PreflightStudioPage() {
                 </CardDescription>
               </div>
               {isChief && (
-                <Button size="sm" onClick={openCreateProfileDialog}>
+                <Button size="sm" className="self-start sm:self-auto shrink-0" onClick={openCreateProfileDialog}>
                   <Plus className="h-4 w-4" /> 新建预检方案
                 </Button>
               )}
             </CardHeader>
             <CardContent>
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(22rem,1fr))] gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-[repeat(auto-fill,minmax(22rem,1fr))] gap-4">
                 {(profilesQuery.data ?? []).map((pf) => (
                   <div
                     key={pf.id}

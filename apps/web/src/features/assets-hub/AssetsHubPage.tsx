@@ -123,7 +123,7 @@ export function AssetsHubPage() {
   };
 
   return (
-    <div className="p-6 w-full space-y-6">
+    <div className="p-4 sm:p-6 w-full space-y-5 sm:space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="font-editorial text-2xl font-bold">公共视觉资产与母版库</h1>
@@ -159,7 +159,7 @@ export function AssetsHubPage() {
       </div>
 
       {/* Responsive Auto-Fill Grid per spec */}
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(18rem,1fr))] gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-[repeat(auto-fill,minmax(18rem,1fr))] gap-4">
         {(assetsQuery.data ?? []).map((asset) => (
           <Card key={asset.id} className="flex flex-col justify-between">
             <CardHeader className="pb-3">

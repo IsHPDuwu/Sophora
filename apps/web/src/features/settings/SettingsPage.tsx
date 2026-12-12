@@ -322,7 +322,7 @@ export function SettingsPage() {
   };
 
   return (
-    <div className="p-6 max-w-6xl mx-auto space-y-5">
+    <div className="p-4 sm:p-6 max-w-6xl mx-auto space-y-5">
       <div>
         <h1 className="font-editorial text-xl font-bold">团队与刊物设置</h1>
         <p className="text-xs text-muted-foreground mt-0.5">
@@ -331,7 +331,7 @@ export function SettingsPage() {
       </div>
 
       <Tabs defaultValue={activePublicationId ? "members" : "admin"}>
-        <TabsList>
+        <TabsList className="flex flex-wrap h-auto gap-1 w-full sm:w-auto justify-start">
           <TabsTrigger value="members" disabled={!activePublicationId}>
             <Users className="h-3.5 w-3.5 mr-1.5" /> 本刊成员与兼岗角色
           </TabsTrigger>
@@ -348,7 +348,7 @@ export function SettingsPage() {
         {/* Tab 1: Current Publication Members & Multi-Roles */}
         <TabsContent value="members" className="mt-4">
           <Card>
-            <CardHeader className="flex flex-row items-center justify-between">
+            <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <CardTitle className="text-base">本刊成员与兼岗角色</CardTitle>
                 <CardDescription>
@@ -370,7 +370,7 @@ export function SettingsPage() {
             </CardHeader>
             <CardContent className="divide-y divide-border">
               {(membersQuery.data ?? []).map((m) => (
-                <div key={m.id} className="py-3 flex items-center justify-between gap-4">
+                <div key={m.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4">
                   <div>
                     <div className="text-sm font-medium">
                       {m.display_name}{" "}
@@ -584,7 +584,7 @@ export function SettingsPage() {
         {isSuper && (
           <TabsContent value="admin" className="mt-4 space-y-5">
             <Card>
-              <CardHeader className="flex flex-row items-center justify-between">
+              <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <CardTitle className="text-base">全站刊物工作空间</CardTitle>
                   <CardDescription>仅系统超级管理员可新建、切换或归档刊物空间</CardDescription>
@@ -653,7 +653,7 @@ export function SettingsPage() {
             </Card>
 
             <Card>
-              <CardHeader className="flex flex-row items-center justify-between">
+              <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <CardTitle className="text-base">全站内部账号管理</CardTitle>
                   <CardDescription>创建账号、重置忘记的密码或停用离职编辑账号</CardDescription>

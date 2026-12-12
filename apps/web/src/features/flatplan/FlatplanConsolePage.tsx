@@ -101,33 +101,31 @@ function SortableFlatplanRow({
         isDragging && "bg-accent/70 shadow-md relative z-20"
       )}
     >
-      {/* 1. Drag Handle + Physical Page Range */}
-      <td className="py-2.5 pl-3 pr-2 whitespace-nowrap w-[14%]">
-        <div className="flex flex-col gap-1">
-          <div className="flex items-center gap-1.5">
-            {canDrag ? (
-              <button
-                type="button"
-                {...attributes}
-                {...listeners}
-                className="p-0.5 text-muted-foreground/60 hover:text-foreground cursor-grab active:cursor-grabbing"
-                title="拖拽调序（松手自动重算后续所有页码与跨页 P2 状态）"
-              >
-                <GripVertical className="h-4 w-4" />
-              </button>
-            ) : (
-              <span className="w-5 inline-block" />
-            )}
-            <span className="font-mono text-xs font-bold text-primary">{pageRange}</span>
-            <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-              {displayPages}P
-            </span>
-          </div>
+      {/* 1. Drag Handle + Physical Page Range + Single-Line 跨 Badge */}
+      <td className="py-2.5 pl-3 pr-2 whitespace-nowrap align-middle w-[14%]">
+        <div className="flex items-center gap-1.5">
+          {canDrag ? (
+            <button
+              type="button"
+              {...attributes}
+              {...listeners}
+              className="p-0.5 text-muted-foreground/60 hover:text-foreground cursor-grab active:cursor-grabbing shrink-0"
+              title="拖拽调序"
+            >
+              <GripVertical className="h-4 w-4" />
+            </button>
+          ) : (
+            <span className="w-5 inline-block shrink-0" />
+          )}
+          <span className="font-mono text-xs font-bold text-primary">{pageRange}</span>
+          <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground leading-none">
+            {displayPages}P
+          </span>
           {spreadBadge && (
             <span
               title={spreadBadge.title}
               className={cn(
-                "ml-6 inline-flex w-fit items-center rounded px-1.5 py-0.5 text-[10px] font-medium leading-none",
+                "inline-flex items-center justify-center rounded px-1.5 py-0.5 text-[10px] font-medium leading-none shrink-0",
                 spreadBadge.className
               )}
             >
@@ -138,8 +136,8 @@ function SortableFlatplanRow({
       </td>
 
       {/* 2. Slot Type + Section Name */}
-      <td className="py-2.5 px-3 w-[17%]">
-        <div className="flex items-center gap-2">
+      <td className="py-2.5 px-3 align-middle w-[16%]">
+        <div className="flex items-center gap-2 min-w-0">
           <Badge
             variant={slot.slot_type === "cover" ? "default" : "outline"}
             className="text-[10px] px-1.5 py-0 shrink-0"
@@ -148,22 +146,17 @@ function SortableFlatplanRow({
               ? "前置占页"
               : (SLOT_TYPE_LABELS[slot.slot_type] ?? slot.slot_type)}
           </Badge>
-          <span className="font-medium text-sm">{slot.section_name}</span>
-          {slot.suppress_page_number && slot.slot_type !== "cover" && (
-            <span className="text-[10px] text-muted-foreground" title="合刊时占页不印页码">
-              · 不印码
-            </span>
-          )}
+          <span className="font-medium text-sm truncate">{slot.section_name}</span>
         </div>
       </td>
 
       {/* 3. Linked Submission (Clickable Direct Jump or Inline Bind) */}
-      <td className="py-2.5 px-3 w-[24%] max-w-0">
+      <td className="py-2.5 px-3 align-middle w-[23%] max-w-0">
         {slot.submission_id && slot.submission_title ? (
           <button
             type="button"
             onClick={() => onOpenSubmission(slot.submission_id!)}
-            className="group/link text-left max-w-full cursor-pointer"
+            className="group/link block w-full text-left max-w-full cursor-pointer"
             title="点击直达投稿池与三审台展开该文稿"
           >
             <div className="text-xs font-medium text-foreground group-hover/link:text-primary group-hover/link:underline truncate flex items-center gap-1">
@@ -202,7 +195,7 @@ function SortableFlatplanRow({
       </td>
 
       {/* 4. Text Editor + Designer Chips (Inline Quick Assign) */}
-      <td className="py-2.5 px-3 whitespace-nowrap w-[16%]">
+      <td className="py-2.5 px-3 whitespace-nowrap align-middle w-[16%]">
         <div className="flex items-center gap-1.5">
           {slot.submission_editor_name && (
             <span
@@ -251,7 +244,7 @@ function SortableFlatplanRow({
       </td>
 
       {/* 5. Unified End-to-End Pipeline Stage */}
-      <td className="py-2.5 px-3 whitespace-nowrap w-[17%]">
+      <td className="py-2.5 px-3 whitespace-nowrap align-middle w-[17%]">
         <span
           className={cn(
             "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium",
@@ -264,7 +257,7 @@ function SortableFlatplanRow({
       </td>
 
       {/* 6. Quick Actions */}
-      <td className="py-2.5 pl-2 pr-4 whitespace-nowrap text-right w-[14%]">
+      <td className="py-2.5 pl-2 pr-4 whitespace-nowrap align-middle text-right w-[14%]">
         <div className="inline-flex items-center gap-1.5">
           <Button
             size="sm"
@@ -285,6 +278,104 @@ function SortableFlatplanRow({
         </div>
       </td>
     </tr>
+  );
+}
+
+function MobileFlatplanCard({
+  slot,
+  onOpenViewer,
+  onOpenDrawer,
+  onOpenSubmission,
+}: {
+  slot: SlotItem;
+  onOpenViewer: (slotId: string) => void;
+  onOpenDrawer: (slot: SlotItem, tab?: "config" | "delivery" | "history") => void;
+  onOpenSubmission: (submissionId: string) => void;
+}) {
+  const stage = getSlotPipelineStage(slot);
+  const pageRange = formatSlotPageRange(slot);
+  const spreadBadge = getSpreadModeBadge(slot);
+  const displayPages = slot.effective_pages ?? slot.expected_pages;
+
+  return (
+    <div className="p-3.5 space-y-2.5 border-b border-border/70 last:border-b-0">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="font-mono text-xs font-bold text-primary shrink-0">{pageRange}</span>
+          <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground leading-none shrink-0">
+            {displayPages}P
+          </span>
+          {spreadBadge && (
+            <span
+              title={spreadBadge.title}
+              className={cn(
+                "inline-flex items-center justify-center rounded px-1.5 py-0.5 text-[10px] font-medium leading-none shrink-0",
+                spreadBadge.className
+              )}
+            >
+              {spreadBadge.label}
+            </span>
+          )}
+          <Badge
+            variant={slot.slot_type === "cover" ? "default" : "outline"}
+            className="text-[10px] px-1.5 py-0 shrink-0"
+          >
+            {slot.slot_type === "front_matter"
+              ? "前置占页"
+              : (SLOT_TYPE_LABELS[slot.slot_type] ?? slot.slot_type)}
+          </Badge>
+        </div>
+        <span
+          className={cn(
+            "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium shrink-0",
+            stage.badgeClass
+          )}
+        >
+          <span className={cn("h-1.5 w-1.5 rounded-full shrink-0", stage.dotClass)} />
+          {stage.label}
+        </span>
+      </div>
+
+      <div className="space-y-1">
+        <div className="font-semibold text-sm">{slot.section_name}</div>
+        {slot.submission_id && slot.submission_title && (
+          <button
+            type="button"
+            onClick={() => onOpenSubmission(slot.submission_id!)}
+            className="text-left text-xs text-primary hover:underline flex items-center gap-1 max-w-full cursor-pointer"
+          >
+            <span className="truncate">《{slot.submission_title}》</span>
+            <ArrowUpRight className="h-3 w-3 shrink-0" />
+          </button>
+        )}
+      </div>
+
+      <div className="flex items-center justify-between gap-2 pt-1">
+        <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground min-w-0 truncate">
+          {slot.submission_editor_name && <span>责:{slot.submission_editor_name}</span>}
+          {slot.designer_name && <span>美:{slot.designer_name}</span>}
+          {!slot.submission_editor_name && !slot.designer_name && <span>未指派负责人</span>}
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <Button
+            size="sm"
+            variant="secondary"
+            className="h-7 px-2 text-xs"
+            onClick={() => onOpenViewer(slot.id)}
+          >
+            看样 <ArrowUpRight className="h-3 w-3" />
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 px-2 text-xs"
+            onClick={() => onOpenDrawer(slot, slot.latest_delivery ? "delivery" : "config")}
+          >
+            <SlidersHorizontal className="h-3 w-3" /> 配置
+          </Button>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -591,10 +682,10 @@ export function FlatplanConsolePage() {
 
   return (
     <div className="flex flex-col h-full">
-      {/* Compact 48px KPI & Toolbar Bar */}
-      <div className="h-12 shrink-0 border-b border-border bg-card/60 px-4 flex items-center justify-between gap-4 overflow-x-auto">
+      {/* Compact KPI & Toolbar Bar (responsive wrap on portrait mobile) */}
+      <div className="min-h-12 shrink-0 border-b border-border bg-card/60 px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2.5 sm:gap-4">
         {/* Left: Compact Inline KPI Strip */}
-        <div className="flex items-center gap-4 text-xs whitespace-nowrap">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
           <div className="flex items-center gap-1.5">
             <span className="text-muted-foreground">文稿定稿</span>
             <span className="font-mono font-bold text-foreground">
@@ -677,7 +768,7 @@ export function FlatplanConsolePage() {
       </div>
 
       {/* Main Scrollable Stage */}
-      <div className="flex-1 overflow-y-auto p-4 lg:p-5">
+      <div className="flex-1 overflow-y-auto p-3 sm:p-4 lg:p-5">
         {dash && allSlots.length === 0 ? (
           /* Zero Dead-End Empty State with One-Click Standard Template */
           <div className="max-w-xl mx-auto mt-10 rounded-2xl border border-dashed border-border bg-card p-8 text-center space-y-4">
@@ -712,43 +803,63 @@ export function FlatplanConsolePage() {
           <div className="space-y-4 w-full">
             {/* Pinned Outer Cover Group */}
             <div className="rounded-xl border border-border bg-card overflow-hidden shadow-xs">
-              <div className="px-4 py-2 bg-secondary/45 border-b border-border flex items-center justify-between">
+              <div className="px-3.5 sm:px-4 py-2 bg-secondary/45 border-b border-border flex flex-wrap items-center justify-between gap-1.5">
                 <div className="flex items-center gap-2 text-xs font-semibold">
-                  <span className="h-2 w-2 rounded-full bg-primary" />
+                  <span className="h-2 w-2 rounded-full bg-primary shrink-0" />
                   <span>外封组（C1~C4 / 跨页外封 · 书脊 {dash.issue.spine_width_mm}mm）</span>
                 </div>
-                <span className="text-[11px] text-muted-foreground">
+                <span className="hidden sm:inline text-[11px] text-muted-foreground">
                   不计入内芯连续页码 · 独立导出 00_Cover_Spread.pdf
                 </span>
               </div>
               {dash.cover_slots.length > 0 ? (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <tbody>
-                      {dash.cover_slots.map((slot) => (
-                        <SortableFlatplanRow
-                          key={slot.id}
-                          slot={slot}
-                          canDrag={false}
-                          isChief={isChief}
-                          members={membersQuery.data ?? []}
-                          submissions={subsQuery.data ?? []}
-                          onInlinePatch={(slotId, body) =>
-                            inlinePatchMutation.mutate({ slotId, body })
-                          }
-                          onOpenViewer={(id) => navigate(`/studio?slotId=${id}`)}
-                          onOpenDrawer={(s, t) => {
-                            setDrawerInitialTab(t ?? "delivery");
-                            setDrawerSlotId(s.id);
-                          }}
-                          onOpenSubmission={(subId) =>
-                            navigate(`/submissions?submissionId=${subId}`)
-                          }
-                        />
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <>
+                  {/* Mobile Portrait Cards */}
+                  <div className="md:hidden">
+                    {dash.cover_slots.map((slot) => (
+                      <MobileFlatplanCard
+                        key={slot.id}
+                        slot={slot}
+                        onOpenViewer={(id) => navigate(`/studio?slotId=${id}`)}
+                        onOpenDrawer={(s, t) => {
+                          setDrawerInitialTab(t ?? "delivery");
+                          setDrawerSlotId(s.id);
+                        }}
+                        onOpenSubmission={(subId) =>
+                          navigate(`/submissions?submissionId=${subId}`)
+                        }
+                      />
+                    ))}
+                  </div>
+                  {/* Desktop Master Table */}
+                  <div className="hidden md:block overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <tbody>
+                        {dash.cover_slots.map((slot) => (
+                          <SortableFlatplanRow
+                            key={slot.id}
+                            slot={slot}
+                            canDrag={false}
+                            isChief={isChief}
+                            members={membersQuery.data ?? []}
+                            submissions={subsQuery.data ?? []}
+                            onInlinePatch={(slotId, body) =>
+                              inlinePatchMutation.mutate({ slotId, body })
+                            }
+                            onOpenViewer={(id) => navigate(`/studio?slotId=${id}`)}
+                            onOpenDrawer={(s, t) => {
+                              setDrawerInitialTab(t ?? "delivery");
+                              setDrawerSlotId(s.id);
+                            }}
+                            onOpenSubmission={(subId) =>
+                              navigate(`/submissions?submissionId=${subId}`)
+                            }
+                          />
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
               ) : (
                 <div className="px-4 py-3 text-xs text-muted-foreground flex items-center justify-between">
                   <span>暂未设置外封坑位</span>
@@ -771,13 +882,13 @@ export function FlatplanConsolePage() {
 
             {/* Inner Body Sequential Flatplan Table with Drag-and-Drop Reorder */}
             <div className="rounded-xl border border-border bg-card overflow-hidden shadow-xs">
-              <div className="px-4 py-2 bg-secondary/45 border-b border-border flex items-center justify-between">
+              <div className="px-3.5 sm:px-4 py-2 bg-secondary/45 border-b border-border flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-semibold">
-                  <span className="h-2 w-2 rounded-full bg-emerald-600" />
+                  <span className="h-2 w-2 rounded-full bg-emerald-600 shrink-0" />
                   <span>内芯连续页序总控表（P1 – P{dash.issue.total_inner_pages}）</span>
                   {isChief && (
-                    <Badge variant="outline" className="text-[10px] font-normal">
-                      拖拽左侧手柄调序 · 自动重算全刊页码
+                    <Badge variant="outline" className="hidden md:inline-flex text-[10px] font-normal">
+                      拖拽左侧手柄调序
                     </Badge>
                   )}
                 </div>
@@ -787,16 +898,35 @@ export function FlatplanConsolePage() {
                 </span>
               </div>
 
-              <div className="overflow-x-auto">
+              {/* Mobile Portrait Stacked Flatplan Cards */}
+              <div className="md:hidden">
+                {dash.inner_slots.map((slot) => (
+                  <MobileFlatplanCard
+                    key={slot.id}
+                    slot={slot}
+                    onOpenViewer={(id) => navigate(`/studio?slotId=${id}`)}
+                    onOpenDrawer={(s, t) => {
+                      setDrawerInitialTab(t ?? "delivery");
+                      setDrawerSlotId(s.id);
+                    }}
+                    onOpenSubmission={(subId) =>
+                      navigate(`/submissions?submissionId=${subId}`)
+                    }
+                  />
+                ))}
+              </div>
+
+              {/* Desktop Master Flatplan Table */}
+              <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-border bg-muted/40 text-[11px] font-medium text-muted-foreground">
-                      <th className="py-2 pl-3 pr-2 w-[14%]">物理页码</th>
-                      <th className="py-2 px-3 w-[16%]">坑位类型 / 栏目</th>
-                      <th className="py-2 px-3 w-[23%]">绑定文稿（点击直达三审）</th>
-                      <th className="py-2 px-3 w-[16%]">责编 / 美编负责人</th>
-                      <th className="py-2 px-3 w-[17%]">全流程进度</th>
-                      <th className="py-2 pl-2 pr-4 text-right w-[14%]">快捷直达</th>
+                      <th className="py-2 pl-3 pr-2 align-middle w-[14%]">物理页码</th>
+                      <th className="py-2 px-3 align-middle w-[16%]">坑位类型 / 栏目</th>
+                      <th className="py-2 px-3 align-middle w-[23%]">绑定文稿（点击直达三审）</th>
+                      <th className="py-2 px-3 align-middle w-[16%]">责编 / 美编负责人</th>
+                      <th className="py-2 px-3 align-middle w-[17%]">全流程进度</th>
+                      <th className="py-2 pl-2 pr-4 align-middle text-right w-[14%]">快捷直达</th>
                     </tr>
                   </thead>
                   <DndContext
@@ -839,14 +969,14 @@ export function FlatplanConsolePage() {
           </div>
         ) : dash ? (
           /* Secondary View: Spread Thumbnail Preview (Verso Even + Recto Odd) */
-          <div className="w-full space-y-6 flatplan-grid rounded-2xl border border-border p-5">
+          <div className="w-full space-y-5 sm:space-y-6 flatplan-grid rounded-2xl border border-border p-3 sm:p-5">
             {/* Cover Strip */}
             {dash.cover_slots.length > 0 && (
               <div className="space-y-2.5">
                 <div className="text-xs font-semibold flex items-center gap-2">
                   <span className="h-2 w-2 rounded-full bg-primary" /> 外封预览
                 </div>
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(16rem,1fr))] gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-[repeat(auto-fill,minmax(16rem,1fr))] gap-4">
                   {dash.cover_slots.map((slot) => {
                     const st = getSlotPipelineStage(slot);
                     const thumbs = (slot.latest_delivery?.thumbnails_meta ?? []) as Array<{
@@ -888,7 +1018,7 @@ export function FlatplanConsolePage() {
               <div className="text-xs font-semibold flex items-center gap-2">
                 <span className="h-2 w-2 rounded-full bg-emerald-600" /> 内芯对页拼版预览（左偶页 + 右奇页）
               </div>
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(20rem,1fr))] gap-5">
+              <div className="grid grid-cols-1 sm:grid-cols-[repeat(auto-fill,minmax(20rem,1fr))] gap-4 sm:gap-5">
                 {spreadPages.map((pair, idx) => (
                   <div
                     key={idx}
