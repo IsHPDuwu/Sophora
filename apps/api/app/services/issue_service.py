@@ -13,12 +13,37 @@ from app.models.users import User
 from app.schemas.issues import IssueResponse, SlotDeliveryResponse, SlotResponse
 
 
+def resolve_slot_spread_layout(
+    slot_type: str,
+    delivery_structure_mode: str | None,
+    start_page: int | None,
+    base_pages: int,
+) -> tuple[int, bool | None]:
+    """Compute (effective_pages, includes_p2_cover) for a slot starting at `start_page`.
+
+    For `article` slots with `delivery_structure_mode == "p1_blank_p2_cond_cover"`:
+      - Designer PDF: P1 blank (always stripped), P2 left-hand transition cover, P3..Pn right-hand spread body.
+      - Standard L-to-R binding parity: odd physical page = right (recto), even = left (verso).
+      - Even start_page (left page): keep P2 cover (+1P, slice P2..Pn) so P3 lands on odd right page.
+      - Odd start_page (right page): skip P2 (+0P, slice P3..Pn) so P3 lands directly on odd right page.
+    """
+    base = max(1, int(base_pages or 1))
+    if slot_type == "article" and delivery_structure_mode == "p1_blank_p2_cond_cover":
+        if start_page is None:
+            return base, False
+        if start_page % 2 == 0:
+            return base + 1, True
+        return base, False
+    return base, None
+
+
 async def recompute_issue_page_numbers(db: AsyncSession, issue_id: UUID) -> list[IssueSlot]:
     """Recalculate physical inner page numbers across all slots of an issue.
 
     Rules from design spec:
       - cover slots: count_page_number=False -> computed_start_page = None
       - front_matter / toc / article: count_page_number=True -> sequential 1-based page offset
+      - p1_blank_p2_cond_cover article slots: dynamically add +1P when starting on an even (left) page
     """
     await db.flush()
     slots = (
@@ -35,7 +60,13 @@ async def recompute_issue_page_numbers(db: AsyncSession, issue_id: UUID) -> list
             slot.computed_start_page = None
         else:
             slot.computed_start_page = current_page
-            current_page += max(1, int(slot.expected_pages or 1))
+            eff_pages, _ = resolve_slot_spread_layout(
+                slot.slot_type,
+                slot.delivery_structure_mode,
+                current_page,
+                slot.expected_pages,
+            )
+            current_page += eff_pages
 
     await db.flush()
     return list(slots)
@@ -43,13 +74,24 @@ async def recompute_issue_page_numbers(db: AsyncSession, issue_id: UUID) -> list
 
 async def serialize_issue(db: AsyncSession, issue: Issue) -> IssueResponse:
     slots = (
-        await db.execute(select(IssueSlot).where(IssueSlot.issue_id == issue.id))
+        await db.execute(
+            select(IssueSlot)
+            .where(IssueSlot.issue_id == issue.id)
+            .order_by(IssueSlot.sort_order.asc(), IssueSlot.id.asc())
+        )
     ).scalars().all()
-    total_inner = sum(
-        int(s.expected_pages or 0)
-        for s in slots
-        if s.slot_type != "cover" and s.count_page_number
-    )
+    current_page = 1
+    total_inner = 0
+    for s in slots:
+        if s.slot_type != "cover" and s.count_page_number:
+            eff_pages, _ = resolve_slot_spread_layout(
+                s.slot_type,
+                s.delivery_structure_mode,
+                current_page,
+                s.expected_pages,
+            )
+            total_inner += eff_pages
+            current_page += eff_pages
     approved = sum(1 for s in slots if s.status == "approved")
     return IssueResponse(
         id=issue.id,
@@ -238,6 +280,12 @@ async def serialize_slots(db: AsyncSession, slots: list[IssueSlot]) -> list[Slot
         warn_cnt = sum(1 for f in report if f.get("level") == "WARNING")
         open_cnt = ann_counts.get((deliv.id, "open"), 0) if deliv else 0
         fixed_cnt = ann_counts.get((deliv.id, "fixed"), 0) if deliv else 0
+        eff_pages, includes_p2 = resolve_slot_spread_layout(
+            s.slot_type,
+            s.delivery_structure_mode,
+            s.computed_start_page,
+            s.expected_pages,
+        )
 
         result.append(
             SlotResponse(
@@ -247,7 +295,10 @@ async def serialize_slots(db: AsyncSession, slots: list[IssueSlot]) -> list[Slot
                 section_name=s.section_name,
                 slot_type=s.slot_type,
                 cover_position=s.cover_position,
+                delivery_structure_mode=s.delivery_structure_mode,
                 expected_pages=s.expected_pages,
+                effective_pages=eff_pages,
+                includes_p2_cover=includes_p2,
                 count_page_number=s.count_page_number,
                 suppress_page_number=s.suppress_page_number,
                 include_in_toc=s.include_in_toc,

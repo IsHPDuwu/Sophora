@@ -49,6 +49,7 @@ async def _process_delivery_preflight(delivery_id: UUID) -> dict:
                 "section_name": slot.section_name,
                 "slot_type": slot.slot_type,
                 "cover_position": slot.cover_position,
+                "delivery_structure_mode": slot.delivery_structure_mode,
                 "expected_pages": slot.expected_pages,
                 "page_width_mm": float(issue.page_width_mm) if issue else 210.0,
                 "page_height_mm": float(issue.page_height_mm) if issue else 297.0,

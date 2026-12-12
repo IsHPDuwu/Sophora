@@ -198,6 +198,9 @@ async def create_issue_slot(
         section_name=body.section_name,
         slot_type=body.slot_type,
         cover_position=body.cover_position if body.slot_type == "cover" else None,
+        delivery_structure_mode=(
+            (body.delivery_structure_mode or "standard") if body.slot_type == "article" else "standard"
+        ),
         expected_pages=body.expected_pages,
         count_page_number=count_pg,
         suppress_page_number=suppress_pg,

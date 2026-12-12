@@ -70,6 +70,7 @@ async def update_slot(
     for field in (
         "section_name",
         "cover_position",
+        "delivery_structure_mode",
         "expected_pages",
         "count_page_number",
         "suppress_page_number",
@@ -84,6 +85,8 @@ async def update_slot(
         val = getattr(body, field)
         if val is not None or field in nullable_fields:
             setattr(slot, field, val)
+    if slot.slot_type != "article":
+        slot.delivery_structure_mode = "standard"
     if slot.slot_type == "cover":
         slot.count_page_number = False
         slot.suppress_page_number = True

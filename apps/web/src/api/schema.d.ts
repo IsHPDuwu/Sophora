@@ -2027,6 +2027,8 @@ export interface components {
             slot_type: "cover" | "front_matter" | "toc" | "article";
             /** Cover Position */
             cover_position?: ("C1" | "C2" | "C3" | "C4" | "FULL_SPREAD") | null;
+            /** Delivery Structure Mode */
+            delivery_structure_mode?: ("standard" | "p1_blank_p2_cond_cover") | null;
             /**
              * Expected Pages
              * @default 1
@@ -2127,8 +2129,20 @@ export interface components {
             slot_type: string;
             /** Cover Position */
             cover_position: string | null;
+            /**
+             * Delivery Structure Mode
+             * @default standard
+             */
+            delivery_structure_mode: string;
             /** Expected Pages */
             expected_pages: number;
+            /**
+             * Effective Pages
+             * @default 1
+             */
+            effective_pages: number;
+            /** Includes P2 Cover */
+            includes_p2_cover?: boolean | null;
             /** Count Page Number */
             count_page_number: boolean;
             /** Suppress Page Number */
@@ -2196,6 +2210,8 @@ export interface components {
             section_name?: string | null;
             /** Cover Position */
             cover_position?: ("C1" | "C2" | "C3" | "C4" | "FULL_SPREAD") | null;
+            /** Delivery Structure Mode */
+            delivery_structure_mode?: ("standard" | "p1_blank_p2_cond_cover") | null;
             /** Expected Pages */
             expected_pages?: number | null;
             /** Count Page Number */

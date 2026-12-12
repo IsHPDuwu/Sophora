@@ -494,6 +494,27 @@ class SlotAssemblyInput:
     title: str | None
     author: str | None
     pdf_bytes: bytes | None
+    delivery_structure_mode: str = "standard"
+
+
+def _slice_cond_cover_spread_pdf(pdf_bytes: bytes, include_p2_cover: bool) -> bytes:
+    """Losslessly slice a `p1_blank_p2_cond_cover` single-file PDF via pikepdf.
+
+    - Always strips P1 (index 0 blank placeholder).
+    - If `include_p2_cover` is True (even start page): keeps P2..Pn (indices 1..N-1).
+    - If `include_p2_cover` is False (odd start page): skips P2 and keeps P3..Pn (indices 2..N-1).
+    """
+    out_buf = io.BytesIO()
+    with pikepdf.open(io.BytesIO(pdf_bytes)) as src:
+        total = len(src.pages)
+        if include_p2_cover:
+            start_idx = 1 if total >= 2 else 0
+        else:
+            start_idx = 2 if total >= 3 else (1 if total >= 2 else 0)
+        sliced = pikepdf.Pdf.new()
+        sliced.pages.extend(src.pages[start_idx:])
+        sliced.save(out_buf)
+    return out_buf.getvalue()
 
 
 @dataclass
@@ -523,24 +544,41 @@ def assemble_issue_pdfs(
     cover_slots = [s for s in slots if s.slot_type == "cover"]
     inner_slots = [s for s in slots if s.slot_type != "cover"]
 
-    # 1. Measure actual page counts for inner slots & build TOC snapshot
+    # 1. Measure actual page counts (respecting conditional P1/P2 spread slicing) & build TOC snapshot
     slot_page_counts: dict[str, int] = {}
-    for s in inner_slots:
-        if s.slot_type == "toc" and toc_mode == "auto_render":
-            slot_page_counts[s.slot_id] = max(1, s.expected_pages)
-        elif s.pdf_bytes:
-            with pikepdf.open(io.BytesIO(s.pdf_bytes)) as p:
-                slot_page_counts[s.slot_id] = max(1, len(p.pages))
-        else:
-            slot_page_counts[s.slot_id] = max(1, s.expected_pages)
-
+    slot_include_p2: dict[str, bool | None] = {}
     toc_snapshot: list[dict[str, Any]] = []
     running_page = 1
     art_index = 0
     slot_start_pages: dict[str, int | None] = {}
 
     for s in inner_slots:
-        cnt = slot_page_counts[s.slot_id]
+        is_cond_spread = (
+            s.slot_type == "article"
+            and s.delivery_structure_mode == "p1_blank_p2_cond_cover"
+            and s.count_page_number
+        )
+        include_p2: bool | None = (running_page % 2 == 0) if is_cond_spread else None
+        slot_include_p2[s.slot_id] = include_p2
+
+        if s.slot_type == "toc" and toc_mode == "auto_render":
+            cnt = max(1, s.expected_pages)
+        elif s.pdf_bytes:
+            with pikepdf.open(io.BytesIO(s.pdf_bytes)) as p:
+                raw_n = len(p.pages)
+            if is_cond_spread:
+                if include_p2:
+                    cnt = max(1, raw_n - 1) if raw_n >= 2 else max(1, raw_n)
+                else:
+                    cnt = max(1, raw_n - 2) if raw_n >= 3 else max(1, raw_n - 1 if raw_n >= 2 else raw_n)
+            else:
+                cnt = max(1, raw_n)
+        else:
+            base = max(1, s.expected_pages)
+            cnt = (base + 1) if include_p2 else base
+
+        slot_page_counts[s.slot_id] = cnt
+
         if s.count_page_number:
             slot_start_pages[s.slot_id] = running_page
             if s.include_in_toc:
@@ -555,6 +593,8 @@ def assemble_issue_pdfs(
                         "author": s.author or "",
                         "start_page": running_page,
                         "page_count": cnt,
+                        "delivery_structure_mode": s.delivery_structure_mode,
+                        "includes_p2_cover": include_p2,
                     }
                 )
             running_page += cnt
@@ -584,14 +624,18 @@ def assemble_issue_pdfs(
             else:
                 slot_bytes = backfill_toc_placeholders_pdf(s.pdf_bytes, toc_snapshot)
         elif s.pdf_bytes:
-            slot_bytes = s.pdf_bytes
+            inc_p2 = slot_include_p2.get(s.slot_id)
+            if inc_p2 is not None:
+                slot_bytes = _slice_cond_cover_spread_pdf(s.pdf_bytes, include_p2_cover=inc_p2)
+            else:
+                slot_bytes = s.pdf_bytes
         else:
             slot_bytes = _create_placeholder_blank_page_pdf(
                 page_width_mm=page_width_mm,
                 page_height_mm=page_height_mm,
                 bleed_mm=bleed_mm,
                 label=s.title or s.section_name,
-                count=s.expected_pages,
+                count=slot_page_counts.get(s.slot_id, s.expected_pages),
             )
 
         start_idx_in_pdf = len(inner_pdf.pages)

@@ -238,6 +238,7 @@ def validate(target, context) -> list[dict]:
   "section_name": "风物志",
   "slot_type": "article",
   "cover_position": null,
+  "delivery_structure_mode": "standard",
   "expected_pages": 4,
   "page_width_mm": 210.0,
   "page_height_mm": 297.0,

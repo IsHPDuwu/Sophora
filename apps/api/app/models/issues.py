@@ -82,6 +82,9 @@ class IssueSlot(Base):
     cover_position: Mapped[str | None] = mapped_column(
         String(16), nullable=True
     )  # C1 | C2 | C3 | C4 | FULL_SPREAD
+    delivery_structure_mode: Mapped[str] = mapped_column(
+        String(32), default="standard", server_default="standard", nullable=False
+    )  # standard | p1_blank_p2_cond_cover
     expected_pages: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     count_page_number: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False

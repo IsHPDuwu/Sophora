@@ -11,6 +11,7 @@ IssueStatus = Literal["planning", "in_production", "ready_to_publish", "archived
 TocMode = Literal["auto_render", "indd_placeholder"]
 SlotType = Literal["cover", "front_matter", "toc", "article"]
 CoverPosition = Literal["C1", "C2", "C3", "C4", "FULL_SPREAD"]
+DeliveryStructureMode = Literal["standard", "p1_blank_p2_cond_cover"]
 SlotStatus = Literal[
     "empty",
     "assigned",
@@ -69,6 +70,7 @@ class SlotCreateRequest(BaseModel):
     section_name: str = Field(..., min_length=1, max_length=64)
     slot_type: SlotType
     cover_position: CoverPosition | None = None
+    delivery_structure_mode: DeliveryStructureMode | None = None
     expected_pages: int = Field(default=1, ge=1, le=200)
     count_page_number: bool | None = None
     suppress_page_number: bool | None = None
@@ -82,6 +84,7 @@ class SlotCreateRequest(BaseModel):
 class SlotUpdateRequest(BaseModel):
     section_name: str | None = Field(default=None, min_length=1, max_length=64)
     cover_position: CoverPosition | None = None
+    delivery_structure_mode: DeliveryStructureMode | None = None
     expected_pages: int | None = Field(default=None, ge=1, le=200)
     count_page_number: bool | None = None
     suppress_page_number: bool | None = None
@@ -126,7 +129,10 @@ class SlotResponse(BaseModel):
     section_name: str
     slot_type: str
     cover_position: str | None
+    delivery_structure_mode: str = "standard"
     expected_pages: int
+    effective_pages: int = 1
+    includes_p2_cover: bool | None = None
     count_page_number: bool
     suppress_page_number: bool
     include_in_toc: bool

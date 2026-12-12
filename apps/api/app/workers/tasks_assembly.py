@@ -97,6 +97,7 @@ async def _run_assembly_export(
                         section_name=s.section_name,
                         slot_type=s.slot_type,
                         cover_position=s.cover_position,
+                        delivery_structure_mode=s.delivery_structure_mode,
                         expected_pages=s.expected_pages,
                         count_page_number=s.count_page_number,
                         suppress_page_number=s.suppress_page_number,
