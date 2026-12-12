@@ -134,6 +134,10 @@ class SlotResponse(BaseModel):
     submission_title: str | None = None
     submission_author: str | None = None
     submission_status: str | None = None
+    submission_word_count: int | None = None
+    submission_editor_id: UUID | None = None
+    submission_editor_name: str | None = None
+    submission_has_bundle: bool = False
     designer_id: UUID | None
     designer_name: str | None = None
     preflight_profile_id: UUID | None
@@ -143,6 +147,7 @@ class SlotResponse(BaseModel):
     current_delivery_id: UUID | None
     latest_delivery: SlotDeliveryResponse | None = None
     open_annotations_count: int = 0
+    fixed_annotations_count: int = 0
     preflight_error_count: int = 0
     preflight_warning_count: int = 0
 
