@@ -20,6 +20,7 @@ import {
   formatDateTime,
   formatSlotPageRange,
   getSlotPipelineStage,
+  getSpreadModeBadge,
   SLOT_TYPE_LABELS,
 } from "@/lib/utils";
 import { useActiveRoles, useAppStore } from "@/stores/appStore";
@@ -60,6 +61,7 @@ export function SlotWorkDrawer({
   const [tab, setTab] = useState<"config" | "delivery" | "history">(initialTab);
   const [sectionName, setSectionName] = useState("");
   const [coverPos, setCoverPos] = useState<"C1" | "C2" | "C3" | "C4" | "FULL_SPREAD">("FULL_SPREAD");
+  const [structureMode, setStructureMode] = useState<"standard" | "p1_blank_p2_cond_cover">("standard");
   const [expectedPages, setExpectedPages] = useState("2");
   const [suppressPg, setSuppressPg] = useState(false);
   const [includeToc, setIncludeToc] = useState(true);
@@ -76,6 +78,11 @@ export function SlotWorkDrawer({
     if (slot) {
       setSectionName(slot.section_name);
       setCoverPos((slot.cover_position as typeof coverPos) || "FULL_SPREAD");
+      setStructureMode(
+        slot.delivery_structure_mode === "p1_blank_p2_cond_cover"
+          ? "p1_blank_p2_cond_cover"
+          : "standard"
+      );
       setExpectedPages(String(slot.expected_pages));
       setSuppressPg(slot.suppress_page_number);
       setIncludeToc(slot.include_in_toc);
@@ -117,6 +124,7 @@ export function SlotWorkDrawer({
         body: {
           section_name: sectionName.trim(),
           cover_position: slot.slot_type === "cover" ? coverPos : null,
+          delivery_structure_mode: slot.slot_type === "article" ? structureMode : "standard",
           expected_pages: Number(expectedPages) || 1,
           suppress_page_number: slot.slot_type === "cover" ? true : suppressPg,
           include_in_toc: slot.slot_type === "article" ? includeToc : false,
@@ -236,6 +244,7 @@ export function SlotWorkDrawer({
   if (!slot) return null;
 
   const stage = getSlotPipelineStage(slot);
+  const spreadBadge = getSpreadModeBadge(slot);
   const deliveries = deliveriesQuery.data ?? [];
   const latest = deliveries[0] ?? slot.latest_delivery ?? null;
   const findings = (latest?.preflight_report ?? []) as Array<{
@@ -252,13 +261,24 @@ export function SlotWorkDrawer({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent>
         <SheetHeader>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Badge variant="outline" className="font-mono text-[11px]">
-              {formatSlotPageRange(slot)} · {slot.expected_pages}P
+              {formatSlotPageRange(slot)} · {slot.effective_pages ?? slot.expected_pages}P
             </Badge>
             <Badge variant="secondary" className="text-[11px]">
               {SLOT_TYPE_LABELS[slot.slot_type] ?? slot.slot_type}
             </Badge>
+            {spreadBadge && (
+              <span
+                title={spreadBadge.title}
+                className={cn(
+                  "inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium",
+                  spreadBadge.className
+                )}
+              >
+                {spreadBadge.label}
+              </span>
+            )}
             <span
               className={cn(
                 "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium",
@@ -512,7 +532,11 @@ export function SlotWorkDrawer({
                   </div>
                 ) : (
                   <div>
-                    <Label>预计占页数</Label>
+                    <Label>
+                      {slot.slot_type === "article" && structureMode === "p1_blank_p2_cond_cover"
+                        ? "正文基础页数（P3 起）"
+                        : "预计占页数"}
+                    </Label>
                     <Input
                       type="number"
                       min={1}
@@ -541,6 +565,30 @@ export function SlotWorkDrawer({
                   </select>
                 </div>
               </div>
+
+              {slot.slot_type === "article" && (
+                <div>
+                  <Label>交稿结构规范</Label>
+                  <select
+                    disabled={!isChief}
+                    value={structureMode}
+                    onChange={(e) =>
+                      setStructureMode(e.target.value as "standard" | "p1_blank_p2_cond_cover")
+                    }
+                    className="w-full h-9 rounded-md border border-input bg-card px-3 text-sm"
+                  >
+                    <option value="standard">标准直排</option>
+                    <option value="p1_blank_p2_cond_cover">
+                      含 P1 留空与 P2 条件封面跨页（合刊按奇偶自动切片）
+                    </option>
+                  </select>
+                  {structureMode === "p1_blank_p2_cond_cover" && (
+                    <p className="text-[11px] text-muted-foreground mt-1">
+                      需上传 {Number(expectedPages || 1) + 2}P 单份 PDF（P1 留空 + P2 左页过渡封面 + P3 起 {expectedPages}P 正文）；拖拽调序时将自动切换「含 P2 封面 +1P / 跳过 P2 直入正文」。
+                    </p>
+                  )}
+                </div>
+              )}
 
               {slot.slot_type === "article" && (
                 <div>

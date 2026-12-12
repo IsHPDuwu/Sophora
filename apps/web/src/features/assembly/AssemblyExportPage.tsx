@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { apiClient, extractErrorMessage } from "@/lib/api";
-import { cn, formatDateTime } from "@/lib/utils";
+import { cn, formatDateTime, getSpreadModeBadge } from "@/lib/utils";
 import { useActiveRoles, useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -149,7 +149,8 @@ export function AssemblyExportPage() {
       title: s.submission_title || s.section_name,
       author: s.submission_author || "",
       startPage: s.computed_start_page ?? 1,
-      pages: s.expected_pages,
+      pages: s.effective_pages ?? s.expected_pages,
+      spreadBadge: getSpreadModeBadge(s),
     }));
 
   const handleCopyPlaceholders = async () => {
@@ -375,6 +376,17 @@ export function AssemblyExportPage() {
                         )}
                       </div>
                       <div className="flex items-center gap-2 shrink-0 font-mono">
+                        {item.spreadBadge && (
+                          <span
+                            title={item.spreadBadge.title}
+                            className={cn(
+                              "font-sans rounded px-1.5 py-0.5 text-[10px] font-medium",
+                              item.spreadBadge.className
+                            )}
+                          >
+                            {item.spreadBadge.label}
+                          </span>
+                        )}
                         <Badge variant="outline" className="text-[10px]">
                           {`{{${item.code}}}`}
                         </Badge>

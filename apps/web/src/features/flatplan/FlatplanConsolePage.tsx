@@ -35,6 +35,7 @@ import {
   formatSlotPageRange,
   getInitials,
   getSlotPipelineStage,
+  getSpreadModeBadge,
   SLOT_TYPE_LABELS,
 } from "@/lib/utils";
 import { useActiveRoles, useAppStore } from "@/stores/appStore";
@@ -53,6 +54,7 @@ import {
 type SlotItem = Schemas["SlotResponse"];
 type SlotType = "cover" | "front_matter" | "toc" | "article";
 type CoverPos = "C1" | "C2" | "C3" | "C4" | "FULL_SPREAD";
+type DeliveryStructureMode = "standard" | "p1_blank_p2_cond_cover";
 
 function SortableFlatplanRow({
   slot,
@@ -87,6 +89,8 @@ function SortableFlatplanRow({
 
   const stage = getSlotPipelineStage(slot);
   const pageRange = formatSlotPageRange(slot);
+  const spreadBadge = getSpreadModeBadge(slot);
+  const displayPages = slot.effective_pages ?? slot.expected_pages;
 
   return (
     <tr
@@ -98,25 +102,38 @@ function SortableFlatplanRow({
       )}
     >
       {/* 1. Drag Handle + Physical Page Range */}
-      <td className="py-2.5 pl-3 pr-2 whitespace-nowrap w-[12%]">
-        <div className="flex items-center gap-1.5">
-          {canDrag ? (
-            <button
-              type="button"
-              {...attributes}
-              {...listeners}
-              className="p-0.5 text-muted-foreground/60 hover:text-foreground cursor-grab active:cursor-grabbing"
-              title="拖拽调序（松手自动重算后续所有页码）"
+      <td className="py-2.5 pl-3 pr-2 whitespace-nowrap w-[14%]">
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center gap-1.5">
+            {canDrag ? (
+              <button
+                type="button"
+                {...attributes}
+                {...listeners}
+                className="p-0.5 text-muted-foreground/60 hover:text-foreground cursor-grab active:cursor-grabbing"
+                title="拖拽调序（松手自动重算后续所有页码与跨页 P2 状态）"
+              >
+                <GripVertical className="h-4 w-4" />
+              </button>
+            ) : (
+              <span className="w-5 inline-block" />
+            )}
+            <span className="font-mono text-xs font-bold text-primary">{pageRange}</span>
+            <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+              {displayPages}P
+            </span>
+          </div>
+          {spreadBadge && (
+            <span
+              title={spreadBadge.title}
+              className={cn(
+                "ml-6 inline-flex w-fit items-center rounded px-1.5 py-0.5 text-[10px] font-medium leading-none",
+                spreadBadge.className
+              )}
             >
-              <GripVertical className="h-4 w-4" />
-            </button>
-          ) : (
-            <span className="w-5 inline-block" />
+              {spreadBadge.label}
+            </span>
           )}
-          <span className="font-mono text-xs font-bold text-primary">{pageRange}</span>
-          <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-            {slot.expected_pages}P
-          </span>
         </div>
       </td>
 
@@ -289,6 +306,7 @@ export function FlatplanConsolePage() {
   const [addSlotOpen, setAddSlotOpen] = useState(false);
   const [slotType, setSlotType] = useState<SlotType>("article");
   const [coverPos, setCoverPos] = useState<CoverPos>("FULL_SPREAD");
+  const [structureMode, setStructureMode] = useState<DeliveryStructureMode>("standard");
   const [sectionName, setSectionName] = useState("");
   const [expectedPages, setExpectedPages] = useState("2");
   const [suppressPg, setSuppressPg] = useState(false);
@@ -439,6 +457,7 @@ export function FlatplanConsolePage() {
           section_name: sectionName.trim(),
           slot_type: slotType,
           cover_position: slotType === "cover" ? coverPos : null,
+          delivery_structure_mode: slotType === "article" ? structureMode : "standard",
           expected_pages: Number(expectedPages) || 1,
           suppress_page_number: slotType === "cover" ? true : suppressPg,
           include_in_toc: slotType === "article" ? includeToc : false,
@@ -455,6 +474,7 @@ export function FlatplanConsolePage() {
       setAddSlotOpen(false);
       setSectionName("");
       setSubmissionId("");
+      setStructureMode("standard");
       invalidateAll();
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
@@ -477,6 +497,7 @@ export function FlatplanConsolePage() {
 
   const applySlotTypeDefaults = (nextType: SlotType) => {
     setSlotType(nextType);
+    if (nextType !== "article") setStructureMode("standard");
     if (nextType === "cover") {
       setExpectedPages("1");
       setSuppressPg(true);
@@ -507,6 +528,7 @@ export function FlatplanConsolePage() {
       physicalPage: number;
       thumbUrl: string | null;
       relPage: number;
+      isP2Cover: boolean;
     }> = [];
     for (const s of dash.inner_slots) {
       const start = s.computed_start_page ?? 1;
@@ -514,12 +536,18 @@ export function FlatplanConsolePage() {
         page?: number;
         url?: string;
       }>;
-      for (let i = 0; i < Math.max(1, s.expected_pages); i++) {
+      const effPages = Math.max(1, s.effective_pages ?? s.expected_pages);
+      const isCondSpread = s.delivery_structure_mode === "p1_blank_p2_cond_cover";
+      // In p1_blank_p2_cond_cover: P1 (idx 0) is always stripped; if includes_p2_cover start at idx 1 (P2), else idx 2 (P3)
+      const thumbStartIdx = isCondSpread ? (s.includes_p2_cover ? 1 : 2) : 0;
+      for (let i = 0; i < effPages; i++) {
+        const srcIdx = thumbStartIdx + i;
         flatPages.push({
           slot: s,
           physicalPage: start + i,
-          thumbUrl: thumbs[i]?.url ?? null,
-          relPage: i + 1,
+          thumbUrl: thumbs[srcIdx]?.url ?? null,
+          relPage: srcIdx + 1,
+          isP2Cover: Boolean(isCondSpread && s.includes_p2_cover && i === 0),
         });
       }
     }
@@ -763,9 +791,9 @@ export function FlatplanConsolePage() {
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-border bg-muted/40 text-[11px] font-medium text-muted-foreground">
-                      <th className="py-2 pl-3 pr-2 w-[12%]">物理页码</th>
-                      <th className="py-2 px-3 w-[17%]">坑位类型 / 栏目</th>
-                      <th className="py-2 px-3 w-[24%]">绑定文稿（点击直达三审）</th>
+                      <th className="py-2 pl-3 pr-2 w-[14%]">物理页码</th>
+                      <th className="py-2 px-3 w-[16%]">坑位类型 / 栏目</th>
+                      <th className="py-2 px-3 w-[23%]">绑定文稿（点击直达三审）</th>
                       <th className="py-2 px-3 w-[16%]">责编 / 美编负责人</th>
                       <th className="py-2 px-3 w-[17%]">全流程进度</th>
                       <th className="py-2 pl-2 pr-4 text-right w-[14%]">快捷直达</th>
@@ -922,6 +950,11 @@ export function FlatplanConsolePage() {
                             <span className="absolute bottom-1 left-1 rounded bg-black/65 text-white font-mono text-[9px] px-1">
                               P{cell.physicalPage}
                             </span>
+                            {cell.isP2Cover && (
+                              <span className="absolute top-1.5 left-1.5 rounded bg-indigo-600/90 text-white text-[9px] font-medium px-1.5 py-0.5">
+                                P2 过渡封面
+                              </span>
+                            )}
                           </button>
                         );
                       })}
@@ -994,7 +1027,11 @@ export function FlatplanConsolePage() {
                 </div>
               ) : (
                 <div>
-                  <Label>预计占页数 *</Label>
+                  <Label>
+                    {slotType === "article" && structureMode === "p1_blank_p2_cond_cover"
+                      ? "正文基础页数（P3 起，触发 P2 自动 +1P）*"
+                      : "预计占页数 *"}
+                  </Label>
                   <Input
                     type="number"
                     min={1}
@@ -1006,6 +1043,27 @@ export function FlatplanConsolePage() {
                 </div>
               )}
             </div>
+
+            {slotType === "article" && (
+              <div>
+                <Label>交稿结构规范</Label>
+                <select
+                  value={structureMode}
+                  onChange={(e) => setStructureMode(e.target.value as DeliveryStructureMode)}
+                  className="w-full h-9 rounded-md border border-input bg-card px-3 text-sm"
+                >
+                  <option value="standard">标准直排（按完整页数直接拼入）</option>
+                  <option value="p1_blank_p2_cond_cover">
+                    跨页特化（P1 留空 + P2 左页条件过渡封面 + P3 起右页正文）
+                  </option>
+                </select>
+                {structureMode === "p1_blank_p2_cond_cover" && (
+                  <p className="text-[11px] text-muted-foreground mt-1">
+                    美编需上传完整 {Number(expectedPages || 1) + 2}P（含 P1 留空与 P2 过渡封面）；合刊时自动剥离 P1，并根据前文奇偶性自动决定保留 P2 (+1P) 或直入 P3。
+                  </p>
+                )}
+              </div>
+            )}
 
             <div>
               <Label>栏目 / 坑位名称 *</Label>

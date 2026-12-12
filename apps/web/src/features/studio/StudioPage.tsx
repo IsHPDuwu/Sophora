@@ -35,6 +35,7 @@ import {
   formatDateTime,
   formatSlotPageRange,
   getSlotPipelineStage,
+  getSpreadModeBadge,
   SLOT_TYPE_LABELS,
 } from "@/lib/utils";
 import { useActiveRoles, useAppStore } from "@/stores/appStore";
@@ -704,6 +705,7 @@ export function StudioPage() {
             ) : (
               visibleSlots.map((slot) => {
                 const stage = getSlotPipelineStage(slot);
+                const spreadBadge = getSpreadModeBadge(slot);
                 const isSelected = activeSlotId === slot.id;
                 return (
                   <div
@@ -738,10 +740,23 @@ export function StudioPage() {
                       )}
                     </div>
 
-                    <div className="text-[11px] text-muted-foreground truncate">
-                      {slot.submission_title
-                        ? `《${slot.submission_title}》`
-                        : `${SLOT_TYPE_LABELS[slot.slot_type] ?? slot.slot_type} · ${slot.expected_pages}P`}
+                    <div className="text-[11px] text-muted-foreground truncate flex items-center gap-1.5">
+                      <span className="truncate">
+                        {slot.submission_title
+                          ? `《${slot.submission_title}》`
+                          : `${SLOT_TYPE_LABELS[slot.slot_type] ?? slot.slot_type} · ${slot.effective_pages ?? slot.expected_pages}P`}
+                      </span>
+                      {spreadBadge && (
+                        <span
+                          title={spreadBadge.title}
+                          className={cn(
+                            "shrink-0 rounded px-1 py-0 text-[9px] font-medium leading-4",
+                            spreadBadge.className
+                          )}
+                        >
+                          {spreadBadge.label}
+                        </span>
+                      )}
                     </div>
 
                     <div className="flex items-center justify-between gap-1.5 pt-0.5">
@@ -827,6 +842,20 @@ export function StudioPage() {
                   <span className="font-editorial font-bold text-sm truncate max-w-[14rem]">
                     {activeSlot.section_name}
                   </span>
+                  {(() => {
+                    const sb = getSpreadModeBadge(activeSlot);
+                    return sb ? (
+                      <span
+                        title={sb.title}
+                        className={cn(
+                          "hidden xl:inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium shrink-0",
+                          sb.className
+                        )}
+                      >
+                        {sb.label}
+                      </span>
+                    ) : null;
+                  })()}
 
                   {deliveries.length > 0 && (
                     <select
@@ -1102,8 +1131,14 @@ export function StudioPage() {
                             </p>
                             <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-[11px] font-mono text-muted-foreground">
                               <Badge variant="secondary">
-                                {formatSlotPageRange(activeSlot)} · 预计 {activeSlot.expected_pages}P
+                                {formatSlotPageRange(activeSlot)} · 预计{" "}
+                                {activeSlot.effective_pages ?? activeSlot.expected_pages}P
                               </Badge>
+                              {activeSlot.delivery_structure_mode === "p1_blank_p2_cond_cover" && (
+                                <Badge variant="outline">
+                                  跨页规范：需上传 {activeSlot.expected_pages + 2}P（P1 留空 + P2 封面 + {activeSlot.expected_pages}P 正文）
+                                </Badge>
+                              )}
                               {activeSlot.designer_name && (
                                 <Badge variant="outline">美编：{activeSlot.designer_name}</Badge>
                               )}
@@ -1169,6 +1204,22 @@ export function StudioPage() {
                                 const pAnn = annotations.filter(
                                   (a) => a.page_number === pNum && a.status !== "verified"
                                 ).length;
+                                const isCondSpread =
+                                  activeSlot.delivery_structure_mode === "p1_blank_p2_cond_cover";
+                                const spreadTag = isCondSpread
+                                  ? pNum === 1
+                                    ? "留空·剥离"
+                                    : pNum === 2
+                                      ? activeSlot.includes_p2_cover
+                                        ? "封面·保留"
+                                        : "封面·跳过"
+                                      : pNum === 3
+                                        ? "正文起"
+                                        : null
+                                  : null;
+                                const dimmed =
+                                  isCondSpread &&
+                                  (pNum === 1 || (pNum === 2 && !activeSlot.includes_p2_cover));
                                 return (
                                   <button
                                     key={pNum}
@@ -1178,10 +1229,17 @@ export function StudioPage() {
                                       "h-6 px-2 rounded font-mono text-[11px] inline-flex items-center gap-1 transition-colors cursor-pointer",
                                       pageNumber === pNum
                                         ? "bg-primary text-primary-foreground font-semibold"
-                                        : "bg-secondary/70 text-muted-foreground hover:text-foreground"
+                                        : dimmed
+                                          ? "bg-secondary/40 text-muted-foreground/65 hover:text-foreground line-through decoration-muted-foreground/50"
+                                          : "bg-secondary/70 text-muted-foreground hover:text-foreground"
                                     )}
                                   >
                                     <span>P{pNum}</span>
+                                    {spreadTag && (
+                                      <span className="font-sans text-[9px] opacity-85">
+                                        {spreadTag}
+                                      </span>
+                                    )}
                                     {pErr > 0 && (
                                       <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
                                     )}

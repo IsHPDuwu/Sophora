@@ -35,6 +35,34 @@ export const SLOT_TYPE_LABELS: Record<string, string> = {
   article: "正文栏目",
 };
 
+export const DELIVERY_STRUCTURE_LABELS: Record<string, string> = {
+  standard: "标准直排",
+  p1_blank_p2_cond_cover: "含 P1 留空与 P2 条件封面跨页",
+};
+
+export function getSpreadModeBadge(slot: {
+  delivery_structure_mode?: string | null;
+  includes_p2_cover?: boolean | null;
+}): { label: string; title: string; className: string } | null {
+  if (slot.delivery_structure_mode !== "p1_blank_p2_cond_cover") return null;
+  if (slot.includes_p2_cover) {
+    return {
+      label: "含 P2 封面 +1P",
+      title:
+        "当前起始于偶数左页：合刊时将自动剥离 P1 并保留 P2 过渡封面（+1P），使 P3 正文自然落至奇数右页对齐跨页",
+      className:
+        "bg-indigo-50 text-indigo-700 border border-indigo-200/80 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-900",
+    };
+  }
+  return {
+    label: "跳过 P2 直入正文",
+    title:
+      "当前起始于奇数右页，奇偶方向已天然对齐：合刊时将自动剥离 P1 与 P2，直接截取 P3 起排正文",
+    className:
+      "bg-slate-100 text-slate-700 border border-slate-200/80 dark:bg-slate-800/70 dark:text-slate-300 dark:border-slate-700",
+  };
+}
+
 export const SLOT_STATUS_META: Record<
   string,
   { label: string; dotClass: string; badgeClass: string }
@@ -147,6 +175,7 @@ export function formatSlotPageRange(slot: {
   cover_position?: string | null;
   computed_start_page?: number | null;
   expected_pages: number;
+  effective_pages?: number | null;
 }): string {
   if (slot.slot_type === "cover") {
     return slot.cover_position === "FULL_SPREAD"
@@ -154,8 +183,9 @@ export function formatSlotPageRange(slot: {
       : slot.cover_position || "外封";
   }
   if (!slot.computed_start_page) return "不计码";
-  if (slot.expected_pages <= 1) return `P${slot.computed_start_page}`;
-  return `P${slot.computed_start_page}–P${slot.computed_start_page + slot.expected_pages - 1}`;
+  const pages = slot.effective_pages ?? slot.expected_pages;
+  if (pages <= 1) return `P${slot.computed_start_page}`;
+  return `P${slot.computed_start_page}–P${slot.computed_start_page + pages - 1}`;
 }
 
 export function getSlotPipelineStage(slot: {
