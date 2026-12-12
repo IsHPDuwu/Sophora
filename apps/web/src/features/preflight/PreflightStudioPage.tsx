@@ -53,7 +53,7 @@ def validate(target, context):
 export function PreflightStudioPage() {
   const queryClient = useQueryClient();
   const isMobile = useIsMobile();
-  const { activePublicationId, theme } = useAppStore();
+  const { activePublicationId, resolvedTheme } = useAppStore();
   const roles = useActiveRoles();
   const isChief = roles.has("chief_editor");
 
@@ -462,7 +462,7 @@ export function PreflightStudioPage() {
         <Editor
           height="100%"
           defaultLanguage="python"
-          theme={theme === "dark" ? "vs-dark" : "vs"}
+          theme={resolvedTheme === "dark" ? "vs-dark" : "vs"}
           value={editorCode}
           onChange={(val) => setEditorCode(val ?? "")}
           options={{

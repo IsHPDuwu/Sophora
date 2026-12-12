@@ -16,6 +16,7 @@ import {
   LayoutList,
   LogOut,
   Menu,
+  Monitor,
   Moon,
   Paintbrush,
   PanelLeftClose,
@@ -32,7 +33,7 @@ import { toast } from "sonner";
 import { apiClient, extractErrorMessage } from "@/lib/api";
 import { useIsMobile } from "@/lib/useIsMobile";
 import { cn, getInitials, ISSUE_STATUS_LABELS, ROLE_LABELS } from "@/lib/utils";
-import { useActiveRoles, useAppStore } from "@/stores/appStore";
+import { useActiveRoles, useAppStore, type ThemePreference } from "@/stores/appStore";
 import { CommandPalette } from "@/components/layout/CommandPalette";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -83,7 +84,8 @@ export function AppShell() {
     setCreateIssueModalOpen,
     clearAuth,
     theme,
-    toggleTheme,
+    resolvedTheme,
+    setTheme,
     setUser,
   } = useAppStore();
   const roles = useActiveRoles();
@@ -367,6 +369,61 @@ export function AppShell() {
     activeIssue && activeIssue.slot_count > 0
       ? Math.round((activeIssue.approved_slot_count / activeIssue.slot_count) * 100)
       : 0;
+
+  const themeOptions: Array<{
+    value: ThemePreference;
+    label: string;
+    shortLabel: string;
+    icon: typeof Sun;
+  }> = [
+    { value: "system", label: "跟随系统", shortLabel: "系统", icon: Monitor },
+    { value: "light", label: "纸感浅色", shortLabel: "浅色", icon: Sun },
+    { value: "dark", label: "暗黑模式", shortLabel: "深色", icon: Moon },
+  ];
+
+  const ThemeStatusIcon = theme === "system" ? Monitor : resolvedTheme === "dark" ? Moon : Sun;
+  const themeTooltip =
+    theme === "system"
+      ? `外观：跟随系统（当前${resolvedTheme === "dark" ? "深色" : "浅色"}）`
+      : theme === "dark"
+        ? "外观：暗黑模式"
+        : "外观：纸感浅色";
+
+  const renderThemePopover = (btnClassName: string, side: "top" | "right" = "top") => (
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger asChild>
+        <Button variant="ghost" size="icon" className={btnClassName} title={themeTooltip}>
+          <ThemeStatusIcon className="h-4 w-4" />
+        </Button>
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content
+          side={side}
+          align="end"
+          sideOffset={8}
+          className="z-50 w-44 rounded-xl border border-border bg-popover p-1.5 shadow-xl"
+        >
+          <div className="px-2 py-1 text-xs font-semibold text-muted-foreground">外观主题</div>
+          {themeOptions.map((opt) => {
+            const Icon = opt.icon;
+            return (
+              <DropdownMenu.Item
+                key={opt.value}
+                onSelect={() => setTheme(opt.value)}
+                className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-sm outline-none hover:bg-accent cursor-pointer"
+              >
+                <span className="flex items-center gap-2">
+                  <Icon className="h-4 w-4" />
+                  <span>{opt.label}</span>
+                </span>
+                {theme === opt.value && <Check className="h-4 w-4 text-primary shrink-0" />}
+              </DropdownMenu.Item>
+            );
+          })}
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  );
 
   const renderHeaderAndMain = () => (
     <>
@@ -726,13 +783,7 @@ export function AppShell() {
                     </div>
                   </div>
                   <div className="flex items-center shrink-0">
-                    <Button variant="ghost" size="icon" className="h-8 w-8" onClick={toggleTheme}>
-                      {theme === "dark" ? (
-                        <Sun className="h-4 w-4" />
-                      ) : (
-                        <Moon className="h-4 w-4" />
-                      )}
-                    </Button>
+                    {renderThemePopover("h-8 w-8", "top")}
                     <Button
                       variant="ghost"
                       size="icon"
@@ -932,17 +983,31 @@ export function AppShell() {
                           {isSuper ? "超级管理员" : `@${user?.username}`}
                         </div>
                       </div>
-                      <DropdownMenu.Item
-                        onSelect={toggleTheme}
-                        className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm outline-none hover:bg-accent cursor-pointer"
-                      >
-                        {theme === "dark" ? (
-                          <Sun className="h-4 w-4" />
-                        ) : (
-                          <Moon className="h-4 w-4" />
-                        )}
-                        切换暗黑 / 纸感主题
-                      </DropdownMenu.Item>
+                      <div className="px-1.5 py-1.5">
+                        <div className="text-xs text-muted-foreground px-1 mb-1">外观主题</div>
+                        <div className="grid grid-cols-3 gap-1 rounded-lg bg-secondary/70 p-0.5">
+                          {themeOptions.map((opt) => {
+                            const Icon = opt.icon;
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                onClick={() => setTheme(opt.value)}
+                                className={cn(
+                                  "flex flex-col items-center justify-center gap-0.5 rounded-md py-1 text-xs font-medium transition-colors cursor-pointer",
+                                  theme === opt.value
+                                    ? "bg-card text-primary shadow-2xs"
+                                    : "text-muted-foreground hover:text-foreground"
+                                )}
+                              >
+                                <Icon className="h-3.5 w-3.5" />
+                                <span>{opt.shortLabel}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                      <DropdownMenu.Separator className="my-1 h-px bg-border" />
                       <DropdownMenu.Item
                         onSelect={() => setPwdOpen(true)}
                         className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm outline-none hover:bg-accent cursor-pointer"
@@ -985,19 +1050,7 @@ export function AppShell() {
                   </div>
                 </div>
                 <div className="flex items-center shrink-0">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="h-7 w-7"
-                    onClick={toggleTheme}
-                    title="切换暗黑 / 纸感亮色主题"
-                  >
-                    {theme === "dark" ? (
-                      <Sun className="h-3.5 w-3.5" />
-                    ) : (
-                      <Moon className="h-3.5 w-3.5" />
-                    )}
-                  </Button>
+                  {renderThemePopover("h-7 w-7", "top")}
                   <Button
                     variant="ghost"
                     size="icon"

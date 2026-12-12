@@ -3,13 +3,33 @@ import { persist } from "zustand/middleware";
 import type { components } from "@/api/schema";
 
 export type MeUser = components["schemas"]["MeResponse"];
+export type ThemePreference = "system" | "light" | "dark";
+export type ResolvedTheme = "light" | "dark";
+
+export function resolveTheme(pref: ThemePreference): ResolvedTheme {
+  if (pref === "light" || pref === "dark") return pref;
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+  return "light";
+}
+
+export function applyThemeToDom(pref: ThemePreference): ResolvedTheme {
+  const resolved = resolveTheme(pref);
+  if (typeof document !== "undefined") {
+    document.documentElement.classList.toggle("dark", resolved === "dark");
+    document.documentElement.style.colorScheme = resolved;
+  }
+  return resolved;
+}
 
 interface AppState {
   accessToken: string | null;
   user: MeUser | null;
   activePublicationId: string | null;
   activeIssueId: string | null;
-  theme: "light" | "dark";
+  theme: ThemePreference;
+  resolvedTheme: ResolvedTheme;
 
   // Global Shell UI state
   commandPaletteOpen: boolean;
@@ -29,6 +49,8 @@ interface AppState {
   setActiveIssueId: (id: string | null) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setCreateIssueModalOpen: (open: boolean) => void;
+  setTheme: (theme: ThemePreference) => void;
+  setResolvedTheme: (resolved: ResolvedTheme) => void;
   toggleTheme: () => void;
   setViewerZoom: (zoom: number) => void;
   setViewerTool: (tool: "pan" | "annotate") => void;
@@ -44,7 +66,8 @@ export const useAppStore = create<AppState>()(
       user: null,
       activePublicationId: null,
       activeIssueId: null,
-      theme: "light",
+      theme: "system",
+      resolvedTheme: resolveTheme("system"),
 
       commandPaletteOpen: false,
       createIssueModalOpen: false,
@@ -86,12 +109,19 @@ export const useAppStore = create<AppState>()(
       setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
       setCreateIssueModalOpen: (createIssueModalOpen) => set({ createIssueModalOpen }),
 
+      setTheme: (theme) => {
+        const resolvedTheme = applyThemeToDom(theme);
+        set({ theme, resolvedTheme });
+      },
+
+      setResolvedTheme: (resolvedTheme) => set({ resolvedTheme }),
+
       toggleTheme: () => {
-        const next = get().theme === "light" ? "dark" : "light";
-        if (typeof document !== "undefined") {
-          document.documentElement.classList.toggle("dark", next === "dark");
-        }
-        set({ theme: next });
+        const order: ThemePreference[] = ["system", "light", "dark"];
+        const idx = order.indexOf(get().theme);
+        const next = order[(idx + 1) % order.length];
+        const resolvedTheme = applyThemeToDom(next);
+        set({ theme: next, resolvedTheme });
       },
 
       setViewerZoom: (viewerZoom) => set({ viewerZoom: Math.max(0.5, Math.min(2.5, viewerZoom)) }),
@@ -102,6 +132,15 @@ export const useAppStore = create<AppState>()(
     }),
     {
       name: "sophora-press-state",
+      version: 1,
+      migrate: (persistedState: unknown, version: number) => {
+        const state = (persistedState ?? {}) as Record<string, unknown>;
+        if (version < 1) {
+          // Upgrade legacy light/dark-only storage to follow system by default
+          return { ...state, theme: "system" };
+        }
+        return state;
+      },
       partialize: (state) => ({
         activePublicationId: state.activePublicationId,
         activeIssueId: state.activeIssueId,

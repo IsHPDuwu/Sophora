@@ -32,6 +32,7 @@
 }
 
 :root {
+  color-scheme: light;
   --background: #faf8f4;
   --foreground: #1c1917;
   --card: #ffffff;
@@ -55,6 +56,7 @@
 }
 
 .dark {
+  color-scheme: dark;
   --background: #121110;
   --foreground: #f4f0e8;
   --card: #1b1917;

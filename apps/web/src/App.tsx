@@ -3,7 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes, useParams, useSearchParams } fr
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "sonner";
 import { refreshAccessToken } from "@/lib/api";
-import { useAppStore } from "@/stores/appStore";
+import { applyThemeToDom, useAppStore } from "@/stores/appStore";
 import { AppShell } from "@/components/layout/AppShell";
 import { LoginPage } from "@/features/auth/LoginPage";
 import { FlatplanConsolePage } from "@/features/flatplan/FlatplanConsolePage";
@@ -44,12 +44,19 @@ function LegacyViewerRedirect() {
 
 export function App() {
   const theme = useAppStore((s) => s.theme);
+  const resolvedTheme = useAppStore((s) => s.resolvedTheme);
+  const setResolvedTheme = useAppStore((s) => s.setResolvedTheme);
   const accessToken = useAppStore((s) => s.accessToken);
   const [booting, setBooting] = useState(true);
 
   useEffect(() => {
-    document.documentElement.classList.toggle("dark", theme === "dark");
-  }, [theme]);
+    setResolvedTheme(applyThemeToDom(theme));
+    if (theme !== "system" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => setResolvedTheme(applyThemeToDom("system"));
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [theme, setResolvedTheme]);
 
   // Silently restore session from HttpOnly Refresh Token cookie on page load
   useEffect(() => {
@@ -116,7 +123,7 @@ export function App() {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </BrowserRouter>
-      <Toaster richColors position="top-right" />
+      <Toaster richColors theme={resolvedTheme} position="top-right" />
     </QueryClientProvider>
   );
 }
