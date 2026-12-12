@@ -29,6 +29,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from "@/components/ui/resizable";
 
 type RuleItem = Schemas["PreflightRuleResponse"];
 type DryRunResult = Schemas["DryRunResponse"];
@@ -276,54 +281,63 @@ export function PreflightStudioPage() {
   };
 
   return (
-    <div className="p-6 max-w-[1440px] mx-auto space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="font-editorial text-2xl font-bold">全沙箱自动化体检引擎</h1>
-          <p className="text-xs text-muted-foreground mt-1">
-            所有校验 100% 运行在 AST 白名单审查 + 无网只读 Docker 容器（256MB / 5s 熔断）中；系统不内嵌大模型，支持一键复制外部 LLM 提示词。
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() =>
-              handleCopyLLMPrompt(selectedRule?.target_type === "doc" ? "doc" : "pdf")
-            }
-          >
-            <ClipboardCopy className="h-4 w-4" /> 复制 LLM 编写提示词
-          </Button>
-          {isChief && (
-            <Button size="sm" onClick={() => setNewRuleOpen(true)}>
-              <Plus className="h-4 w-4" /> 新建自定义规则
+    <div className="h-full flex flex-col overflow-hidden">
+      <Tabs defaultValue="rules" className="flex-1 flex flex-col min-h-0">
+        {/* Compact Top Bar with Tabs + LLM Prompt + New Rule */}
+        <div className="min-h-12 shrink-0 border-b border-border bg-card/60 px-4 py-1.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 flex-wrap">
+            <h1 className="font-editorial text-base font-bold">沙箱体检规则引擎</h1>
+            <TabsList className="h-8">
+              <TabsTrigger value="rules" className="text-xs h-7">
+                <FileCode2 className="h-3.5 w-3.5 mr-1.5" /> Python 校验脚本库（
+                {(rulesQuery.data ?? []).length}）
+              </TabsTrigger>
+              <TabsTrigger value="profiles" className="text-xs h-7">
+                预检规则方案包（{(profilesQuery.data ?? []).length}）
+              </TabsTrigger>
+            </TabsList>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 text-xs"
+              onClick={() =>
+                handleCopyLLMPrompt(selectedRule?.target_type === "doc" ? "doc" : "pdf")
+              }
+            >
+              <ClipboardCopy className="h-3.5 w-3.5" /> 复制 LLM 编写提示词
             </Button>
-          )}
+            {isChief && (
+              <Button size="sm" className="h-8 text-xs" onClick={() => setNewRuleOpen(true)}>
+                <Plus className="h-3.5 w-3.5" /> 新建自定义规则
+              </Button>
+            )}
+          </div>
         </div>
-      </div>
 
-      <Tabs defaultValue="rules">
-        <TabsList>
-          <TabsTrigger value="rules">
-            <FileCode2 className="h-3.5 w-3.5 mr-1.5" /> Python 校验脚本库（
-            {(rulesQuery.data ?? []).length}）
-          </TabsTrigger>
-          <TabsTrigger value="profiles">
-            预检规则方案包（{(profilesQuery.data ?? []).length}）
-          </TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="rules" className="mt-4">
-          <div className="grid lg:grid-cols-12 gap-4 items-start">
-            {/* Left Rule List */}
-            <Card className="lg:col-span-3 overflow-hidden">
-              <CardHeader className="py-3 px-4 border-b border-border">
-                <CardTitle className="text-sm">规则脚本清单</CardTitle>
-                <CardDescription className="text-[11px]">
+        {/* Tab 1: Draggable 3-Pane Python Script Studio (22% : 48% : 30%) */}
+        <TabsContent value="rules" className="flex-1 min-h-0 mt-0 overflow-hidden">
+          <ResizablePanelGroup
+            storageId="sophora-preflight-split"
+            orientation="horizontal"
+            className="h-full w-full"
+          >
+            {/* Left Rule List (default 22%) */}
+            <ResizablePanel
+              id="pf-rules"
+              defaultSize="22%"
+              minSize="15%"
+              maxSize="35%"
+              className="flex flex-col bg-card/60 overflow-hidden"
+            >
+              <div className="py-2.5 px-3.5 border-b border-border shrink-0">
+                <div className="text-xs font-semibold">规则脚本清单</div>
+                <div className="text-[11px] text-muted-foreground">
                   官方预置只读 · 点击克隆即可自定义
-                </CardDescription>
-              </CardHeader>
-              <div className="divide-y divide-border max-h-[640px] overflow-y-auto">
+                </div>
+              </div>
+              <div className="flex-1 divide-y divide-border overflow-y-auto">
                 {(rulesQuery.data ?? []).map((rule) => (
                   <button
                     key={rule.id}
@@ -339,25 +353,32 @@ export function PreflightStudioPage() {
                       {rule.is_builtin ? (
                         <Lock className="h-3 w-3 text-muted-foreground shrink-0" />
                       ) : (
-                        <Badge variant="default" className="text-[9px] px-1.5 py-0">
+                        <Badge variant="default" className="text-[9px] px-1.5 py-0 shrink-0">
                           自定义
                         </Badge>
                       )}
                     </div>
                     <div className="flex items-center justify-between text-[10px] font-mono text-muted-foreground">
                       <span className="truncate">{rule.code}</span>
-                      <span className="uppercase">{rule.target_type}</span>
+                      <span className="uppercase shrink-0 ml-1">{rule.target_type}</span>
                     </div>
                   </button>
                 ))}
               </div>
-            </Card>
+            </ResizablePanel>
 
-            {/* Center Monaco Editor */}
-            <Card className="lg:col-span-6 overflow-hidden">
+            <ResizableHandle />
+
+            {/* Center Monaco Editor (default 48%) */}
+            <ResizablePanel
+              id="pf-editor"
+              defaultSize="48%"
+              minSize="30%"
+              className="flex flex-col bg-card overflow-hidden"
+            >
               {selectedRule ? (
                 <>
-                  <div className="p-4 border-b border-border space-y-3">
+                  <div className="p-3 border-b border-border space-y-2.5 shrink-0">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
                         <Badge variant={selectedRule.is_builtin ? "secondary" : "default"}>
@@ -370,30 +391,33 @@ export function PreflightStudioPage() {
                           {selectedRule.code}
                         </span>
                       </div>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         {isChief && (
                           <Button
                             size="sm"
                             variant="outline"
+                            className="h-7 text-xs"
                             onClick={() => cloneRuleMutation.mutate(selectedRule.id)}
                             disabled={cloneRuleMutation.isPending}
                           >
-                            <Copy className="h-3.5 w-3.5" /> 复制并自定义
+                            <Copy className="h-3.5 w-3.5" /> 克隆自定义
                           </Button>
                         )}
                         <Button
                           size="sm"
                           variant="secondary"
+                          className="h-7 text-xs"
                           onClick={() => dryRunMutation.mutate()}
                           disabled={dryRunMutation.isPending}
                         >
                           <Play className="h-3.5 w-3.5" />{" "}
-                          {dryRunMutation.isPending ? "沙箱试跑中..." : "沙箱试跑"}
+                          {dryRunMutation.isPending ? "试跑中..." : "沙箱试跑"}
                         </Button>
                         {isChief && !selectedRule.is_builtin && (
                           <>
                             <Button
                               size="sm"
+                              className="h-7 text-xs"
                               onClick={() => saveRuleMutation.mutate()}
                               disabled={saveRuleMutation.isPending}
                             >
@@ -402,7 +426,7 @@ export function PreflightStudioPage() {
                             <Button
                               size="icon"
                               variant="ghost"
-                              className="h-8 w-8 text-destructive"
+                              className="h-7 w-7 text-destructive"
                               onClick={() => deleteRuleMutation.mutate(selectedRule.id)}
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -434,7 +458,7 @@ export function PreflightStudioPage() {
                     )}
                   </div>
 
-                  <div className="h-[520px]">
+                  <div className="flex-1 min-h-0">
                     <Editor
                       height="100%"
                       defaultLanguage="python"
@@ -443,6 +467,7 @@ export function PreflightStudioPage() {
                       onChange={(val) => setEditorCode(val ?? "")}
                       options={{
                         readOnly: selectedRule.is_builtin || !isChief,
+                        automaticLayout: true,
                         minimap: { enabled: false },
                         fontSize: 13,
                         fontFamily: "'JetBrains Mono', monospace",
@@ -454,23 +479,31 @@ export function PreflightStudioPage() {
                   </div>
                 </>
               ) : (
-                <CardContent className="py-16 text-center text-sm text-muted-foreground">
+                <div className="flex-1 flex items-center justify-center text-sm text-muted-foreground">
                   请选择左侧规则查看源码
-                </CardContent>
+                </div>
               )}
-            </Card>
+            </ResizablePanel>
 
-            {/* Right Dry-Run Output Panel */}
-            <Card className="lg:col-span-3">
-              <CardHeader className="py-3 px-4 border-b border-border">
-                <CardTitle className="text-sm">无网沙箱试跑输出</CardTitle>
-                <CardDescription className="text-[11px]">
-                  使用内置含缺陷样本（跨图跳读 / RGB低清 / 缺出血 / 空白页）即时验证规则
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="p-4 space-y-3 max-h-[580px] overflow-y-auto">
+            <ResizableHandle />
+
+            {/* Right Dry-Run Output Panel (default 30%) */}
+            <ResizablePanel
+              id="pf-dryrun"
+              defaultSize="30%"
+              minSize="20%"
+              maxSize="46%"
+              className="flex flex-col bg-card/70 overflow-hidden"
+            >
+              <div className="py-2.5 px-3.5 border-b border-border shrink-0">
+                <div className="text-xs font-semibold">无网沙箱试跑输出</div>
+                <div className="text-[11px] text-muted-foreground">
+                  内置含缺陷样本（跨图跳读 / RGB低清 / 缺出血 / 空白页）即时验证
+                </div>
+              </div>
+              <div className="flex-1 p-3.5 space-y-3 overflow-y-auto">
                 {!dryRunResult ? (
-                  <div className="py-10 text-center text-xs text-muted-foreground space-y-2">
+                  <div className="py-12 text-center text-xs text-muted-foreground space-y-2">
                     <Play className="h-6 w-6 mx-auto opacity-40" />
                     <div>点击「沙箱试跑」在隔离 Docker 容器中实测当前代码</div>
                   </div>
@@ -545,13 +578,13 @@ export function PreflightStudioPage() {
                     </div>
                   </>
                 )}
-              </CardContent>
-            </Card>
-          </div>
+              </div>
+            </ResizablePanel>
+          </ResizablePanelGroup>
         </TabsContent>
 
         {/* Profiles Tab */}
-        <TabsContent value="profiles" className="mt-4">
+        <TabsContent value="profiles" className="flex-1 overflow-y-auto p-5 mt-0">
           <Card>
             <CardHeader className="flex flex-row items-center justify-between">
               <div>
@@ -567,7 +600,7 @@ export function PreflightStudioPage() {
               )}
             </CardHeader>
             <CardContent>
-              <div className="grid md:grid-cols-2 gap-4">
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(22rem,1fr))] gap-4">
                 {(profilesQuery.data ?? []).map((pf) => (
                   <div
                     key={pf.id}

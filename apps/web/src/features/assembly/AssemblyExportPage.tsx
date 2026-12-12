@@ -21,6 +21,11 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input, Label } from "@/components/ui/input";
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from "@/components/ui/resizable";
 
 export function AssemblyExportPage() {
   const queryClient = useQueryClient();
@@ -197,25 +202,36 @@ export function AssemblyExportPage() {
   ];
 
   return (
-    <div className="p-5 max-w-[1440px] mx-auto space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="font-editorial text-xl font-bold">拼版与成刊工坊</h1>
-          <p className="text-xs text-muted-foreground mt-0.5">
+    <div className="h-full flex flex-col overflow-hidden">
+      {/* Compact Top Bar */}
+      <div className="min-h-12 shrink-0 border-b border-border bg-card/60 px-4 py-2 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <h1 className="font-editorial text-base font-bold shrink-0">拼版与成刊工坊</h1>
+          <span className="text-xs text-muted-foreground truncate hidden md:inline">
             {activeIssue
               ? `${activeIssue.name} (${activeIssue.issue_code}) · ${activeIssue.page_width_mm}×${activeIssue.page_height_mm}mm · 出血 ${activeIssue.bleed_mm}mm · 书脊 ${activeIssue.spine_width_mm}mm`
               : "pikepdf 无损保留 CMYK 出血 · ReportLab K100 连续页码 · Ghostscript 150 DPI 电子阅读版"}
-          </p>
+          </span>
         </div>
-        <Button variant="outline" size="sm" asChild>
+        <Button variant="outline" size="sm" className="h-8 shrink-0" asChild>
           <Link to="/flatplan">返回电子落版总控台</Link>
         </Button>
       </div>
 
       {activeIssue && (
-        <div className="grid lg:grid-cols-12 gap-5 items-start">
-          {/* Left Column: Pre-Assembly Health Checklist & Export Controls */}
-          <div className="lg:col-span-5 space-y-4">
+        <ResizablePanelGroup
+          storageId="sophora-assembly-split"
+          orientation="horizontal"
+          className="flex-1 min-h-0"
+        >
+          {/* Left Pane (default 38%, draggable): Pre-Assembly Health Checklist & Export Controls */}
+          <ResizablePanel
+            id="assembly-left"
+            defaultSize="38%"
+            minSize="26%"
+            maxSize="55%"
+            className="overflow-y-auto p-5 space-y-4 bg-card/30"
+          >
             <Card>
               <CardHeader className="pb-3">
                 <CardTitle className="text-sm">合刊前健康检查清单</CardTitle>
@@ -313,10 +329,17 @@ export function AssemblyExportPage() {
                 )}
               </CardContent>
             </Card>
-          </div>
+          </ResizablePanel>
 
-          {/* Right Column: Auto TOC Reference + Dual-Track Archive Downloads */}
-          <div className="lg:col-span-7 space-y-5">
+          <ResizableHandle />
+
+          {/* Right Pane (default 62%, draggable): Auto TOC Reference + Dual-Track Archive Downloads */}
+          <ResizablePanel
+            id="assembly-right"
+            defaultSize="62%"
+            minSize="42%"
+            className="overflow-y-auto p-5 space-y-5"
+          >
             <Card>
               <CardHeader className="flex flex-row items-center justify-between gap-2 pb-3">
                 <div>
@@ -451,8 +474,8 @@ export function AssemblyExportPage() {
                 )}
               </CardContent>
             </Card>
-          </div>
-        </div>
+          </ResizablePanel>
+        </ResizablePanelGroup>
       )}
     </div>
   );
