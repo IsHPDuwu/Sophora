@@ -1,0 +1,177 @@
+from __future__ import annotations
+
+import io
+import json
+import re
+import zipfile
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.storage import get_storage
+from app.models.submissions import Submission, SubmissionVersion
+from app.services.doc_extractor import (
+    count_editorial_words,
+    inspect_image_bytes,
+    parse_docx_bytes,
+)
+
+
+def safe_filename(name: str) -> str:
+    cleaned = re.sub(r"[^\w.\-\u4e00-\u9fff]+", "_", name.strip())
+    return cleaned[:160] or "file.bin"
+
+
+def ingest_submission_files(
+    submission_id: str,
+    version_num: int,
+    manuscript_bytes: bytes | None,
+    manuscript_filename: str | None,
+    raw_markdown: str | None,
+    image_files: list[tuple[str, bytes, str]],
+) -> tuple[str | None, str, int, list[dict[str, Any]]]:
+    """Store uploaded source manuscript & original images in sophora-drafts and return parsed metadata."""
+    storage = get_storage()
+    source_file_key: str | None = None
+    clean_markdown = (raw_markdown or "").strip()
+    attachments_meta: list[dict[str, Any]] = []
+
+    if manuscript_bytes and manuscript_filename:
+        sname = safe_filename(manuscript_filename)
+        source_file_key = f"submissions/{submission_id}/v{version_num}/{sname}"
+        ctype = (
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            if sname.lower().endswith(".docx")
+            else "text/markdown; charset=utf-8"
+        )
+        storage.put_bytes(storage.bucket_drafts, source_file_key, manuscript_bytes, ctype)
+
+        if sname.lower().endswith(".docx"):
+            parsed_md, embedded_images = parse_docx_bytes(manuscript_bytes)
+            if not clean_markdown:
+                clean_markdown = parsed_md
+            for emb in embedded_images:
+                img_name = safe_filename(emb["filename"])
+                img_key = f"submissions/{submission_id}/v{version_num}/embedded_{img_name}"
+                raw_img = emb.pop("raw_bytes", b"")
+                if raw_img:
+                    storage.put_bytes(storage.bucket_drafts, img_key, raw_img, "image/octet-stream")
+                    attachments_meta.append(
+                        {
+                            "filename": img_name,
+                            "file_key": img_key,
+                            "width": emb.get("width", 0),
+                            "height": emb.get("height", 0),
+                            "mode": emb.get("mode", "UNKNOWN"),
+                            "file_size": emb.get("file_size", len(raw_img)),
+                            "caption": "",
+                        }
+                    )
+        else:
+            if not clean_markdown:
+                clean_markdown = manuscript_bytes.decode("utf-8", errors="replace").strip()
+
+    for orig_name, img_bytes, content_type in image_files:
+        if not img_bytes:
+            continue
+        iname = safe_filename(orig_name)
+        img_key = f"submissions/{submission_id}/v{version_num}/img_{iname}"
+        storage.put_bytes(
+            storage.bucket_drafts,
+            img_key,
+            img_bytes,
+            content_type or "application/octet-stream",
+        )
+        meta = inspect_image_bytes(img_bytes, iname)
+        attachments_meta.append(
+            {
+                "filename": iname,
+                "file_key": img_key,
+                "width": meta["width"],
+                "height": meta["height"],
+                "mode": meta["mode"],
+                "file_size": meta["file_size"],
+                "caption": "",
+            }
+        )
+
+    word_count = count_editorial_words(clean_markdown)
+    return source_file_key, clean_markdown, word_count, attachments_meta
+
+
+async def build_locked_asset_bundle(
+    db: AsyncSession,
+    submission: Submission,
+    version: SubmissionVersion,
+    issue_code: str = "POOL",
+) -> str:
+    """Create immutable 《排版素材包》 ZIP in sophora-archive at packages/{issue_code}/{submission_id}/locked_bundle.zip."""
+    storage = get_storage()
+    buf = io.BytesIO()
+
+    metadata = {
+        "submission_id": str(submission.id),
+        "title": submission.title,
+        "subtitle": submission.subtitle,
+        "author_name": submission.author_name,
+        "author_contact": submission.author_contact,
+        "version_num": version.version_num,
+        "word_count": version.word_count,
+        "locked_at": datetime.now(UTC).isoformat(),
+        "attachments": [
+            {
+                "filename": att.get("filename"),
+                "width": att.get("width"),
+                "height": att.get("height"),
+                "mode": att.get("mode"),
+                "caption": att.get("caption", ""),
+            }
+            for att in (version.attachments_meta or [])
+        ],
+    }
+
+    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        header_md = f"# {submission.title}\n"
+        if submission.subtitle:
+            header_md += f"## {submission.subtitle}\n"
+        header_md += f"\n> 作者：{submission.author_name} · 字数：{version.word_count} · 定稿版本：v{version.version_num}\n\n---\n\n"
+        zf.writestr("manuscript.md", (header_md + version.clean_markdown).encode("utf-8"))
+        zf.writestr(
+            "metadata.json",
+            json.dumps(metadata, ensure_ascii=False, indent=2).encode("utf-8"),
+        )
+
+        # Include original manuscript file if present
+        if version.source_file_key and storage.object_exists(
+            storage.bucket_drafts, version.source_file_key
+        ):
+            orig_name = version.source_file_key.rsplit("/", 1)[-1]
+            raw_src = storage.get_bytes(storage.bucket_drafts, version.source_file_key)
+            zf.writestr(f"source/{orig_name}", raw_src)
+
+        # Include all original high-res images
+        used_names: set[str] = set()
+        for att in version.attachments_meta or []:
+            fkey = att.get("file_key")
+            fname = safe_filename(str(att.get("filename") or "image.bin"))
+            if fname in used_names:
+                fname = f"{len(used_names)}_{fname}"
+            used_names.add(fname)
+            if fkey and storage.object_exists(storage.bucket_drafts, fkey):
+                img_bytes = storage.get_bytes(storage.bucket_drafts, fkey)
+                zf.writestr(f"images/{fname}", img_bytes)
+
+    safe_code = safe_filename(issue_code or "POOL")
+    bundle_key = f"packages/{safe_code}/{submission.id}/locked_bundle.zip"
+    storage.put_bytes(
+        storage.bucket_archive,
+        bundle_key,
+        buf.getvalue(),
+        content_type="application/zip",
+    )
+
+    submission.status = "text_locked"
+    submission.asset_package_key = bundle_key
+    await db.commit()
+    return bundle_key

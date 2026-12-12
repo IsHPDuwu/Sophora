@@ -1,0 +1,788 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.core.config import get_settings
+from app.core.database import get_db
+from app.core.deps import PublicationContext, get_publication_context, require_pub_roles
+from app.core.security import generate_magic_token
+from app.core.storage import get_storage
+from app.models.submissions import (
+    Submission,
+    SubmissionComment,
+    SubmissionInvite,
+    SubmissionVersion,
+)
+from app.models.users import Publication, User
+from app.schemas.common import MessageResponse, PresignedDownloadResponse
+from app.schemas.submissions import (
+    InviteCreateRequest,
+    InviteResponse,
+    LockSubmissionRequest,
+    PublicInviteInfoResponse,
+    SubmissionCommentCreateRequest,
+    SubmissionCommentResponse,
+    SubmissionCreateRequest,
+    SubmissionDetailResponse,
+    SubmissionResponse,
+    SubmissionUpdateRequest,
+    SubmissionVersionCreateRequest,
+    SubmissionVersionResponse,
+)
+from app.services.doc_extractor import count_editorial_words, inspect_image_bytes
+from app.services.submission_service import (
+    build_locked_asset_bundle,
+    ingest_submission_files,
+    safe_filename,
+)
+from app.workers.tasks_preflight import run_submission_preflight
+
+router = APIRouter(tags=["submissions"])
+
+
+def _invite_to_response(invite: SubmissionInvite) -> InviteResponse:
+    settings = get_settings()
+    url = f"{settings.app_url.rstrip('/')}/submit/{invite.token}"
+    return InviteResponse(
+        id=invite.id,
+        publication_id=invite.publication_id,
+        token=invite.token,
+        invite_url=url,
+        invitee_name=invite.invitee_name,
+        target_section=invite.target_section,
+        submission_id=invite.submission_id,
+        max_uses=invite.max_uses,
+        used_count=invite.used_count,
+        expires_at=invite.expires_at,
+        created_by=invite.created_by,
+        created_at=invite.created_at,
+    )
+
+
+async def _user_name_map(db: AsyncSession, user_ids: set[UUID]) -> dict[UUID, str]:
+    if not user_ids:
+        return {}
+    rows = (
+        await db.execute(select(User.id, User.display_name).where(User.id.in_(user_ids)))
+    ).all()
+    return {uid: name for uid, name in rows}
+
+
+async def _serialize_submission_detail(
+    db: AsyncSession, sub: Submission
+) -> SubmissionDetailResponse:
+    stmt = (
+        select(SubmissionVersion)
+        .options(selectinload(SubmissionVersion.comments))
+        .where(SubmissionVersion.submission_id == sub.id)
+        .order_by(SubmissionVersion.version_num.desc())
+    )
+    versions = (await db.execute(stmt)).scalars().all()
+
+    uids: set[UUID] = set()
+    if sub.assigned_editor_id:
+        uids.add(sub.assigned_editor_id)
+    for v in versions:
+        if v.created_by:
+            uids.add(v.created_by)
+        for c in v.comments:
+            uids.add(c.author_id)
+    names = await _user_name_map(db, uids)
+
+    v_resps = [
+        SubmissionVersionResponse(
+            id=v.id,
+            submission_id=v.submission_id,
+            version_num=v.version_num,
+            source_file_key=v.source_file_key,
+            clean_markdown=v.clean_markdown,
+            word_count=v.word_count,
+            attachments_meta=list(v.attachments_meta or []),
+            preflight_report=v.preflight_report,
+            editor_notes=v.editor_notes,
+            created_by=v.created_by,
+            creator_name=names.get(v.created_by) if v.created_by else "外部作者",
+            created_at=v.created_at,
+            comments=[
+                SubmissionCommentResponse(
+                    id=c.id,
+                    version_id=c.version_id,
+                    paragraph_index=c.paragraph_index,
+                    quote_text=c.quote_text,
+                    comment=c.comment,
+                    is_resolved=c.is_resolved,
+                    author_id=c.author_id,
+                    author_name=names.get(c.author_id),
+                    created_at=c.created_at,
+                )
+                for c in v.comments
+            ],
+        )
+        for v in versions
+    ]
+    latest = versions[0] if versions else None
+    return SubmissionDetailResponse(
+        id=sub.id,
+        publication_id=sub.publication_id,
+        title=sub.title,
+        subtitle=sub.subtitle,
+        author_name=sub.author_name,
+        author_contact=sub.author_contact,
+        author_user_id=sub.author_user_id,
+        assigned_editor_id=sub.assigned_editor_id,
+        assigned_editor_name=names.get(sub.assigned_editor_id) if sub.assigned_editor_id else None,
+        status=sub.status,
+        current_version_id=sub.current_version_id,
+        latest_version_num=latest.version_num if latest else None,
+        latest_word_count=latest.word_count if latest else None,
+        asset_package_key=sub.asset_package_key,
+        created_at=sub.created_at,
+        versions=v_resps,
+    )
+
+
+# === Magic Upload Invites ===
+
+
+@router.get("/submissions/invites", response_model=list[InviteResponse])
+async def list_invites(
+    ctx: PublicationContext = Depends(require_pub_roles("chief_editor", "text_editor")),
+    db: AsyncSession = Depends(get_db),
+) -> list[InviteResponse]:
+    invites = (
+        await db.execute(
+            select(SubmissionInvite)
+            .where(SubmissionInvite.publication_id == ctx.publication.id)
+            .order_by(SubmissionInvite.created_at.desc())
+        )
+    ).scalars().all()
+    return [_invite_to_response(i) for i in invites]
+
+
+@router.post("/submissions/invites", response_model=InviteResponse, status_code=status.HTTP_201_CREATED)
+async def create_invite(
+    body: InviteCreateRequest,
+    ctx: PublicationContext = Depends(require_pub_roles("chief_editor", "text_editor")),
+    db: AsyncSession = Depends(get_db),
+) -> InviteResponse:
+    if body.submission_id:
+        sub = await db.get(Submission, body.submission_id)
+        if not sub or sub.publication_id != ctx.publication.id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="关联稿件不存在")
+
+    invite = SubmissionInvite(
+        publication_id=ctx.publication.id,
+        token=generate_magic_token(),
+        invitee_name=body.invitee_name,
+        target_section=body.target_section,
+        submission_id=body.submission_id,
+        max_uses=body.max_uses,
+        used_count=0,
+        expires_at=datetime.now(UTC) + timedelta(days=body.expires_in_days),
+        created_by=ctx.user.id,
+    )
+    db.add(invite)
+    await db.commit()
+    await db.refresh(invite)
+    return _invite_to_response(invite)
+
+
+@router.delete("/submissions/invites/{invite_id}", response_model=MessageResponse)
+async def revoke_invite(
+    invite_id: UUID,
+    ctx: PublicationContext = Depends(require_pub_roles("chief_editor", "text_editor")),
+    db: AsyncSession = Depends(get_db),
+) -> MessageResponse:
+    invite = await db.get(SubmissionInvite, invite_id)
+    if not invite or invite.publication_id != ctx.publication.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="约稿链接不存在")
+    await db.delete(invite)
+    await db.commit()
+    return MessageResponse(message="约稿链接已撤销")
+
+
+# === Public Unauthenticated External Author Magic Upload Portal ===
+
+
+@router.get("/public/invites/{token}", response_model=PublicInviteInfoResponse)
+async def get_public_invite_info(
+    token: str,
+    db: AsyncSession = Depends(get_db),
+) -> PublicInviteInfoResponse:
+    invite = (
+        await db.execute(select(SubmissionInvite).where(SubmissionInvite.token == token))
+    ).scalar_one_or_none()
+    if not invite:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="约稿链接无效或已被撤销")
+    if invite.expires_at < datetime.now(UTC):
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail="该约稿链接已过期")
+    if invite.used_count >= invite.max_uses:
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail="该约稿链接已达提交次数上限")
+
+    pub = await db.get(Publication, invite.publication_id)
+    existing_sub = (
+        await db.get(Submission, invite.submission_id) if invite.submission_id else None
+    )
+    return PublicInviteInfoResponse(
+        publication_name=pub.name if pub else "",
+        publication_slug=pub.slug if pub else "",
+        invitee_name=invite.invitee_name,
+        target_section=invite.target_section,
+        existing_submission_id=existing_sub.id if existing_sub else None,
+        existing_title=existing_sub.title if existing_sub else None,
+        existing_author_name=existing_sub.author_name if existing_sub else None,
+        existing_status=existing_sub.status if existing_sub else None,
+        remaining_uses=max(0, invite.max_uses - invite.used_count),
+        expires_at=invite.expires_at,
+    )
+
+
+@router.post("/public/invites/{token}/submit", response_model=SubmissionResponse)
+async def public_magic_submit(
+    token: str,
+    title: str = Form(...),
+    author_name: str = Form(...),
+    subtitle: str | None = Form(default=None),
+    author_contact: str | None = Form(default=None),
+    clean_markdown: str | None = Form(default=""),
+    editor_notes: str | None = Form(default=None),
+    manuscript_file: UploadFile | None = File(default=None),
+    images: list[UploadFile] = File(default=[]),
+    db: AsyncSession = Depends(get_db),
+) -> SubmissionResponse:
+    invite = (
+        await db.execute(select(SubmissionInvite).where(SubmissionInvite.token == token))
+    ).scalar_one_or_none()
+    if not invite:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="约稿链接无效")
+    if invite.expires_at < datetime.now(UTC):
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail="约稿链接已过期")
+    if invite.used_count >= invite.max_uses:
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail="约稿链接提交次数已用完")
+
+    manuscript_bytes = await manuscript_file.read() if manuscript_file else None
+    manuscript_fname = manuscript_file.filename if manuscript_file else None
+    img_tuples: list[tuple[str, bytes, str]] = []
+    for img in images:
+        if img.filename:
+            img_tuples.append(
+                (img.filename, await img.read(), img.content_type or "application/octet-stream")
+            )
+
+    if invite.submission_id:
+        sub = await db.get(Submission, invite.submission_id)
+        if not sub:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="原投稿记录已不存在")
+        if sub.status == "text_locked":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="该稿件已终审锁定定稿，无法再上传新版本",
+            )
+        max_ver = (
+            await db.execute(
+                select(SubmissionVersion.version_num)
+                .where(SubmissionVersion.submission_id == sub.id)
+                .order_by(SubmissionVersion.version_num.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none() or 0
+        next_ver = max_ver + 1
+        sub.title = title
+        if subtitle is not None:
+            sub.subtitle = subtitle
+        sub.author_name = author_name
+        if author_contact is not None:
+            sub.author_contact = author_contact
+        sub.status = "submitted"
+    else:
+        sub = Submission(
+            publication_id=invite.publication_id,
+            title=title,
+            subtitle=subtitle,
+            author_name=author_name,
+            author_contact=author_contact,
+            author_user_id=None,
+            assigned_editor_id=invite.created_by,
+            status="submitted",
+        )
+        db.add(sub)
+        await db.flush()
+        invite.submission_id = sub.id
+        next_ver = 1
+
+    src_key, md_text, wc, att_meta = ingest_submission_files(
+        submission_id=str(sub.id),
+        version_num=next_ver,
+        manuscript_bytes=manuscript_bytes,
+        manuscript_filename=manuscript_fname,
+        raw_markdown=clean_markdown,
+        image_files=img_tuples,
+    )
+
+    version = SubmissionVersion(
+        submission_id=sub.id,
+        version_num=next_ver,
+        source_file_key=src_key,
+        clean_markdown=md_text,
+        word_count=wc,
+        attachments_meta=att_meta,
+        editor_notes=editor_notes,
+        created_by=None,
+    )
+    db.add(version)
+    await db.flush()
+    sub.current_version_id = version.id
+    invite.used_count += 1
+    await db.commit()
+    await db.refresh(sub)
+
+    run_submission_preflight.delay(str(version.id))
+
+    return SubmissionResponse(
+        id=sub.id,
+        publication_id=sub.publication_id,
+        title=sub.title,
+        subtitle=sub.subtitle,
+        author_name=sub.author_name,
+        author_contact=sub.author_contact,
+        author_user_id=sub.author_user_id,
+        assigned_editor_id=sub.assigned_editor_id,
+        status=sub.status,
+        current_version_id=sub.current_version_id,
+        latest_version_num=next_ver,
+        latest_word_count=wc,
+        asset_package_key=sub.asset_package_key,
+        created_at=sub.created_at,
+    )
+
+
+# === Internal Editorial Submissions Management ===
+
+
+@router.get("/submissions", response_model=list[SubmissionResponse])
+async def list_submissions(
+    status_filter: str | None = Query(default=None, alias="status"),
+    ctx: PublicationContext = Depends(get_publication_context),
+    db: AsyncSession = Depends(get_db),
+) -> list[SubmissionResponse]:
+    stmt = (
+        select(Submission)
+        .options(selectinload(Submission.versions))
+        .where(Submission.publication_id == ctx.publication.id)
+    )
+    if status_filter:
+        stmt = stmt.where(Submission.status == status_filter)
+    stmt = stmt.order_by(Submission.created_at.desc())
+    subs = (await db.execute(stmt)).scalars().all()
+
+    editor_ids = {s.assigned_editor_id for s in subs if s.assigned_editor_id}
+    names = await _user_name_map(db, editor_ids)
+
+    out: list[SubmissionResponse] = []
+    for s in subs:
+        latest = s.versions[0] if s.versions else None
+        out.append(
+            SubmissionResponse(
+                id=s.id,
+                publication_id=s.publication_id,
+                title=s.title,
+                subtitle=s.subtitle,
+                author_name=s.author_name,
+                author_contact=s.author_contact,
+                author_user_id=s.author_user_id,
+                assigned_editor_id=s.assigned_editor_id,
+                assigned_editor_name=names.get(s.assigned_editor_id)
+                if s.assigned_editor_id
+                else None,
+                status=s.status,
+                current_version_id=s.current_version_id,
+                latest_version_num=latest.version_num if latest else None,
+                latest_word_count=latest.word_count if latest else None,
+                asset_package_key=s.asset_package_key,
+                created_at=s.created_at,
+            )
+        )
+    return out
+
+
+@router.post("/submissions", response_model=SubmissionDetailResponse, status_code=status.HTTP_201_CREATED)
+async def create_submission(
+    body: SubmissionCreateRequest,
+    ctx: PublicationContext = Depends(get_publication_context),
+    db: AsyncSession = Depends(get_db),
+) -> SubmissionDetailResponse:
+    sub = Submission(
+        publication_id=ctx.publication.id,
+        title=body.title,
+        subtitle=body.subtitle,
+        author_name=body.author_name,
+        author_contact=body.author_contact,
+        author_user_id=ctx.user.id,
+        assigned_editor_id=ctx.user.id if ctx.has_any_role("chief_editor", "text_editor") else None,
+        status="submitted",
+    )
+    db.add(sub)
+    await db.flush()
+
+    wc = count_editorial_words(body.clean_markdown)
+    version = SubmissionVersion(
+        submission_id=sub.id,
+        version_num=1,
+        source_file_key=None,
+        clean_markdown=body.clean_markdown,
+        word_count=wc,
+        attachments_meta=[],
+        editor_notes=body.editor_notes,
+        created_by=ctx.user.id,
+    )
+    db.add(version)
+    await db.flush()
+    sub.current_version_id = version.id
+    await db.commit()
+
+    run_submission_preflight.delay(str(version.id))
+    return await _serialize_submission_detail(db, sub)
+
+
+@router.post(
+    "/submissions/upload",
+    response_model=SubmissionDetailResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_submission_with_files(
+    title: str = Form(...),
+    author_name: str = Form(...),
+    subtitle: str | None = Form(default=None),
+    author_contact: str | None = Form(default=None),
+    clean_markdown: str | None = Form(default=""),
+    editor_notes: str | None = Form(default=None),
+    manuscript_file: UploadFile | None = File(default=None),
+    images: list[UploadFile] = File(default=[]),
+    ctx: PublicationContext = Depends(get_publication_context),
+    db: AsyncSession = Depends(get_db),
+) -> SubmissionDetailResponse:
+    sub = Submission(
+        publication_id=ctx.publication.id,
+        title=title,
+        subtitle=subtitle,
+        author_name=author_name,
+        author_contact=author_contact,
+        author_user_id=ctx.user.id,
+        assigned_editor_id=ctx.user.id if ctx.has_any_role("chief_editor", "text_editor") else None,
+        status="submitted",
+    )
+    db.add(sub)
+    await db.flush()
+
+    manuscript_bytes = await manuscript_file.read() if manuscript_file else None
+    manuscript_fname = manuscript_file.filename if manuscript_file else None
+    img_tuples: list[tuple[str, bytes, str]] = []
+    for img in images:
+        if img.filename:
+            img_tuples.append(
+                (img.filename, await img.read(), img.content_type or "application/octet-stream")
+            )
+
+    src_key, md_text, wc, att_meta = ingest_submission_files(
+        submission_id=str(sub.id),
+        version_num=1,
+        manuscript_bytes=manuscript_bytes,
+        manuscript_filename=manuscript_fname,
+        raw_markdown=clean_markdown,
+        image_files=img_tuples,
+    )
+
+    version = SubmissionVersion(
+        submission_id=sub.id,
+        version_num=1,
+        source_file_key=src_key,
+        clean_markdown=md_text,
+        word_count=wc,
+        attachments_meta=att_meta,
+        editor_notes=editor_notes,
+        created_by=ctx.user.id,
+    )
+    db.add(version)
+    await db.flush()
+    sub.current_version_id = version.id
+    await db.commit()
+
+    run_submission_preflight.delay(str(version.id))
+    return await _serialize_submission_detail(db, sub)
+
+
+@router.get("/submissions/{submission_id}", response_model=SubmissionDetailResponse)
+async def get_submission(
+    submission_id: UUID,
+    ctx: PublicationContext = Depends(get_publication_context),
+    db: AsyncSession = Depends(get_db),
+) -> SubmissionDetailResponse:
+    sub = await db.get(Submission, submission_id)
+    if not sub or sub.publication_id != ctx.publication.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="稿件不存在")
+    return await _serialize_submission_detail(db, sub)
+
+
+@router.patch("/submissions/{submission_id}", response_model=SubmissionDetailResponse)
+async def update_submission(
+    submission_id: UUID,
+    body: SubmissionUpdateRequest,
+    ctx: PublicationContext = Depends(require_pub_roles("chief_editor", "text_editor")),
+    db: AsyncSession = Depends(get_db),
+) -> SubmissionDetailResponse:
+    sub = await db.get(Submission, submission_id)
+    if not sub or sub.publication_id != ctx.publication.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="稿件不存在")
+    if sub.status == "text_locked" and not ctx.has_any_role("chief_editor"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="已定稿锁定文稿不可篡改")
+
+    if body.status == "text_locked":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="请调用终审定稿接口 /lock 以生成《排版素材包》",
+        )
+
+    for field in ("title", "subtitle", "author_name", "author_contact", "assigned_editor_id", "status"):
+        val = getattr(body, field)
+        if val is not None:
+            setattr(sub, field, val)
+    await db.commit()
+    return await _serialize_submission_detail(db, sub)
+
+
+@router.post("/submissions/{submission_id}/versions", response_model=SubmissionDetailResponse)
+async def create_submission_version(
+    submission_id: UUID,
+    body: SubmissionVersionCreateRequest,
+    ctx: PublicationContext = Depends(require_pub_roles("chief_editor", "text_editor")),
+    db: AsyncSession = Depends(get_db),
+) -> SubmissionDetailResponse:
+    sub = await db.get(Submission, submission_id)
+    if not sub or sub.publication_id != ctx.publication.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="稿件不存在")
+    if sub.status == "text_locked":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="已定稿锁定文稿不可新增修订版")
+
+    latest = (
+        await db.execute(
+            select(SubmissionVersion)
+            .where(SubmissionVersion.submission_id == sub.id)
+            .order_by(SubmissionVersion.version_num.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    next_ver = (latest.version_num + 1) if latest else 1
+
+    attachments = (
+        [a.model_dump() for a in body.attachments_meta]
+        if body.attachments_meta is not None
+        else (list(latest.attachments_meta) if latest else [])
+    )
+    version = SubmissionVersion(
+        submission_id=sub.id,
+        version_num=next_ver,
+        source_file_key=latest.source_file_key if latest else None,
+        clean_markdown=body.clean_markdown,
+        word_count=count_editorial_words(body.clean_markdown),
+        attachments_meta=attachments,
+        editor_notes=body.editor_notes,
+        created_by=ctx.user.id,
+    )
+    db.add(version)
+    await db.flush()
+    sub.current_version_id = version.id
+    if sub.status == "submitted":
+        sub.status = "under_review"
+    await db.commit()
+
+    run_submission_preflight.delay(str(version.id))
+    return await _serialize_submission_detail(db, sub)
+
+
+@router.post(
+    "/submissions/{submission_id}/versions/{version_id}/attachments",
+    response_model=SubmissionDetailResponse,
+)
+async def upload_submission_attachment(
+    submission_id: UUID,
+    version_id: UUID,
+    caption: str = Form(default=""),
+    file: UploadFile = File(...),
+    ctx: PublicationContext = Depends(require_pub_roles("chief_editor", "text_editor")),
+    db: AsyncSession = Depends(get_db),
+) -> SubmissionDetailResponse:
+    sub = await db.get(Submission, submission_id)
+    if not sub or sub.publication_id != ctx.publication.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="稿件不存在")
+    if sub.status == "text_locked":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="已定稿锁定，无法再上传附件")
+
+    version = await db.get(SubmissionVersion, version_id)
+    if not version or version.submission_id != sub.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本不存在")
+
+    raw = await file.read()
+    fname = safe_filename(file.filename or "image.jpg")
+    file_key = f"submissions/{sub.id}/v{version.version_num}/att_{fname}"
+    storage = get_storage()
+    storage.put_bytes(
+        storage.bucket_drafts, file_key, raw, file.content_type or "application/octet-stream"
+    )
+    meta = inspect_image_bytes(raw, fname)
+    new_list = list(version.attachments_meta or [])
+    new_list.append(
+        {
+            "filename": fname,
+            "file_key": file_key,
+            "width": meta["width"],
+            "height": meta["height"],
+            "mode": meta["mode"],
+            "file_size": meta["file_size"],
+            "caption": caption,
+        }
+    )
+    version.attachments_meta = new_list
+    await db.commit()
+
+    run_submission_preflight.delay(str(version.id))
+    return await _serialize_submission_detail(db, sub)
+
+
+@router.post("/submissions/{submission_id}/versions/{version_id}/preflight", response_model=MessageResponse)
+async def rerun_submission_preflight(
+    submission_id: UUID,
+    version_id: UUID,
+    ctx: PublicationContext = Depends(require_pub_roles("chief_editor", "text_editor")),
+    db: AsyncSession = Depends(get_db),
+) -> MessageResponse:
+    sub = await db.get(Submission, submission_id)
+    if not sub or sub.publication_id != ctx.publication.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="稿件不存在")
+    version = await db.get(SubmissionVersion, version_id)
+    if not version or version.submission_id != sub.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本不存在")
+    run_submission_preflight.delay(str(version.id))
+    return MessageResponse(message="已重新触发文稿沙箱体检")
+
+
+@router.post(
+    "/submissions/{submission_id}/versions/{version_id}/comments",
+    response_model=SubmissionCommentResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def add_submission_comment(
+    submission_id: UUID,
+    version_id: UUID,
+    body: SubmissionCommentCreateRequest,
+    ctx: PublicationContext = Depends(require_pub_roles("chief_editor", "text_editor", "proofreader")),
+    db: AsyncSession = Depends(get_db),
+) -> SubmissionCommentResponse:
+    sub = await db.get(Submission, submission_id)
+    if not sub or sub.publication_id != ctx.publication.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="稿件不存在")
+    version = await db.get(SubmissionVersion, version_id)
+    if not version or version.submission_id != sub.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本不存在")
+
+    c = SubmissionComment(
+        version_id=version.id,
+        paragraph_index=body.paragraph_index,
+        quote_text=body.quote_text,
+        comment=body.comment,
+        author_id=ctx.user.id,
+    )
+    db.add(c)
+    await db.commit()
+    await db.refresh(c)
+    return SubmissionCommentResponse(
+        id=c.id,
+        version_id=c.version_id,
+        paragraph_index=c.paragraph_index,
+        quote_text=c.quote_text,
+        comment=c.comment,
+        is_resolved=c.is_resolved,
+        author_id=c.author_id,
+        author_name=ctx.user.display_name,
+        created_at=c.created_at,
+    )
+
+
+@router.patch("/submissions/comments/{comment_id}/toggle", response_model=SubmissionCommentResponse)
+async def toggle_submission_comment(
+    comment_id: UUID,
+    ctx: PublicationContext = Depends(require_pub_roles("chief_editor", "text_editor")),
+    db: AsyncSession = Depends(get_db),
+) -> SubmissionCommentResponse:
+    c = await db.get(SubmissionComment, comment_id)
+    if not c:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="批注不存在")
+    version = await db.get(SubmissionVersion, c.version_id)
+    sub = await db.get(Submission, version.submission_id) if version else None
+    if not sub or sub.publication_id != ctx.publication.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权操作该批注")
+
+    c.is_resolved = not c.is_resolved
+    await db.commit()
+    await db.refresh(c)
+    author = await db.get(User, c.author_id)
+    return SubmissionCommentResponse(
+        id=c.id,
+        version_id=c.version_id,
+        paragraph_index=c.paragraph_index,
+        quote_text=c.quote_text,
+        comment=c.comment,
+        is_resolved=c.is_resolved,
+        author_id=c.author_id,
+        author_name=author.display_name if author else None,
+        created_at=c.created_at,
+    )
+
+
+@router.post("/submissions/{submission_id}/lock", response_model=SubmissionDetailResponse)
+async def lock_submission_and_bundle(
+    submission_id: UUID,
+    body: LockSubmissionRequest,
+    ctx: PublicationContext = Depends(require_pub_roles("chief_editor")),
+    db: AsyncSession = Depends(get_db),
+) -> SubmissionDetailResponse:
+    sub = await db.get(Submission, submission_id)
+    if not sub or sub.publication_id != ctx.publication.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="稿件不存在")
+    if not sub.current_version_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="稿件缺少可用版本")
+    version = await db.get(SubmissionVersion, sub.current_version_id)
+    if not version:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="当前文稿版本不存在")
+
+    await build_locked_asset_bundle(db, sub, version, issue_code=body.issue_code)
+    return await _serialize_submission_detail(db, sub)
+
+
+@router.get("/submissions/{submission_id}/bundle-download", response_model=PresignedDownloadResponse)
+async def download_submission_bundle(
+    submission_id: UUID,
+    ctx: PublicationContext = Depends(get_publication_context),
+    db: AsyncSession = Depends(get_db),
+) -> PresignedDownloadResponse:
+    sub = await db.get(Submission, submission_id)
+    if not sub or sub.publication_id != ctx.publication.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="稿件不存在")
+    if not sub.asset_package_key:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="该稿件尚未终审定稿打包《排版素材包》",
+        )
+    storage = get_storage()
+    fname = f"{safe_filename(sub.title)}_bundle.zip"
+    url = storage.presign_get(
+        bucket=storage.bucket_archive,
+        key=sub.asset_package_key,
+        download_filename=fname,
+    )
+    return PresignedDownloadResponse(download_url=url)
