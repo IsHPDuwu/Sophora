@@ -119,8 +119,8 @@ export function AssemblyExportPage() {
       <div className="h-full flex items-center justify-center p-8">
         <div className="max-w-md rounded-2xl border border-dashed border-border bg-card p-8 text-center space-y-3">
           <Printer className="h-9 w-9 mx-auto text-primary/70" />
-          <div className="font-editorial text-xl font-bold">尚未选择刊期</div>
-          <p className="text-xs text-muted-foreground">
+          <div className="font-editorial text-2xl font-bold">尚未选择刊期</div>
+          <p className="text-sm text-muted-foreground">
             请从顶部全局上下文栏切换或新建刊期，再进入拼版与成刊工坊生成双轨印刷/电子成品包。
           </p>
           {isChief && (
@@ -208,7 +208,7 @@ export function AssemblyExportPage() {
     <>
       <Card>
         <CardHeader className="pb-3">
-          <CardTitle className="text-sm">合刊前健康检查清单</CardTitle>
+          <CardTitle className="text-base">合刊前健康检查清单</CardTitle>
           <CardDescription>
             实时聚合全刊外封、内芯过审率、批注销项与装订页数合规性
           </CardDescription>
@@ -217,7 +217,7 @@ export function AssemblyExportPage() {
           {healthChecks.map((item) => (
             <div
               key={item.label}
-              className="rounded-lg border border-border bg-background/60 p-3 flex items-start gap-2.5 text-xs"
+              className="rounded-lg border border-border bg-background/60 p-3 flex items-start gap-2.5 text-sm"
             >
               {item.ok ? (
                 <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
@@ -231,7 +231,7 @@ export function AssemblyExportPage() {
               )}
               <div className="min-w-0">
                 <div className="font-semibold">{item.label}</div>
-                <div className="text-[11px] text-muted-foreground mt-0.5">{item.detail}</div>
+                <div className="text-xs text-muted-foreground mt-0.5">{item.detail}</div>
               </div>
             </div>
           ))}
@@ -240,7 +240,7 @@ export function AssemblyExportPage() {
 
       <Card>
         <CardHeader className="pb-3">
-          <CardTitle className="text-sm">双轨成刊导出控制</CardTitle>
+          <CardTitle className="text-base">双轨成刊导出控制</CardTitle>
           <CardDescription>
             目录模式：
             {activeIssue.toc_mode === "auto_render"
@@ -257,11 +257,11 @@ export function AssemblyExportPage() {
               placeholder="例如：一校清样合刊 / 最终印厂定稿"
             />
           </div>
-          <div className="space-y-2 text-xs">
+          <div className="space-y-2 text-sm">
             <label className="flex items-start gap-2 cursor-pointer">
               <input
                 type="checkbox"
-                className="mt-0.5 shrink-0"
+                className="mt-1 shrink-0"
                 checked={injectHeaders}
                 onChange={(e) => setInjectHeaders(e.target.checked)}
               />
@@ -272,7 +272,7 @@ export function AssemblyExportPage() {
             <label className="flex items-start gap-2 cursor-pointer">
               <input
                 type="checkbox"
-                className="mt-0.5 shrink-0"
+                className="mt-1 shrink-0"
                 checked={forceUnapproved}
                 onChange={(e) => setForceUnapproved(e.target.checked)}
               />
@@ -281,11 +281,11 @@ export function AssemblyExportPage() {
           </div>
 
           {activeTaskId && (
-            <div className="rounded-lg border border-primary/30 bg-accent/50 p-3 text-xs flex items-center gap-2.5">
+            <div className="rounded-lg border border-primary/30 bg-accent/50 p-3 text-sm flex items-center gap-2.5">
               <Loader2 className="h-4 w-4 animate-spin text-primary shrink-0" />
               <div>
                 <div className="font-semibold text-primary">Celery 无损拼版引擎运行中...</div>
-                <div className="text-muted-foreground">
+                <div className="text-xs text-muted-foreground">
                   {taskStatusQuery.data?.progress_message || "排队调度中"}
                 </div>
               </div>
@@ -301,7 +301,7 @@ export function AssemblyExportPage() {
             {activeTaskId ? "正在拼版合成..." : "生成双轨成刊包"}
           </Button>
           {!isChief && (
-            <p className="text-[11px] text-muted-foreground text-center">
+            <p className="text-xs text-muted-foreground text-center">
               仅刊物主编可执行全刊合成导出
             </p>
           )}
@@ -315,7 +315,7 @@ export function AssemblyExportPage() {
       <Card>
         <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3">
           <div>
-            <CardTitle className="flex items-center gap-2 text-sm">
+            <CardTitle className="flex items-center gap-2 text-base">
               <BookMarked className="h-4 w-4 text-primary shrink-0" /> 自动推算目录与占位符对照表
             </CardTitle>
             <CardDescription>
@@ -326,7 +326,7 @@ export function AssemblyExportPage() {
             <Button
               size="sm"
               variant="outline"
-              className="h-7 text-xs self-start sm:self-auto shrink-0"
+              className="h-8 text-xs self-start sm:self-auto shrink-0"
               onClick={handleCopyPlaceholders}
             >
               <ClipboardCopy className="h-3.5 w-3.5" /> 复制占位符对照表
@@ -335,14 +335,14 @@ export function AssemblyExportPage() {
         </CardHeader>
         <CardContent className="space-y-1.5 max-h-64 overflow-y-auto">
           {tocPreview.length === 0 ? (
-            <div className="text-xs text-muted-foreground py-6 text-center">
+            <div className="text-sm text-muted-foreground py-6 text-center">
               暂无“收录进全刊目录”的正文栏目坑位
             </div>
           ) : (
             tocPreview.map((item) => (
               <div
                 key={item.code}
-                className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 text-xs border-b border-border/60 py-1.5"
+                className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 text-sm border-b border-border/60 py-1.5"
               >
                 <div className="min-w-0">
                   <span className="text-muted-foreground mr-1.5">[{item.section}]</span>
@@ -356,17 +356,17 @@ export function AssemblyExportPage() {
                     <span
                       title={item.spreadBadge.title}
                       className={cn(
-                        "font-sans rounded px-1.5 py-0.5 text-[10px] font-medium leading-none",
+                        "font-sans rounded px-1.5 py-0.5 text-xs font-medium leading-none",
                         item.spreadBadge.className
                       )}
                     >
                       {item.spreadBadge.label}
                     </span>
                   )}
-                  <Badge variant="outline" className="text-[10px]">
+                  <Badge variant="outline" className="text-xs">
                     {`{{${item.code}}}`}
                   </Badge>
-                  <span className="font-bold text-primary w-8 text-right">
+                  <span className="font-bold text-primary w-9 text-right">
                     P{String(item.startPage).padStart(2, "0")}
                   </span>
                 </div>
@@ -378,7 +378,7 @@ export function AssemblyExportPage() {
 
       <Card>
         <CardHeader className="pb-3">
-          <CardTitle className="text-sm">成刊归档历史（sophora-archive 永久保存）</CardTitle>
+          <CardTitle className="text-base">成刊归档历史（sophora-archive 永久保存）</CardTitle>
           <CardDescription>
             区分「印厂标准交付包（含 3mm 出血与 CMYK）」与「电子传阅一体化压缩版（150 DPI + 书签）」
           </CardDescription>
@@ -391,7 +391,7 @@ export function AssemblyExportPage() {
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="font-editorial font-bold text-base flex items-center gap-2">
+                  <div className="font-editorial font-bold text-lg flex items-center gap-2">
                     <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
                     <span className="truncate">{exp.version_label}</span>
                   </div>
@@ -407,7 +407,7 @@ export function AssemblyExportPage() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div className="rounded-lg border border-border bg-card p-3 space-y-2">
-                  <div className="text-[11px] font-semibold text-foreground">
+                  <div className="text-xs font-semibold text-foreground">
                     印厂交付包（CMYK 无损 + 3mm 出血）
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -415,7 +415,7 @@ export function AssemblyExportPage() {
                       <Button
                         size="sm"
                         variant="outline"
-                        className="h-7 text-xs"
+                        className="h-8 text-xs"
                         onClick={() =>
                           window.open(exp.cover_print_url!, "_blank", "noopener,noreferrer")
                         }
@@ -426,7 +426,7 @@ export function AssemblyExportPage() {
                     {exp.inner_print_url && (
                       <Button
                         size="sm"
-                        className="h-7 text-xs"
+                        className="h-8 text-xs"
                         onClick={() =>
                           window.open(exp.inner_print_url!, "_blank", "noopener,noreferrer")
                         }
@@ -438,14 +438,14 @@ export function AssemblyExportPage() {
                 </div>
 
                 <div className="rounded-lg border border-border bg-card p-3 space-y-2">
-                  <div className="text-[11px] font-semibold text-foreground">
+                  <div className="text-xs font-semibold text-foreground">
                     电子传阅压缩版（单本裁出血 + 150DPI + 书签）
                   </div>
                   {exp.digital_reader_url && (
                     <Button
                       size="sm"
                       variant="secondary"
-                      className="h-7 text-xs w-full justify-start"
+                      className="h-8 text-xs w-full justify-start"
                       onClick={() =>
                         window.open(exp.digital_reader_url!, "_blank", "noopener,noreferrer")
                       }
@@ -458,7 +458,7 @@ export function AssemblyExportPage() {
             </div>
           ))}
           {(exportsQuery.data ?? []).length === 0 && (
-            <div className="py-10 text-center text-xs text-muted-foreground">
+            <div className="py-10 text-center text-sm text-muted-foreground">
               尚未生成任何成刊导出包，请在{isMobile ? "上方" : "左侧"}确认健康检查项后点击「生成双轨成刊包」。
             </div>
           )}
@@ -472,8 +472,8 @@ export function AssemblyExportPage() {
       {/* Compact Top Bar */}
       <div className="min-h-12 shrink-0 border-b border-border bg-card/60 px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-center gap-3 min-w-0">
-          <h1 className="font-editorial text-base font-bold shrink-0">拼版与成刊工坊</h1>
-          <span className="text-xs text-muted-foreground truncate hidden md:inline">
+          <h1 className="font-editorial text-lg font-bold shrink-0">拼版与成刊工坊</h1>
+          <span className="text-sm text-muted-foreground truncate hidden md:inline">
             {activeIssue
               ? `${activeIssue.name} (${activeIssue.issue_code}) · ${activeIssue.page_width_mm}×${activeIssue.page_height_mm}mm · 出血 ${activeIssue.bleed_mm}mm · 书脊 ${activeIssue.spine_width_mm}mm`
               : "pikepdf 原生内容流原色回填 {{PAGE}} · 跨页智能切片 · Ghostscript 150 DPI 电子阅读版"}

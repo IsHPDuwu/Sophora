@@ -46,7 +46,7 @@ export function LoginPage() {
             槐
           </div>
           <div>
-            <div className="font-editorial text-xl font-bold tracking-wider">槐序 · Sophora Press</div>
+            <div className="font-editorial text-2xl font-bold tracking-wider">槐序 · Sophora Press</div>
             <div className="text-xs text-[#b8d4c8] tracking-widest uppercase">
               Editorial Production Workbench
             </div>
@@ -54,7 +54,7 @@ export function LoginPage() {
         </div>
 
         <div className="relative z-10 max-w-lg space-y-5">
-          <div className="text-xs tracking-[0.25em] uppercase text-[#a3cbb9]">
+          <div className="text-sm tracking-[0.25em] uppercase text-[#a3cbb9]">
             槐花初开 · 四时有序
           </div>
           <h1 className="font-editorial text-4xl font-bold leading-snug">
@@ -62,12 +62,12 @@ export function LoginPage() {
             <br />
             让每一期纸本出版井然有序。
           </h1>
-          <p className="text-sm text-[#d4e5dd] leading-relaxed">
+          <p className="text-base text-[#d4e5dd] leading-relaxed">
             打通电子落版图、公共视觉母版库、上游文稿三审与定稿打包、全沙箱可编程印前体检（含出血、CMYK/DPI、字体与防跨图跳读）、坐标批注销项闭环与无损双轨成刊输出。
           </p>
         </div>
 
-        <div className="relative z-10 flex items-center gap-6 text-xs text-[#a3cbb9]">
+        <div className="relative z-10 flex items-center gap-6 text-sm text-[#a3cbb9]">
           <span>四类专业印刷坑位</span>
           <span>•</span>
           <span>无网 Python 规则沙箱</span>
@@ -87,7 +87,7 @@ export function LoginPage() {
               <span className="font-editorial text-lg font-bold">槐序 · Sophora Press</span>
             </div>
             <h2 className="font-editorial text-2xl font-bold tracking-tight">编辑部成员登录</h2>
-            <p className="text-xs text-muted-foreground">
+            <p className="text-sm text-muted-foreground">
               内部成员请使用分配的编辑部账号登录；外部约稿作者请直接打开责编发送的免登约稿链接。
             </p>
           </div>

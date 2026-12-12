@@ -127,7 +127,7 @@ export function AssetsHubPage() {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="font-editorial text-2xl font-bold">公共视觉资产与母版库</h1>
-          <p className="text-xs text-muted-foreground mt-1">
+          <p className="text-sm text-muted-foreground mt-1">
             集中托管标准 InDesign 母版（.indt / .idml）、跨页封面母版、授权正文字体包与通用矢量装饰元素，永久归档于{" "}
             <code className="font-mono">sophora-archive</code>。
           </p>
@@ -169,8 +169,8 @@ export function AssetsHubPage() {
                     {categoryIcon(asset.category)}
                   </div>
                   <div className="min-w-0">
-                    <CardTitle className="text-sm truncate">{asset.name}</CardTitle>
-                    <CardDescription className="text-[11px]">
+                    <CardTitle className="text-base truncate">{asset.name}</CardTitle>
+                    <CardDescription className="text-xs">
                       {ASSET_CATEGORY_LABELS[asset.category] ?? asset.category} · {asset.version_tag}
                     </CardDescription>
                   </div>
@@ -181,10 +181,10 @@ export function AssetsHubPage() {
               </div>
             </CardHeader>
             <CardContent className="space-y-4">
-              <p className="text-xs text-muted-foreground line-clamp-2 min-h-[2rem]">
+              <p className="text-sm text-muted-foreground line-clamp-2 min-h-[2.5rem]">
                 {asset.description || "暂无使用说明"}
               </p>
-              <div className="text-[11px] font-mono text-muted-foreground flex items-center justify-between border-t border-border pt-3">
+              <div className="text-xs font-mono text-muted-foreground flex items-center justify-between border-t border-border pt-3">
                 <span>{formatBytes(asset.file_size)}</span>
                 <span>
                   {asset.uploader_name || "编辑部"} · {formatDateTime(asset.updated_at)}
@@ -211,8 +211,8 @@ export function AssetsHubPage() {
         {(assetsQuery.data ?? []).length === 0 && !assetsQuery.isLoading && (
           <div className="col-span-full rounded-xl border border-dashed border-border py-14 text-center space-y-2">
             <FolderArchive className="h-8 w-8 mx-auto text-muted-foreground/60" />
-            <div className="text-sm font-medium">暂无视觉母版资产</div>
-            <p className="text-xs text-muted-foreground">
+            <div className="text-base font-medium">暂无视觉母版资产</div>
+            <p className="text-sm text-muted-foreground">
               主编可上传官方 .idml/.indt 母版与授权字体包，供美编统一下载使用。
             </p>
             {isChief && (
@@ -286,7 +286,7 @@ export function AssetsHubPage() {
               />
             </div>
             {user?.is_super_admin && (
-              <label className="flex items-center gap-2 text-xs cursor-pointer">
+              <label className="flex items-center gap-2 text-sm cursor-pointer">
                 <input
                   type="checkbox"
                   checked={isGlobal}

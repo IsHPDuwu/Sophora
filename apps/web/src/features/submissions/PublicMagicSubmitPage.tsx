@@ -69,7 +69,7 @@ export function PublicMagicSubmitPage() {
             槐
           </div>
           <h1 className="font-editorial text-2xl font-bold">槐序 · 外部作者免登投稿通道</h1>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             无需注册账号，直接提交文稿（.docx / .md）与原始高清配图；若后续收到退修意见，可使用本链接直接上传修订版。
           </p>
         </div>
@@ -77,8 +77,8 @@ export function PublicMagicSubmitPage() {
         {inviteQuery.isError ? (
           <Card>
             <CardContent className="py-12 text-center space-y-2">
-              <div className="text-base font-semibold text-destructive">约稿链接不可用</div>
-              <p className="text-xs text-muted-foreground">
+              <div className="text-lg font-semibold text-destructive">约稿链接不可用</div>
+              <p className="text-sm text-muted-foreground">
                 {extractErrorMessage(inviteQuery.error)}
               </p>
             </CardContent>

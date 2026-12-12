@@ -289,20 +289,20 @@ export function CommandPalette() {
             placeholder="搜索坑位、文章标题、编辑部成员，或触发快捷指令..."
             className="flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
           />
-          <kbd className="text-[10px] font-mono px-1.5 py-0.5 rounded border border-border text-muted-foreground">
+          <kbd className="text-xs font-mono px-1.5 py-0.5 rounded border border-border text-muted-foreground">
             ESC
           </kbd>
         </div>
 
         <div className="max-h-[400px] overflow-y-auto p-2 space-y-3">
           {grouped.length === 0 ? (
-            <div className="py-10 text-center text-xs text-muted-foreground">
+            <div className="py-10 text-center text-sm text-muted-foreground">
               未匹配到相关坑位、文稿或指令
             </div>
           ) : (
             grouped.map((g) => (
               <div key={g.name}>
-                <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                <div className="px-2.5 py-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                   {g.name}
                 </div>
                 <div className="space-y-0.5">
@@ -323,7 +323,7 @@ export function CommandPalette() {
                       <div className="min-w-0 flex-1">
                         <div className="text-sm font-medium truncate">{item.title}</div>
                         {item.subtitle && (
-                          <div className="text-[11px] text-muted-foreground truncate">
+                          <div className="text-xs text-muted-foreground truncate">
                             {item.subtitle}
                           </div>
                         )}
@@ -336,7 +336,7 @@ export function CommandPalette() {
           )}
         </div>
 
-        <div className="border-t border-border px-4 py-2 bg-secondary/30 flex items-center justify-between text-[11px] text-muted-foreground">
+        <div className="border-t border-border px-4 py-2 bg-secondary/30 flex items-center justify-between text-xs text-muted-foreground">
           <span>↑↓ 选择 · Enter 执行</span>
           <span className="font-mono">⌘K / Ctrl+K</span>
         </div>

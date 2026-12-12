@@ -324,8 +324,8 @@ export function SettingsPage() {
   return (
     <div className="p-4 sm:p-6 max-w-6xl mx-auto space-y-5">
       <div>
-        <h1 className="font-editorial text-xl font-bold">团队与刊物设置</h1>
-        <p className="text-xs text-muted-foreground mt-0.5">
+        <h1 className="font-editorial text-2xl font-bold">团队与刊物设置</h1>
+        <p className="text-sm text-muted-foreground mt-0.5">
           管理当前刊物编辑部兼岗角色、印刷规格参数，以及（系统超管专属）全站多刊物空间与用户账号。
         </p>
       </div>
@@ -350,7 +350,7 @@ export function SettingsPage() {
           <Card>
             <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <CardTitle className="text-base">本刊成员与兼岗角色</CardTitle>
+                <CardTitle className="text-lg">本刊成员与兼岗角色</CardTitle>
                 <CardDescription>
                   支持一人兼任主编、责编、美编、校对多个岗位；侧边栏工位随角色动态呈现
                 </CardDescription>
@@ -372,11 +372,11 @@ export function SettingsPage() {
               {(membersQuery.data ?? []).map((m) => (
                 <div key={m.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4">
                   <div>
-                    <div className="text-sm font-medium">
+                    <div className="text-base font-medium">
                       {m.display_name}{" "}
                       <span className="text-xs text-muted-foreground font-mono">@{m.username}</span>
                     </div>
-                    <div className="text-xs text-muted-foreground">
+                    <div className="text-sm text-muted-foreground">
                       {m.email || "未填邮箱"} · 加入于 {formatDateTime(m.joined_at)}
                     </div>
                   </div>
@@ -390,7 +390,7 @@ export function SettingsPage() {
                       <Button
                         size="sm"
                         variant="outline"
-                        className="h-7 text-xs"
+                        className="h-8 text-xs"
                         onClick={() => {
                           setSelectedUserId(m.user_id);
                           setSelectedRoles(m.roles.length ? m.roles : ["text_editor"]);
@@ -404,17 +404,17 @@ export function SettingsPage() {
                       <Button
                         variant="ghost"
                         size="icon"
-                        className="h-7 w-7 text-destructive"
+                        className="h-8 w-8 text-destructive"
                         onClick={() => removeMemberMutation.mutate(m.user_id)}
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <Trash2 className="h-4 w-4" />
                       </Button>
                     )}
                   </div>
                 </div>
               ))}
               {(membersQuery.data ?? []).length === 0 && (
-                <div className="py-8 text-center text-xs text-muted-foreground">暂无成员</div>
+                <div className="py-8 text-center text-sm text-muted-foreground">暂无成员</div>
               )}
             </CardContent>
           </Card>
@@ -425,7 +425,7 @@ export function SettingsPage() {
           <div className="grid lg:grid-cols-2 gap-4">
             <Card>
               <CardHeader>
-                <CardTitle className="text-base">本刊默认印刷开本与出血规范</CardTitle>
+                <CardTitle className="text-lg">本刊默认印刷开本与出血规范</CardTitle>
                 <CardDescription>新建刊期时将默认继承此开本净尺寸与出血参数</CardDescription>
               </CardHeader>
               <CardContent>
@@ -497,7 +497,7 @@ export function SettingsPage() {
 
             <Card>
               <CardHeader>
-                <CardTitle className="text-base">当前刊期书脊与目录参数</CardTitle>
+                <CardTitle className="text-lg">当前刊期书脊与目录参数</CardTitle>
                 <CardDescription>
                   {activeIssueQuery.data
                     ? `正在配置：${activeIssueQuery.data.name} (${activeIssueQuery.data.issue_code})`
@@ -562,7 +562,7 @@ export function SettingsPage() {
                     )}
                   </form>
                 ) : (
-                  <div className="py-8 text-center text-xs text-muted-foreground">
+                  <div className="py-8 text-center text-sm text-muted-foreground">
                     暂无选中刊期
                   </div>
                 )}
@@ -571,7 +571,7 @@ export function SettingsPage() {
           </div>
 
           <Card className="border-dashed">
-            <CardContent className="p-4 flex items-center gap-3 text-xs text-muted-foreground">
+            <CardContent className="p-4 flex items-center gap-3 text-sm text-muted-foreground">
               <BellOff className="h-4 w-4 shrink-0" />
               <span>
                 群机器人通知（飞书 / 钉钉 / 企业微信 Webhook）：当前版本按配置暂未启用，后续如需接入可在此一键开启。
@@ -586,7 +586,7 @@ export function SettingsPage() {
             <Card>
               <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <CardTitle className="text-base">全站刊物工作空间</CardTitle>
+                  <CardTitle className="text-lg">全站刊物工作空间</CardTitle>
                   <CardDescription>仅系统超级管理员可新建、切换或归档刊物空间</CardDescription>
                 </div>
                 <Button size="sm" onClick={() => setNewPubOpen(true)}>
@@ -602,7 +602,7 @@ export function SettingsPage() {
                     >
                       <div>
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-editorial font-bold text-sm">{p.name}</span>
+                          <span className="font-editorial font-bold text-base">{p.name}</span>
                           <div className="flex items-center gap-1.5">
                             {p.is_archived && <Badge variant="destructive">已归档</Badge>}
                             <Badge variant={p.id === activePublicationId ? "default" : "outline"}>
@@ -610,7 +610,7 @@ export function SettingsPage() {
                             </Badge>
                           </div>
                         </div>
-                        <div className="text-[11px] font-mono text-muted-foreground mt-1">
+                        <div className="text-xs font-mono text-muted-foreground mt-1">
                           {p.default_width_mm}×{p.default_height_mm}mm · 出血 {p.default_bleed_mm}mm
                         </div>
                       </div>
@@ -618,7 +618,7 @@ export function SettingsPage() {
                         <Button
                           size="sm"
                           variant="outline"
-                          className="h-7 text-xs"
+                          className="h-8 text-xs"
                           onClick={() =>
                             toggleArchivePubMutation.mutate({
                               pubId: p.id,
@@ -626,12 +626,12 @@ export function SettingsPage() {
                             })
                           }
                         >
-                          <Archive className="h-3 w-3" /> {p.is_archived ? "启封" : "归档"}
+                          <Archive className="h-3.5 w-3.5" /> {p.is_archived ? "启封" : "归档"}
                         </Button>
                         <Button
                           size="sm"
                           variant={p.id === activePublicationId ? "secondary" : "default"}
-                          className="h-7 text-xs"
+                          className="h-8 text-xs"
                           onClick={() => {
                             setActivePublicationId(p.id);
                             queryClient.invalidateQueries();
@@ -644,7 +644,7 @@ export function SettingsPage() {
                     </div>
                   ))}
                   {(pubsQuery.data ?? []).length === 0 && (
-                    <div className="col-span-2 py-8 text-center text-xs text-muted-foreground">
+                    <div className="col-span-2 py-8 text-center text-sm text-muted-foreground">
                       暂无刊物工作空间
                     </div>
                   )}
@@ -655,7 +655,7 @@ export function SettingsPage() {
             <Card>
               <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <CardTitle className="text-base">全站内部账号管理</CardTitle>
+                  <CardTitle className="text-lg">全站内部账号管理</CardTitle>
                   <CardDescription>创建账号、重置忘记的密码或停用离职编辑账号</CardDescription>
                 </div>
                 <Button size="sm" onClick={() => setNewUserOpen(true)}>
@@ -664,35 +664,35 @@ export function SettingsPage() {
               </CardHeader>
               <CardContent className="divide-y divide-border">
                 {(usersQuery.data ?? []).map((u) => (
-                  <div key={u.id} className="py-3 flex items-center justify-between gap-3">
+                  <div key={u.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
                     <div>
-                      <div className="text-sm font-medium flex items-center gap-2">
+                      <div className="text-base font-medium flex items-center gap-2 flex-wrap">
                         {u.display_name}
                         <span className="text-xs font-mono text-muted-foreground">@{u.username}</span>
                         {u.is_super_admin && <Badge>系统超管</Badge>}
                         {!u.is_active && <Badge variant="destructive">已停用</Badge>}
                       </div>
-                      <div className="text-xs text-muted-foreground">
+                      <div className="text-sm text-muted-foreground">
                         {u.email || "未填邮箱"} · 创建于 {formatDateTime(u.created_at)}
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <Button
                         size="sm"
                         variant="outline"
-                        className="h-7 text-xs"
+                        className="h-8 text-xs"
                         onClick={() => {
                           setResetUser(u);
                           setResetPasswordVal("");
                         }}
                       >
-                        <KeyRound className="h-3 w-3" /> 重置密码
+                        <KeyRound className="h-3.5 w-3.5" /> 重置密码
                       </Button>
                       {u.id !== user?.id && (
                         <Button
                           size="sm"
                           variant={u.is_active ? "ghost" : "secondary"}
-                          className="h-7 text-xs"
+                          className="h-8 text-xs"
                           onClick={() =>
                             updateUserMutation.mutate({
                               userId: u.id,
@@ -815,7 +815,7 @@ export function SettingsPage() {
                 onChange={(e) => setUPassword(e.target.value)}
               />
             </div>
-            <label className="flex items-center gap-2 text-xs cursor-pointer">
+            <label className="flex items-center gap-2 text-sm cursor-pointer">
               <input
                 type="checkbox"
                 checked={uSuper}

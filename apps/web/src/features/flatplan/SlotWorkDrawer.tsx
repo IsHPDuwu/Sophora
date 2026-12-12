@@ -262,17 +262,17 @@ export function SlotWorkDrawer({
       <SheetContent>
         <SheetHeader>
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="outline" className="font-mono text-[11px]">
+            <Badge variant="outline" className="font-mono text-xs">
               {formatSlotPageRange(slot)} · {slot.effective_pages ?? slot.expected_pages}P
             </Badge>
-            <Badge variant="secondary" className="text-[11px]">
+            <Badge variant="secondary" className="text-xs">
               {SLOT_TYPE_LABELS[slot.slot_type] ?? slot.slot_type}
             </Badge>
             {spreadBadge && (
               <span
                 title={spreadBadge.title}
                 className={cn(
-                  "inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium",
+                  "inline-flex items-center rounded px-1.5 py-0.5 text-xs font-medium leading-none",
                   spreadBadge.className
                 )}
               >
@@ -281,7 +281,7 @@ export function SlotWorkDrawer({
             )}
             <span
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium",
+                "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium",
                 stage.badgeClass
               )}
             >
@@ -290,7 +290,7 @@ export function SlotWorkDrawer({
             </span>
           </div>
           <SheetTitle className="pt-1">{slot.section_name}</SheetTitle>
-          <SheetDescription className="flex items-center justify-between gap-2">
+          <SheetDescription className="flex flex-wrap items-center justify-between gap-2">
             <span className="truncate">
               {slot.submission_title
                 ? `绑定文稿：《${slot.submission_title}》`
@@ -298,7 +298,7 @@ export function SlotWorkDrawer({
             </span>
             <Button
               size="sm"
-              className="h-7 text-xs shrink-0"
+              className="h-8 text-xs shrink-0"
               onClick={() => navigate(`/studio?slotId=${slot.id}`)}
             >
               进入排版与看样校对台 <ArrowUpRight className="h-3.5 w-3.5" />
@@ -328,10 +328,10 @@ export function SlotWorkDrawer({
           {/* Tab 2: Delivery Upload & Preflight Findings */}
           <TabsContent value="delivery" className="flex-1 overflow-y-auto p-5 space-y-4 mt-0">
             {slot.submission_id && slot.submission_has_bundle && (
-              <div className="rounded-xl border border-primary/25 bg-accent/40 p-3 flex items-center justify-between gap-3">
+              <div className="rounded-xl border border-primary/25 bg-accent/40 p-3.5 flex items-center justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-xs font-semibold text-primary">上游文稿已终审锁定</div>
-                  <div className="text-[11px] text-muted-foreground truncate">
+                  <div className="text-sm font-semibold text-primary">上游文稿已终审锁定</div>
+                  <div className="text-xs text-muted-foreground truncate">
                     可一键下载含纯净正文、高清原图与图注的《排版素材包》
                   </div>
                 </div>
@@ -348,12 +348,12 @@ export function SlotWorkDrawer({
 
             {canUpload && (
               <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <Label className="mb-0">拖拽或选择上传新版本版面</Label>
                   <select
                     value={sourceType}
                     onChange={(e) => setSourceType(e.target.value as "pdf" | "indd_archive")}
-                    className="h-7 rounded border border-input bg-background px-2 text-[11px]"
+                    className="h-8 rounded border border-input bg-background px-2 text-xs"
                   >
                     <option value="pdf">标准印刷 PDF（立即沙箱体检）</option>
                     <option value="indd_archive">.indd 打包文件（Windows 节点导出）</option>
@@ -379,10 +379,10 @@ export function SlotWorkDrawer({
                   )}
                 >
                   <FileUp className="h-6 w-6 text-primary/70 mb-1.5" />
-                  <div className="text-xs font-medium">
+                  <div className="text-sm font-medium">
                     {selectedFile ? selectedFile.name : "点击选择或将 PDF / .indd.zip 拖放至此"}
                   </div>
-                  <div className="text-[11px] text-muted-foreground mt-0.5">
+                  <div className="text-xs text-muted-foreground mt-0.5">
                     HTTPS Presigned 直传 MinIO · 落地自动运行 PyMuPDF 与 Docker 沙箱体检
                   </div>
                   <input
@@ -408,8 +408,8 @@ export function SlotWorkDrawer({
 
             {/* Latest Preflight Report */}
             <div className="space-y-2.5 pt-2 border-t border-border">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-semibold">
                   {latest ? `v${latest.version_num} 沙箱体检结果` : "尚未上传交付版本"}
                 </span>
                 <div className="flex items-center gap-1.5">
@@ -417,16 +417,16 @@ export function SlotWorkDrawer({
                     <Button
                       size="sm"
                       variant="ghost"
-                      className="h-7 text-xs"
+                      className="h-8 text-xs"
                       onClick={() => rerunPreflightMutation.mutate(latest.id)}
                     >
-                      <RefreshCw className="h-3 w-3" /> 重跑体检
+                      <RefreshCw className="h-3.5 w-3.5" /> 重跑体检
                     </Button>
                   )}
                   {isChief && latest && slot.status !== "approved" && (
                     <Button
                       size="sm"
-                      className="h-7 text-xs"
+                      className="h-8 text-xs"
                       onClick={() => approveMutation.mutate(!latest.preflight_passed)}
                       disabled={approveMutation.isPending}
                     >
@@ -437,22 +437,22 @@ export function SlotWorkDrawer({
               </div>
 
               {slot.status === "preflight_running" ? (
-                <div className="rounded-xl border border-sky-200 bg-sky-50/70 dark:border-sky-900 dark:bg-sky-950/30 p-4 text-xs text-sky-800 dark:text-sky-300">
+                <div className="rounded-xl border border-sky-200 bg-sky-50/70 dark:border-sky-900 dark:bg-sky-950/30 p-4 text-sm text-sky-800 dark:text-sky-300">
                   正在无网隔离 Docker 沙箱中提取几何坐标并执行规则脚本，稍候自动刷新...
                 </div>
               ) : !latest ? (
-                <div className="rounded-xl border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
+                <div className="rounded-xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
                   上传 PDF 后将在此实时展示出血、CMYK/DPI、字体嵌入与防跨图跳读体检结果。
                 </div>
               ) : findings.length === 0 ? (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 dark:border-emerald-900 dark:bg-emerald-950/30 p-3.5 text-xs text-emerald-800 dark:text-emerald-300 flex items-center justify-between">
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 dark:border-emerald-900 dark:bg-emerald-950/30 p-3.5 text-sm text-emerald-800 dark:text-emerald-300 flex items-center justify-between gap-2">
                   <span className="flex items-center gap-1.5 font-medium">
-                    <CheckCircle2 className="h-4 w-4" /> 沙箱印前体检全部通过（0 条告警）
+                    <CheckCircle2 className="h-4 w-4 shrink-0" /> 沙箱印前体检全部通过（0 条告警）
                   </span>
                   <Button
                     size="sm"
                     variant="outline"
-                    className="h-7 text-xs"
+                    className="h-8 text-xs shrink-0"
                     onClick={() => navigate(`/studio?slotId=${slot.id}`)}
                   >
                     去二校看样
@@ -468,7 +468,7 @@ export function SlotWorkDrawer({
                         navigate(`/studio?slotId=${slot.id}&page=${f.page ?? 1}&finding=${idx}`)
                       }
                       className={cn(
-                        "w-full text-left rounded-xl border p-3 text-xs space-y-1 transition-colors cursor-pointer",
+                        "w-full text-left rounded-xl border p-3.5 text-sm space-y-1 transition-colors cursor-pointer",
                         f.level === "ERROR"
                           ? "border-red-200 bg-red-50/70 hover:bg-red-50 dark:border-red-900/60 dark:bg-red-950/25"
                           : "border-amber-200 bg-amber-50/70 hover:bg-amber-50 dark:border-amber-900/60 dark:bg-amber-950/25"
@@ -476,16 +476,16 @@ export function SlotWorkDrawer({
                     >
                       <div className="flex items-center justify-between gap-2">
                         <Badge variant={f.level === "ERROR" ? "destructive" : "warning"}>
-                          <AlertTriangle className="h-3 w-3 mr-1" />
+                          <AlertTriangle className="h-3.5 w-3.5 mr-1" />
                           {f.level}
                         </Badge>
-                        <span className="font-mono text-[10px] text-muted-foreground">
+                        <span className="font-mono text-xs text-muted-foreground">
                           {f.location || (f.page ? `第 ${f.page} 页` : "")} · 点击定位 ↗
                         </span>
                       </div>
                       <div className="font-medium leading-snug">{f.message}</div>
                       {f.suggestion && (
-                        <div className="text-[11px] text-muted-foreground">建议：{f.suggestion}</div>
+                        <div className="text-xs text-muted-foreground">建议：{f.suggestion}</div>
                       )}
                     </button>
                   ))}
@@ -583,7 +583,7 @@ export function SlotWorkDrawer({
                     </option>
                   </select>
                   {structureMode === "p1_blank_p2_cond_cover" && (
-                    <p className="text-[11px] text-muted-foreground mt-1">
+                    <p className="text-xs text-muted-foreground mt-1">
                       需上传 {Number(expectedPages || 1) + 2}P 单份 PDF（P1 留空 + P2 左页过渡封面 + P3 起 {expectedPages}P 正文）；拖拽调序时将自动切换「含 P2 封面 +1P / 跳过 P2 直入正文」。
                     </p>
                   )}
@@ -627,7 +627,7 @@ export function SlotWorkDrawer({
               </div>
 
               {slot.slot_type !== "cover" && (
-                <div className="space-y-2 pt-1 text-xs">
+                <div className="space-y-2 pt-1 text-sm">
                   <label className="flex items-center gap-2 cursor-pointer">
                     <input
                       type="checkbox"
@@ -677,7 +677,7 @@ export function SlotWorkDrawer({
               <ArrowUpRight className="h-4 w-4" />
             </Button>
             {deliveries.length === 0 ? (
-              <div className="py-12 text-center text-xs text-muted-foreground">
+              <div className="py-12 text-center text-sm text-muted-foreground">
                 暂无交付版本记录
               </div>
             ) : (
@@ -689,21 +689,21 @@ export function SlotWorkDrawer({
                     key={d.id}
                     className="rounded-xl border border-border p-3.5 bg-background/50 space-y-2"
                   >
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
-                        <span className="font-mono font-bold text-sm">v{d.version_num}</span>
+                        <span className="font-mono font-bold text-base">v{d.version_num}</span>
                         <Badge variant={d.preflight_passed ? "success" : "destructive"}>
                           {d.preflight_passed ? "体检通过" : `拦截 ${errs} ERR`}
                         </Badge>
                         {warns > 0 && <Badge variant="warning">{warns} WARN</Badge>}
                       </div>
-                      <span className="text-[11px] text-muted-foreground">
+                      <span className="text-xs text-muted-foreground">
                         {formatDateTime(d.created_at)}
                       </span>
                     </div>
-                    <div className="text-xs text-muted-foreground flex items-center justify-between">
+                    <div className="text-sm text-muted-foreground flex flex-wrap items-center justify-between gap-1">
                       <span>上传：{d.uploader_name || "美编"}</span>
-                      <span className="font-mono text-[11px]">
+                      <span className="font-mono text-xs">
                         批注：待改 {d.open_annotations_count} · 已改 {d.fixed_annotations_count} ·
                         核验 {d.verified_annotations_count}
                       </span>

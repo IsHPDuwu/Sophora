@@ -629,8 +629,8 @@ export function StudioPage() {
       <div className="h-full flex items-center justify-center p-8">
         <div className="max-w-md rounded-2xl border border-dashed border-border bg-card p-8 text-center space-y-3">
           <Paintbrush className="h-9 w-9 mx-auto text-primary/70" />
-          <div className="font-editorial text-xl font-bold">尚未选择在编刊期</div>
-          <p className="text-xs text-muted-foreground leading-relaxed">
+          <div className="font-editorial text-2xl font-bold">尚未选择在编刊期</div>
+          <p className="text-sm text-muted-foreground leading-relaxed">
             请从顶部双下拉面包屑栏切换或新建刊期，即可进入一体化「排版与看样校对台」。
           </p>
           <Button size="sm" asChild>
@@ -645,8 +645,8 @@ export function StudioPage() {
     <div className="flex-1 flex items-center justify-center p-4 sm:p-8">
       <div className="max-w-md text-center space-y-3 rounded-2xl border border-dashed border-border bg-card p-6 sm:p-8">
         <Eye className="h-8 w-8 mx-auto text-muted-foreground/50" />
-        <div className="font-editorial text-lg font-bold">当前刊期尚未配置版面坑位</div>
-        <p className="text-xs text-muted-foreground">
+        <div className="font-editorial text-xl font-bold">当前刊期尚未配置版面坑位</div>
+        <p className="text-sm text-muted-foreground">
           先前往「电子落版总控台」一键套用标准刊期骨架或手动添加坑位。
         </p>
         <Button size="sm" asChild>
@@ -661,16 +661,16 @@ export function StudioPage() {
       {/* Queue Header & Role Filter Capsules */}
       <div className="p-2.5 border-b border-border space-y-2 shrink-0">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-editorial font-bold flex items-center gap-1.5">
-            <Paintbrush className="h-3.5 w-3.5 text-primary" />
+          <span className="text-sm font-editorial font-bold flex items-center gap-1.5">
+            <Paintbrush className="h-4 w-4 text-primary" />
             排版与校对队列
           </span>
           <Link
             to="/assets"
-            className="inline-flex items-center gap-1 text-[10px] text-primary hover:underline"
+            className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
             title="前往下载官方 InDesign 母版与授权字体"
           >
-            <FolderArchive className="h-3 w-3" /> 母版库
+            <FolderArchive className="h-3.5 w-3.5" /> 母版库
           </Link>
         </div>
         <div className="grid grid-cols-2 gap-1">
@@ -685,14 +685,14 @@ export function StudioPage() {
               type="button"
               onClick={() => setQueueTab(tab.k)}
               className={cn(
-                "flex items-center justify-between rounded-md px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer",
+                "flex items-center justify-between rounded-md px-2 py-1 text-xs font-medium transition-colors cursor-pointer",
                 queueTab === tab.k
                   ? "bg-primary text-primary-foreground shadow-2xs"
                   : "bg-secondary/70 text-muted-foreground hover:text-foreground hover:bg-secondary"
               )}
             >
               <span className="truncate">{tab.label}</span>
-              <span className="font-mono text-[10px] opacity-85 ml-1">{tab.count}</span>
+              <span className="font-mono text-xs opacity-85 ml-1">{tab.count}</span>
             </button>
           ))}
         </div>
@@ -703,12 +703,12 @@ export function StudioPage() {
         {visibleSlots.length === 0 ? (
           <div className="p-6 text-center space-y-2.5">
             <CheckCircle2 className="h-7 w-7 mx-auto text-emerald-600/70" />
-            <div className="text-xs font-medium">当前视角暂无待处理坑位</div>
+            <div className="text-sm font-medium">当前视角暂无待处理坑位</div>
             {queueTab !== "all" && allSlots.length > 0 && (
               <Button
                 size="sm"
                 variant="outline"
-                className="h-7 text-xs"
+                className="h-8 text-xs"
                 onClick={() => setQueueTab("all")}
               >
                 查看全刊全部 ({allSlots.length})
@@ -733,21 +733,21 @@ export function StudioPage() {
               >
                 <div className="flex items-center justify-between gap-1.5">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <Badge variant="outline" className="font-mono text-[10px] px-1.5 py-0 shrink-0">
+                    <Badge variant="outline" className="font-mono text-xs px-1.5 py-0 shrink-0">
                       {formatSlotPageRange(slot)}
                     </Badge>
                     {spreadBadge && (
                       <span
                         title={spreadBadge.title}
                         className={cn(
-                          "shrink-0 rounded px-1 py-0.5 text-[9px] font-medium leading-none",
+                          "shrink-0 rounded px-1.5 py-0.5 text-xs font-medium leading-none",
                           spreadBadge.className
                         )}
                       >
                         {spreadBadge.label}
                       </span>
                     )}
-                    <span className="text-xs font-semibold truncate">{slot.section_name}</span>
+                    <span className="text-sm font-semibold truncate">{slot.section_name}</span>
                   </div>
                   {slot.submission_id && slot.submission_has_bundle && (
                     <button
@@ -759,12 +759,12 @@ export function StudioPage() {
                       className="rounded p-1 text-primary hover:bg-primary/15 shrink-0 cursor-pointer"
                       title="一键下载《排版素材包》ZIP"
                     >
-                      <Package className="h-3.5 w-3.5" />
+                      <Package className="h-4 w-4" />
                     </button>
                   )}
                 </div>
 
-                <div className="text-[11px] text-muted-foreground truncate">
+                <div className="text-xs text-muted-foreground truncate">
                   {slot.submission_title
                     ? `《${slot.submission_title}》`
                     : `${SLOT_TYPE_LABELS[slot.slot_type] ?? slot.slot_type} · ${slot.effective_pages ?? slot.expected_pages}P`}
@@ -773,7 +773,7 @@ export function StudioPage() {
                 <div className="flex items-center justify-between gap-1.5 pt-0.5">
                   <span
                     className={cn(
-                      "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium truncate",
+                      "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium truncate",
                       stage.badgeClass
                     )}
                   >
@@ -781,13 +781,13 @@ export function StudioPage() {
                     <span className="truncate">{stage.label}</span>
                   </span>
 
-                  <div className="flex items-center gap-1.5 font-mono text-[10px] shrink-0">
+                  <div className="flex items-center gap-1.5 font-mono text-xs shrink-0">
                     {slot.preflight_error_count > 0 && (
                       <span className="text-red-600 font-bold">E{slot.preflight_error_count}</span>
                     )}
                     {slot.open_annotations_count > 0 && (
                       <span className="text-amber-600 font-bold inline-flex items-center gap-0.5">
-                        <MessageSquareWarning className="h-2.5 w-2.5" />
+                        <MessageSquareWarning className="h-3 w-3" />
                         {slot.open_annotations_count}
                       </span>
                     )}
@@ -808,7 +808,7 @@ export function StudioPage() {
 
   const draftComposerCard = draftBox ? (
     <div className="p-3.5 border-b border-border bg-accent/40 space-y-2 shrink-0">
-      <div className="text-xs font-semibold text-primary">
+      <div className="text-sm font-semibold text-primary">
         新建第 {pageNumber} 页坐标批注
       </div>
       <Textarea
@@ -848,7 +848,7 @@ export function StudioPage() {
           <Button
             size="icon"
             variant="ghost"
-            className="h-7 w-7 shrink-0"
+            className="h-8 w-8 shrink-0"
             onClick={toggleQueuePanel}
             title={queueCollapsed ? "展开左侧队列" : "收起左侧队列（纯画布看样模式）"}
           >
@@ -860,7 +860,7 @@ export function StudioPage() {
           </Button>
         )}
 
-        <Badge variant="outline" className="font-mono text-[11px] shrink-0">
+        <Badge variant="outline" className="font-mono text-xs shrink-0">
           {formatSlotPageRange(activeSlot)}
         </Badge>
         {(() => {
@@ -869,7 +869,7 @@ export function StudioPage() {
             <span
               title={sb.title}
               className={cn(
-                "inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium leading-none shrink-0",
+                "inline-flex items-center rounded px-1.5 py-0.5 text-xs font-medium leading-none shrink-0",
                 sb.className
               )}
             >
@@ -877,7 +877,7 @@ export function StudioPage() {
             </span>
           ) : null;
         })()}
-        <span className="font-editorial font-bold text-sm truncate max-w-[10rem] sm:max-w-[14rem]">
+        <span className="font-editorial font-bold text-base truncate max-w-[10rem] sm:max-w-[15rem]">
           {activeSlot.section_name}
         </span>
 
@@ -885,7 +885,7 @@ export function StudioPage() {
           <select
             value={activeDelivery?.id ?? ""}
             onChange={(e) => setSelectedDeliveryId(e.target.value)}
-            className="h-7 rounded-md border border-input bg-background px-2 text-xs font-mono"
+            className="h-8 rounded-md border border-input bg-background px-2 text-xs font-mono"
             title="切换交付版本"
           >
             {deliveries.map((d) => (
@@ -898,7 +898,7 @@ export function StudioPage() {
 
         {/* v1 vs v2 Diff Overlay Controls */}
         {deliveries.length > 1 && (
-          <div className="flex items-center gap-1.5 rounded-md border border-border bg-background px-2 h-7">
+          <div className="flex items-center gap-1.5 rounded-md border border-border bg-background px-2 h-8">
             <Layers2 className="h-3.5 w-3.5 text-primary shrink-0" />
             <select
               value={compareDeliveryId}
@@ -936,14 +936,14 @@ export function StudioPage() {
             type="button"
             onClick={() => setViewerShowPreflightBoxes(!viewerShowPreflightBoxes)}
             className={cn(
-              "h-7 rounded-md border px-2 text-[11px] inline-flex items-center gap-1 transition-colors cursor-pointer",
+              "h-8 rounded-md border px-2 text-xs inline-flex items-center gap-1 transition-colors cursor-pointer",
               viewerShowPreflightBoxes
                 ? "border-red-300 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
                 : "border-border bg-background text-muted-foreground hover:text-foreground"
             )}
             title="切换沙箱体检红框叠加层"
           >
-            <ShieldAlert className="h-3 w-3" />
+            <ShieldAlert className="h-3.5 w-3.5" />
             红框 ({pageFindings.length})
           </button>
         )}
@@ -955,7 +955,7 @@ export function StudioPage() {
           <Button
             size="sm"
             variant="outline"
-            className="h-7 text-xs"
+            className="h-8 text-xs"
             onClick={() => handleDownloadBundle(activeSlot.submission_id!)}
           >
             <Package className="h-3.5 w-3.5 text-primary" /> 下载素材包
@@ -964,7 +964,7 @@ export function StudioPage() {
           <Button
             size="sm"
             variant="outline"
-            className="h-7 text-xs"
+            className="h-8 text-xs"
             onClick={() => navigate(`/submissions?submissionId=${activeSlot.submission_id}`)}
           >
             <FileText className="h-3.5 w-3.5" /> 查看文稿
@@ -975,7 +975,7 @@ export function StudioPage() {
           <Button
             size="sm"
             variant="outline"
-            className="h-7 text-xs"
+            className="h-8 text-xs"
             onClick={() => {
               setUploadFile(null);
               setSourceType("pdf");
@@ -993,25 +993,25 @@ export function StudioPage() {
               type="button"
               onClick={() => setViewerTool("pan")}
               className={cn(
-                "px-2 h-7 text-xs inline-flex items-center gap-1 cursor-pointer",
+                "px-2.5 h-8 text-xs inline-flex items-center gap-1 cursor-pointer",
                 viewerTool === "pan"
                   ? "bg-primary text-primary-foreground"
                   : "bg-background hover:bg-secondary"
               )}
             >
-              <MousePointer2 className="h-3 w-3" /> 浏览
+              <MousePointer2 className="h-3.5 w-3.5" /> 浏览
             </button>
             <button
               type="button"
               onClick={() => setViewerTool("annotate")}
               className={cn(
-                "px-2 h-7 text-xs inline-flex items-center gap-1 cursor-pointer",
+                "px-2.5 h-8 text-xs inline-flex items-center gap-1 cursor-pointer",
                 viewerTool === "annotate"
                   ? "bg-primary text-primary-foreground"
                   : "bg-background hover:bg-secondary"
               )}
             >
-              <SquarePen className="h-3 w-3" /> 框选批注
+              <SquarePen className="h-3.5 w-3.5" /> 框选批注
             </button>
           </div>
         )}
@@ -1020,7 +1020,7 @@ export function StudioPage() {
           <Button
             size="sm"
             className={cn(
-              "h-7 text-xs",
+              "h-8 text-xs",
               readyToApprove ? "bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm" : ""
             )}
             variant={readyToApprove ? "default" : "secondary"}
@@ -1036,7 +1036,7 @@ export function StudioPage() {
           </Button>
         )}
         {activeSlot.status === "approved" && (
-          <Badge variant="success" className="h-7 px-2.5 text-xs">
+          <Badge variant="success" className="h-8 px-2.5 text-xs">
             <CheckCircle2 className="h-3.5 w-3.5 mr-1" /> 已过审 · 可合刊
           </Badge>
         )}
@@ -1066,10 +1066,10 @@ export function StudioPage() {
       {dragOverCanvas && canUpload && (
         <div className="absolute inset-0 z-30 bg-primary/12 backdrop-blur-[2px] border-2 border-dashed border-primary m-3 rounded-2xl flex flex-col items-center justify-center gap-2 pointer-events-none">
           <CloudUpload className="h-12 w-12 text-primary animate-bounce" />
-          <div className="font-editorial font-bold text-lg text-primary">
+          <div className="font-editorial font-bold text-xl text-primary">
             松开鼠标即刻上传 {activeDelivery ? `v${activeDelivery.version_num + 1}` : "v1"} 并触发沙箱体检
           </div>
-          <div className="text-xs text-muted-foreground">
+          <div className="text-sm text-muted-foreground">
             支持标准印刷 PDF 与 .indd 打包文件
           </div>
         </div>
@@ -1080,10 +1080,10 @@ export function StudioPage() {
         <div className="flex-1 flatplan-grid flex items-center justify-center p-4 sm:p-8">
           <div className="max-w-md rounded-2xl border border-sky-200 dark:border-sky-900 bg-card p-6 sm:p-8 text-center space-y-3 shadow-sm">
             <Loader2 className="h-10 w-10 mx-auto text-sky-600 animate-spin" />
-            <div className="font-editorial text-lg font-bold">
+            <div className="font-editorial text-xl font-bold">
               无网 Docker 沙箱正在深度体检...
             </div>
-            <p className="text-xs text-muted-foreground leading-relaxed">
+            <p className="text-sm text-muted-foreground leading-relaxed">
               正在提取 PDF 几何出血盒、字体嵌入状态、CMYK/DPI 分辨率并执行防跨图跳读检测，结果将在数秒内自动渲染至画布。
             </p>
           </div>
@@ -1095,7 +1095,7 @@ export function StudioPage() {
             {activeSlot.slot_type === "article" &&
               activeSlot.submission_id &&
               activeSlot.submission_status !== "text_locked" && (
-                <div className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50/80 dark:bg-amber-950/30 p-3.5 text-xs text-amber-800 dark:text-amber-300 flex flex-wrap items-center justify-between gap-2.5">
+                <div className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50/80 dark:bg-amber-950/30 p-3.5 text-sm text-amber-800 dark:text-amber-300 flex flex-wrap items-center justify-between gap-2.5">
                   <div className="flex items-center gap-2 min-w-0">
                     <AlertTriangle className="h-4 w-4 shrink-0" />
                     <span>
@@ -1105,7 +1105,7 @@ export function StudioPage() {
                   <Button
                     size="sm"
                     variant="outline"
-                    className="h-7 text-xs shrink-0"
+                    className="h-8 text-xs shrink-0"
                     onClick={() => navigate(`/submissions?submissionId=${activeSlot.submission_id}`)}
                   >
                     去审稿
@@ -1125,15 +1125,15 @@ export function StudioPage() {
               <div className="h-14 w-14 rounded-2xl bg-primary/10 text-primary flex items-center justify-center mb-4">
                 <CloudUpload className="h-7 w-7" />
               </div>
-              <div className="font-editorial text-lg font-bold">
+              <div className="font-editorial text-xl font-bold">
                 {activeSlot.section_name} · 尚未交付版面
               </div>
-              <p className="text-xs text-muted-foreground mt-1.5 max-w-md leading-relaxed">
+              <p className="text-sm text-muted-foreground mt-1.5 max-w-md leading-relaxed">
                 {canUpload
                   ? "将印刷级 .pdf 或 .indd 打包压缩包拖拽至此处，或点击选择文件上传；落地后自动运行无网沙箱印前体检并生成高清看样图。"
                   : "等待美编上传首版 PDF 交付物，通过沙箱体检后将自动进入看样校对流程。"}
               </p>
-              <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-[11px] font-mono text-muted-foreground">
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-xs font-mono text-muted-foreground">
                 <Badge variant="secondary">
                   {formatSlotPageRange(activeSlot)} · 预计{" "}
                   {activeSlot.effective_pages ?? activeSlot.expected_pages}P
@@ -1168,10 +1168,10 @@ export function StudioPage() {
             {activeSlot.submission_id && activeSlot.submission_has_bundle && (
               <div className="rounded-xl border border-primary/25 bg-card p-3.5 flex flex-wrap items-center justify-between gap-2.5">
                 <div className="min-w-0">
-                  <div className="text-xs font-semibold text-primary">
+                  <div className="text-sm font-semibold text-primary">
                     第一步：下载定稿《排版素材包》
                   </div>
-                  <div className="text-[11px] text-muted-foreground truncate">
+                  <div className="text-xs text-muted-foreground truncate">
                     《{activeSlot.submission_title}》· 内含纯净正文文本与全量高清原图
                   </div>
                 </div>
@@ -1190,16 +1190,16 @@ export function StudioPage() {
         /* Case C: Delivered Slot -> PDF.js + Konva Proofing Canvas */
         <>
           {/* Compact Canvas Sub-Toolbar (Page Switcher / Zoom / Layer Checkboxes / Rerun) */}
-          <div className="h-9 px-2.5 sm:px-3 border-b border-border/70 bg-card/70 flex items-center justify-between gap-2 text-xs shrink-0 overflow-x-auto">
+          <div className="h-10 px-2.5 sm:px-3 border-b border-border/70 bg-card/70 flex items-center justify-between gap-2 text-xs shrink-0 overflow-x-auto">
             <div className="flex items-center gap-1.5 shrink-0">
               <Button
                 size="icon"
                 variant="ghost"
-                className="h-6 w-6"
+                className="h-7 w-7"
                 disabled={pageNumber <= 1}
                 onClick={() => setPageNumber((p) => Math.max(1, p - 1))}
               >
-                <ChevronLeft className="h-3.5 w-3.5" />
+                <ChevronLeft className="h-4 w-4" />
               </Button>
               <div className="flex items-center gap-1">
                 {Array.from({ length: numPages }, (_, i) => i + 1).map((pNum) => {
@@ -1231,7 +1231,7 @@ export function StudioPage() {
                       type="button"
                       onClick={() => setPageNumber(pNum)}
                       className={cn(
-                        "h-6 px-2 rounded font-mono text-[11px] inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0",
+                        "h-7 px-2 rounded font-mono text-xs inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0",
                         pageNumber === pNum
                           ? "bg-primary text-primary-foreground font-semibold"
                           : dimmed
@@ -1241,7 +1241,7 @@ export function StudioPage() {
                     >
                       <span>P{pNum}</span>
                       {spreadTag && (
-                        <span className="font-sans text-[9px] opacity-85">{spreadTag}</span>
+                        <span className="font-sans text-xs opacity-85">{spreadTag}</span>
                       )}
                       {pErr > 0 && <span className="h-1.5 w-1.5 rounded-full bg-red-500" />}
                       {pAnn > 0 && <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />}
@@ -1252,16 +1252,16 @@ export function StudioPage() {
               <Button
                 size="icon"
                 variant="ghost"
-                className="h-6 w-6"
+                className="h-7 w-7"
                 disabled={pageNumber >= numPages}
                 onClick={() => setPageNumber((p) => Math.min(numPages, p + 1))}
               >
-                <ChevronRight className="h-3.5 w-3.5" />
+                <ChevronRight className="h-4 w-4" />
               </Button>
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              <label className="hidden sm:inline-flex items-center gap-1 text-[11px] text-muted-foreground cursor-pointer">
+              <label className="hidden sm:inline-flex items-center gap-1 text-xs text-muted-foreground cursor-pointer">
                 <input
                   type="checkbox"
                   checked={viewerShowAnnotations}
@@ -1273,18 +1273,18 @@ export function StudioPage() {
                 <Button
                   size="icon"
                   variant="ghost"
-                  className="h-6 w-6"
+                  className="h-7 w-7"
                   onClick={() => setViewerZoom(viewerZoom - 0.15)}
                 >
                   <ZoomOut className="h-3.5 w-3.5" />
                 </Button>
-                <span className="font-mono text-[11px] w-10 text-center">
+                <span className="font-mono text-xs w-11 text-center">
                   {Math.round(viewerZoom * 100)}%
                 </span>
                 <Button
                   size="icon"
                   variant="ghost"
-                  className="h-6 w-6"
+                  className="h-7 w-7"
                   onClick={() => setViewerZoom(viewerZoom + 0.15)}
                 >
                   <ZoomIn className="h-3.5 w-3.5" />
@@ -1294,11 +1294,11 @@ export function StudioPage() {
                 <Button
                   size="sm"
                   variant="ghost"
-                  className="h-6 px-2 text-[11px]"
+                  className="h-7 px-2 text-xs"
                   disabled={rerunPreflightMutation.isPending}
                   onClick={() => rerunPreflightMutation.mutate()}
                 >
-                  <RefreshCw className="h-3 w-3" /> 重跑体检
+                  <RefreshCw className="h-3.5 w-3.5" /> 重跑体检
                 </Button>
               )}
             </div>
@@ -1415,9 +1415,9 @@ export function StudioPage() {
                             />
                             <KonvaText
                               x={x + 2}
-                              y={Math.max(2, y - 15)}
+                              y={Math.max(2, y - 16)}
                               text={`#${idx + 1} ${a.status.toUpperCase()}`}
-                              fontSize={11}
+                              fontSize={12}
                               fontStyle="bold"
                               fill={color}
                             />
@@ -1469,7 +1469,7 @@ export function StudioPage() {
                           />
                         )}
                       </div>
-                      <div className="text-[9px] font-mono text-center mt-0.5">P{pNum}</div>
+                      <div className="text-xs font-mono text-center mt-0.5">P{pNum}</div>
                     </button>
                   );
                 })}
@@ -1487,12 +1487,12 @@ export function StudioPage() {
 
       {readyToApprove && isChief && (
         <div className="p-3 border-b border-emerald-200 dark:border-emerald-900 bg-emerald-50/75 dark:bg-emerald-950/30 flex items-center justify-between gap-2 shrink-0">
-          <span className="text-xs font-medium text-emerald-800 dark:text-emerald-300">
+          <span className="text-sm font-medium text-emerald-800 dark:text-emerald-300">
             体检零错且批注已核验清零
           </span>
           <Button
             size="sm"
-            className="h-7 text-xs bg-emerald-600 hover:bg-emerald-700 text-white shrink-0"
+            className="h-8 text-xs bg-emerald-600 hover:bg-emerald-700 text-white shrink-0"
             onClick={() => approveMutation.mutate(false)}
           >
             <CheckCircle2 className="h-3.5 w-3.5" /> 签发过审
@@ -1514,17 +1514,17 @@ export function StudioPage() {
 
         <TabsContent value="preflight" className="flex-1 overflow-y-auto p-3 space-y-2 mt-0">
           {!activeDelivery ? (
-            <div className="py-12 text-center text-xs text-muted-foreground space-y-1.5">
+            <div className="py-12 text-center text-sm text-muted-foreground space-y-1.5">
               <ShieldAlert className="h-6 w-6 mx-auto opacity-35" />
               <div>上传首版 PDF 后将在此展示沙箱自动化体检报告</div>
             </div>
           ) : findings.length === 0 ? (
             <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 p-4 text-center space-y-1">
               <CheckCircle2 className="h-6 w-6 mx-auto text-emerald-600" />
-              <div className="text-xs font-semibold text-emerald-800 dark:text-emerald-300">
+              <div className="text-sm font-semibold text-emerald-800 dark:text-emerald-300">
                 v{activeDelivery.version_num} 沙箱印前体检全部通过
               </div>
-              <div className="text-[11px] text-muted-foreground">
+              <div className="text-xs text-muted-foreground">
                 出血、字体嵌入、CMYK/DPI 与跨图跳读均无阻断项
               </div>
             </div>
@@ -1541,7 +1541,7 @@ export function StudioPage() {
                   if (isMobile) setMobilePane("canvas");
                 }}
                 className={cn(
-                  "w-full text-left rounded-xl border p-3 space-y-1 transition-all cursor-pointer",
+                  "w-full text-left rounded-xl border p-3.5 space-y-1 transition-all cursor-pointer",
                   f.level === "ERROR"
                     ? "border-red-200 bg-red-50/60 hover:bg-red-50 dark:border-red-900/60 dark:bg-red-950/20"
                     : "border-amber-200 bg-amber-50/60 hover:bg-amber-50 dark:border-amber-900/60 dark:bg-amber-950/20",
@@ -1550,16 +1550,16 @@ export function StudioPage() {
               >
                 <div className="flex items-center justify-between gap-2">
                   <Badge variant={f.level === "ERROR" ? "destructive" : "warning"}>
-                    <AlertTriangle className="h-3 w-3 mr-1" />
+                    <AlertTriangle className="h-3.5 w-3.5 mr-1" />
                     {f.level}
                   </Badge>
-                  <span className="text-[10px] font-mono text-muted-foreground">
+                  <span className="text-xs font-mono text-muted-foreground">
                     {f.location || (f.page ? `第 ${f.page} 页` : "")}
                   </span>
                 </div>
-                <div className="text-xs font-semibold leading-snug">{f.message}</div>
+                <div className="text-sm font-semibold leading-snug">{f.message}</div>
                 {f.suggestion && (
-                  <div className="text-[11px] text-muted-foreground">建议：{f.suggestion}</div>
+                  <div className="text-xs text-muted-foreground">建议：{f.suggestion}</div>
                 )}
               </button>
             ))
@@ -1568,12 +1568,12 @@ export function StudioPage() {
 
         <TabsContent value="annotations" className="flex-1 overflow-y-auto p-3 space-y-2 mt-0">
           {!activeDelivery ? (
-            <div className="py-12 text-center text-xs text-muted-foreground space-y-1.5">
+            <div className="py-12 text-center text-sm text-muted-foreground space-y-1.5">
               <SquarePen className="h-6 w-6 mx-auto opacity-35" />
               <div>版面交付后可在此查看并销项校对坐标批注</div>
             </div>
           ) : annotations.length === 0 ? (
-            <div className="py-12 text-center text-xs text-muted-foreground space-y-1.5">
+            <div className="py-12 text-center text-sm text-muted-foreground space-y-1.5">
               <SquarePen className="h-6 w-6 mx-auto opacity-40" />
               <div>当前版本暂无校对批注</div>
               {canAnnotate && <div>点击顶部「框选批注」即可在画布任意位置拉框批注</div>}
@@ -1590,12 +1590,12 @@ export function StudioPage() {
                   if (isMobile) setMobilePane("canvas");
                 }}
                 className={cn(
-                  "rounded-xl border border-border p-3 space-y-2 hover:bg-secondary/30 cursor-pointer transition-all",
+                  "rounded-xl border border-border p-3.5 space-y-2 hover:bg-secondary/30 cursor-pointer transition-all",
                   activeAnnotationId === ann.id && "ring-2 ring-primary border-primary/60"
                 )}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-mono font-semibold">
+                  <span className="text-sm font-mono font-semibold">
                     #{idx + 1} · P{ann.page_number}
                   </span>
                   <Badge
@@ -1614,8 +1614,8 @@ export function StudioPage() {
                         : "待修改 Open"}
                   </Badge>
                 </div>
-                <p className="text-xs leading-relaxed">{ann.comment}</p>
-                <div className="text-[10px] text-muted-foreground flex items-center justify-between">
+                <p className="text-sm leading-relaxed">{ann.comment}</p>
+                <div className="text-xs text-muted-foreground flex items-center justify-between">
                   <span>提出：{ann.author_name || "校对"}</span>
                   <span>{formatDateTime(ann.created_at)}</span>
                 </div>
@@ -1627,7 +1627,7 @@ export function StudioPage() {
                     <Button
                       size="sm"
                       variant="outline"
-                      className="h-7 text-xs flex-1"
+                      className="h-8 text-xs flex-1"
                       onClick={() =>
                         updateAnnStatusMutation.mutate({ id: ann.id, status: "fixed" })
                       }
@@ -1639,7 +1639,7 @@ export function StudioPage() {
                     <>
                       <Button
                         size="sm"
-                        className="h-7 text-xs flex-1"
+                        className="h-8 text-xs flex-1"
                         onClick={() =>
                           updateAnnStatusMutation.mutate({
                             id: ann.id,
@@ -1652,7 +1652,7 @@ export function StudioPage() {
                       <Button
                         size="sm"
                         variant="outline"
-                        className="h-7 text-xs"
+                        className="h-8 text-xs"
                         onClick={() =>
                           updateAnnStatusMutation.mutate({
                             id: ann.id,
@@ -1665,7 +1665,7 @@ export function StudioPage() {
                     </>
                   )}
                   {ann.status === "verified" && (
-                    <span className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                    <span className="text-xs text-emerald-700 dark:text-emerald-400">
                       ✓ 已由 {ann.resolver_name || "校对"} 核验销项
                     </span>
                   )}
@@ -1700,7 +1700,7 @@ export function StudioPage() {
                 type="button"
                 onClick={() => setMobilePane(tab.k)}
                 className={cn(
-                  "rounded-md py-1.5 px-1.5 text-xs font-medium truncate transition-colors cursor-pointer",
+                  "rounded-md py-1.5 px-1.5 text-sm font-medium truncate transition-colors cursor-pointer",
                   mobilePane === tab.k
                     ? "bg-primary text-primary-foreground shadow-2xs"
                     : "bg-secondary/70 text-muted-foreground hover:text-foreground"
@@ -1838,7 +1838,7 @@ export function StudioPage() {
                 onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
               />
               {uploadFile && (
-                <div className="text-[11px] text-primary mt-1 font-mono">
+                <div className="text-xs text-primary mt-1 font-mono">
                   已选文件：{uploadFile.name}
                 </div>
               )}
@@ -1846,14 +1846,14 @@ export function StudioPage() {
 
             {openAnnotations.length > 0 && (
               <div className="space-y-2 rounded-xl border border-border bg-secondary/30 p-3">
-                <div className="text-xs font-semibold">
+                <div className="text-sm font-semibold">
                   勾选本次新版本已解决的校对批注（自动标为 Fixed）
                 </div>
                 <div className="space-y-1.5 max-h-40 overflow-y-auto">
                   {openAnnotations.map((ann) => (
                     <label
                       key={ann.id}
-                      className="flex items-start gap-2 text-xs cursor-pointer rounded p-1.5 hover:bg-card"
+                      className="flex items-start gap-2 text-sm cursor-pointer rounded p-1.5 hover:bg-card"
                     >
                       <input
                         type="checkbox"

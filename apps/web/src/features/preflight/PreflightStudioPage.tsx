@@ -337,8 +337,8 @@ export function PreflightStudioPage() {
   const rulesListPanel = (
     <>
       <div className="py-2.5 px-3.5 border-b border-border shrink-0">
-        <div className="text-xs font-semibold">规则脚本清单</div>
-        <div className="text-[11px] text-muted-foreground">
+        <div className="text-sm font-semibold">规则脚本清单</div>
+        <div className="text-xs text-muted-foreground">
           官方预置只读 · 点击克隆即可自定义
         </div>
       </div>
@@ -357,16 +357,16 @@ export function PreflightStudioPage() {
             )}
           >
             <div className="flex items-center justify-between gap-1">
-              <span className="text-xs font-semibold truncate">{rule.name}</span>
+              <span className="text-sm font-semibold truncate">{rule.name}</span>
               {rule.is_builtin ? (
-                <Lock className="h-3 w-3 text-muted-foreground shrink-0" />
+                <Lock className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
               ) : (
-                <Badge variant="default" className="text-[9px] px-1.5 py-0 shrink-0">
+                <Badge variant="default" className="text-xs px-1.5 py-0 shrink-0">
                   自定义
                 </Badge>
               )}
             </div>
-            <div className="flex items-center justify-between text-[10px] font-mono text-muted-foreground">
+            <div className="flex items-center justify-between text-xs font-mono text-muted-foreground">
               <span className="truncate">{rule.code}</span>
               <span className="uppercase shrink-0 ml-1">{rule.target_type}</span>
             </div>
@@ -384,10 +384,10 @@ export function PreflightStudioPage() {
             <Badge variant={selectedRule.is_builtin ? "secondary" : "default"}>
               {selectedRule.is_builtin ? "官方只读基准模板" : "本刊自定义脚本"}
             </Badge>
-            <Badge variant="outline" className="font-mono text-[10px]">
+            <Badge variant="outline" className="font-mono text-xs">
               {selectedRule.target_type.toUpperCase()}
             </Badge>
-            <span className="text-xs font-mono text-muted-foreground truncate">
+            <span className="text-sm font-mono text-muted-foreground truncate">
               {selectedRule.code}
             </span>
           </div>
@@ -396,7 +396,7 @@ export function PreflightStudioPage() {
               <Button
                 size="sm"
                 variant="outline"
-                className="h-7 text-xs"
+                className="h-8 text-xs"
                 onClick={() => cloneRuleMutation.mutate(selectedRule.id)}
                 disabled={cloneRuleMutation.isPending}
               >
@@ -406,7 +406,7 @@ export function PreflightStudioPage() {
             <Button
               size="sm"
               variant="secondary"
-              className="h-7 text-xs"
+              className="h-8 text-xs"
               onClick={() => dryRunMutation.mutate()}
               disabled={dryRunMutation.isPending}
             >
@@ -417,7 +417,7 @@ export function PreflightStudioPage() {
               <>
                 <Button
                   size="sm"
-                  className="h-7 text-xs"
+                  className="h-8 text-xs"
                   onClick={() => saveRuleMutation.mutate()}
                   disabled={saveRuleMutation.isPending}
                 >
@@ -426,10 +426,10 @@ export function PreflightStudioPage() {
                 <Button
                   size="icon"
                   variant="ghost"
-                  className="h-7 w-7 text-destructive"
+                  className="h-8 w-8 text-destructive"
                   onClick={() => deleteRuleMutation.mutate(selectedRule.id)}
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
+                  <Trash2 className="h-4 w-4" />
                 </Button>
               </>
             )}
@@ -439,7 +439,7 @@ export function PreflightStudioPage() {
         {!selectedRule.is_builtin && isChief ? (
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <Input
-              className="sm:col-span-2 h-8 text-xs"
+              className="sm:col-span-2 h-9 text-sm"
               value={ruleName}
               onChange={(e) => setRuleName(e.target.value)}
               placeholder="规则名称"
@@ -447,14 +447,14 @@ export function PreflightStudioPage() {
             <select
               value={ruleSeverity}
               onChange={(e) => setRuleSeverity(e.target.value as "ERROR" | "WARNING")}
-              className="h-8 rounded-md border border-input bg-card px-2 text-xs"
+              className="h-9 rounded-md border border-input bg-card px-2 text-sm"
             >
               <option value="ERROR">默认阻断 (ERROR)</option>
               <option value="WARNING">默认警告 (WARNING)</option>
             </select>
           </div>
         ) : (
-          <p className="text-xs text-muted-foreground">{selectedRule.description}</p>
+          <p className="text-sm text-muted-foreground">{selectedRule.description}</p>
         )}
       </div>
 
@@ -469,7 +469,7 @@ export function PreflightStudioPage() {
             readOnly: selectedRule.is_builtin || !isChief,
             automaticLayout: true,
             minimap: { enabled: false },
-            fontSize: isMobile ? 12 : 13,
+            fontSize: isMobile ? 13 : 14,
             fontFamily: "'JetBrains Mono', monospace",
             scrollBeyondLastLine: false,
             wordWrap: "on",
@@ -487,35 +487,35 @@ export function PreflightStudioPage() {
   const dryRunPanel = (
     <>
       <div className="py-2.5 px-3.5 border-b border-border shrink-0">
-        <div className="text-xs font-semibold">无网沙箱试跑输出</div>
-        <div className="text-[11px] text-muted-foreground">
+        <div className="text-sm font-semibold">无网沙箱试跑输出</div>
+        <div className="text-xs text-muted-foreground">
           内置含缺陷样本（跨图跳读 / RGB低清 / 缺出血 / 空白页）即时验证
         </div>
       </div>
       <div className="flex-1 p-3.5 space-y-3 overflow-y-auto">
         {!dryRunResult ? (
-          <div className="py-12 text-center text-xs text-muted-foreground space-y-2">
+          <div className="py-12 text-center text-sm text-muted-foreground space-y-2">
             <Play className="h-6 w-6 mx-auto opacity-40" />
             <div>点击「沙箱试跑」在隔离 Docker 容器中实测当前代码</div>
           </div>
         ) : (
           <>
-            <div className="flex items-center justify-between text-xs">
+            <div className="flex items-center justify-between text-sm">
               <Badge variant={dryRunResult.ok ? "success" : "destructive"}>
                 {dryRunResult.ok ? "执行成功" : "拦截 / 报错"}
               </Badge>
-              <span className="font-mono text-muted-foreground">
+              <span className="font-mono text-xs text-muted-foreground">
                 耗时 {dryRunResult.elapsed_ms} ms
               </span>
             </div>
 
             {(dryRunResult.ast_errors ?? []).length > 0 && (
               <div className="rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 p-3 space-y-1">
-                <div className="text-xs font-semibold text-red-700 dark:text-red-300 flex items-center gap-1">
-                  <ShieldAlert className="h-3.5 w-3.5" /> AST 安全拦截
+                <div className="text-sm font-semibold text-red-700 dark:text-red-300 flex items-center gap-1">
+                  <ShieldAlert className="h-4 w-4" /> AST 安全拦截
                 </div>
                 {(dryRunResult.ast_errors ?? []).map((e, i) => (
-                  <div key={i} className="text-[11px] text-red-700 dark:text-red-300">
+                  <div key={i} className="text-xs text-red-700 dark:text-red-300">
                     • {e}
                   </div>
                 ))}
@@ -523,13 +523,13 @@ export function PreflightStudioPage() {
             )}
 
             {dryRunResult.runtime_error && (
-              <div className="rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 p-3 text-[11px] font-mono text-red-700 dark:text-red-300 break-all">
+              <div className="rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 p-3 text-xs font-mono text-red-700 dark:text-red-300 break-all">
                 {dryRunResult.runtime_error}
               </div>
             )}
 
             {dryRunResult.ok && (dryRunResult.findings ?? []).length === 0 && (
-              <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 p-3 text-xs text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+              <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 p-3 text-sm text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
                 <CheckCircle2 className="h-4 w-4" /> 试跑零告警通过
               </div>
             )}
@@ -539,7 +539,7 @@ export function PreflightStudioPage() {
                 <div
                   key={idx}
                   className={cn(
-                    "rounded-lg border p-2.5 text-xs space-y-1",
+                    "rounded-lg border p-3 text-sm space-y-1",
                     f.level === "ERROR"
                       ? "border-red-200 bg-red-50/70 dark:border-red-900/60 dark:bg-red-950/30"
                       : "border-amber-200 bg-amber-50/70 dark:border-amber-900/60 dark:bg-amber-950/30"
@@ -549,18 +549,18 @@ export function PreflightStudioPage() {
                     <Badge variant={f.level === "ERROR" ? "destructive" : "warning"}>
                       {f.level}
                     </Badge>
-                    <span className="font-mono text-[10px] text-muted-foreground">
+                    <span className="font-mono text-xs text-muted-foreground">
                       {f.location || (f.page ? `P${f.page}` : "")}
                     </span>
                   </div>
                   <div className="font-medium leading-snug">{f.message}</div>
                   {f.suggestion && (
-                    <div className="text-[11px] text-muted-foreground">
+                    <div className="text-xs text-muted-foreground">
                       建议：{f.suggestion}
                     </div>
                   )}
                   {f.bbox && (
-                    <div className="text-[10px] font-mono text-muted-foreground">
+                    <div className="text-xs font-mono text-muted-foreground">
                       bbox: [{f.bbox.map((v) => v.toFixed(2)).join(", ")}]
                     </div>
                   )}
@@ -579,12 +579,12 @@ export function PreflightStudioPage() {
         {/* Compact Top Bar with Tabs + LLM Prompt + New Rule */}
         <div className="min-h-12 shrink-0 border-b border-border bg-card/60 px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 flex-wrap">
-            <h1 className="font-editorial text-base font-bold">沙箱体检规则引擎</h1>
+            <h1 className="font-editorial text-lg font-bold">沙箱体检规则引擎</h1>
             <TabsList className="h-auto flex-wrap p-0.5">
-              <TabsTrigger value="rules" className="text-xs h-7">
+              <TabsTrigger value="rules" className="text-sm h-8">
                 <FileCode2 className="h-3.5 w-3.5 mr-1" /> 校验脚本 ({(rulesQuery.data ?? []).length})
               </TabsTrigger>
-              <TabsTrigger value="profiles" className="text-xs h-7">
+              <TabsTrigger value="profiles" className="text-sm h-8">
                 规则方案包 ({(profilesQuery.data ?? []).length})
               </TabsTrigger>
             </TabsList>
@@ -593,7 +593,7 @@ export function PreflightStudioPage() {
             <Button
               variant="outline"
               size="sm"
-              className="h-8 text-xs"
+              className="h-8 text-sm"
               onClick={() =>
                 handleCopyLLMPrompt(selectedRule?.target_type === "doc" ? "doc" : "pdf")
               }
@@ -601,7 +601,7 @@ export function PreflightStudioPage() {
               <ClipboardCopy className="h-3.5 w-3.5" /> 复制 LLM 提示词
             </Button>
             {isChief && (
-              <Button size="sm" className="h-8 text-xs" onClick={() => setNewRuleOpen(true)}>
+              <Button size="sm" className="h-8 text-sm" onClick={() => setNewRuleOpen(true)}>
                 <Plus className="h-3.5 w-3.5" /> 新建规则
               </Button>
             )}
@@ -628,7 +628,7 @@ export function PreflightStudioPage() {
                     type="button"
                     onClick={() => setMobileScriptPane(tab.k)}
                     className={cn(
-                      "rounded-md py-1.5 text-xs font-medium transition-colors cursor-pointer",
+                      "rounded-md py-1.5 text-sm font-medium transition-colors cursor-pointer",
                       mobileScriptPane === tab.k
                         ? "bg-primary text-primary-foreground shadow-2xs"
                         : "bg-secondary/70 text-muted-foreground hover:text-foreground"
@@ -716,8 +716,8 @@ export function PreflightStudioPage() {
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="font-semibold text-sm truncate">{pf.name}</div>
-                        <div className="text-[11px] text-muted-foreground font-mono">
+                        <div className="font-semibold text-base truncate">{pf.name}</div>
+                        <div className="text-xs text-muted-foreground font-mono">
                           适用对象：{pf.target_type.toUpperCase()} · 包含 {pf.rules_binding.length}{" "}
                           条规则
                         </div>
@@ -727,19 +727,19 @@ export function PreflightStudioPage() {
                           <Button
                             size="sm"
                             variant="outline"
-                            className="h-7 px-2 text-xs"
+                            className="h-8 px-2.5 text-xs"
                             onClick={() => openEditProfileDialog(pf)}
                           >
-                            <Pencil className="h-3 w-3" /> 编辑
+                            <Pencil className="h-3.5 w-3.5" /> 编辑
                           </Button>
                           <Button
                             size="icon"
                             variant="ghost"
-                            className="h-7 w-7 text-destructive"
+                            className="h-8 w-8 text-destructive"
                             title="删除方案"
                             onClick={() => deleteProfileMutation.mutate(pf.id)}
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <Trash2 className="h-4 w-4" />
                           </Button>
                         </div>
                       )}
@@ -760,7 +760,7 @@ export function PreflightStudioPage() {
                           <Badge
                             key={idx}
                             variant={b.severity === "WARNING" ? "warning" : "secondary"}
-                            className="text-[10px] font-normal"
+                            className="text-xs font-normal"
                           >
                             {r?.name ?? String(b.rule_id).slice(0, 8)} ({String(b.severity)}
                             {paramSummary})
@@ -768,13 +768,13 @@ export function PreflightStudioPage() {
                         );
                       })}
                       {pf.rules_binding.length === 0 && (
-                        <span className="text-[11px] text-muted-foreground">未挂载任何规则</span>
+                        <span className="text-xs text-muted-foreground">未挂载任何规则</span>
                       )}
                     </div>
                   </div>
                 ))}
                 {(profilesQuery.data ?? []).length === 0 && (
-                  <div className="col-span-2 py-10 text-center text-xs text-muted-foreground">
+                  <div className="col-span-full py-10 text-center text-sm text-muted-foreground">
                     尚未创建自定义方案（未绑定方案的坑位将自动运行全部适用的官方预置脚本）。
                   </div>
                 )}
@@ -894,7 +894,7 @@ export function PreflightStudioPage() {
                 <Label className="mb-0">
                   挂载规则脚本（已选 {pfBindings.length} 条）
                 </Label>
-                <div className="flex items-center gap-2 text-xs">
+                <div className="flex items-center gap-2 text-sm">
                   <button
                     type="button"
                     onClick={() => {
@@ -951,24 +951,24 @@ export function PreflightStudioPage() {
                           binding ? "border-primary/40 bg-accent/25" : "border-border"
                         )}
                       >
-                        <label className="flex items-start justify-between gap-2 text-xs cursor-pointer">
+                        <label className="flex items-start justify-between gap-2 text-sm cursor-pointer">
                           <span className="flex items-start gap-2 min-w-0">
                             <input
                               type="checkbox"
-                              className="mt-0.5"
+                              className="mt-1"
                               checked={Boolean(binding)}
                               onChange={() => toggleRuleInProfile(r.id)}
                             />
                             <span className="min-w-0">
                               <span className="font-medium block">{r.name}</span>
                               {r.description && (
-                                <span className="text-[10px] text-muted-foreground block line-clamp-1">
+                                <span className="text-xs text-muted-foreground block line-clamp-1">
                                   {r.description}
                                 </span>
                               )}
                             </span>
                           </span>
-                          <span className="font-mono text-[10px] text-muted-foreground shrink-0">
+                          <span className="font-mono text-xs text-muted-foreground shrink-0">
                             {r.code}
                           </span>
                         </label>
@@ -989,14 +989,14 @@ export function PreflightStudioPage() {
                                     )
                                   )
                                 }
-                                className="h-7 rounded border border-input bg-card px-2 text-xs"
+                                className="h-8 rounded border border-input bg-card px-2 text-xs"
                               >
                                 <option value="ERROR">阻断 (ERROR)</option>
                                 <option value="WARNING">警告 (WARNING)</option>
                               </select>
                               <Input
                                 className={cn(
-                                  "col-span-2 h-7 text-xs font-mono",
+                                  "col-span-2 h-8 text-xs font-mono",
                                   jsonInvalid && "border-destructive focus-visible:ring-destructive"
                                 )}
                                 placeholder='覆写参数 JSON，例如 {"min_dpi": 300}'
@@ -1013,7 +1013,7 @@ export function PreflightStudioPage() {
                               />
                             </div>
                             {jsonInvalid && (
-                              <div className="text-[10px] text-destructive">
+                              <div className="text-xs text-destructive">
                                 参数必须为合法 JSON 对象（如 {"{}"} 或 {"{\"min_dpi\": 300}"}）
                               </div>
                             )}

@@ -408,17 +408,17 @@ export function SubmissionsPage() {
             )}
           >
             <div className="flex items-start justify-between gap-2">
-              <span className="font-semibold text-sm line-clamp-1">{s.title}</span>
+              <span className="font-semibold text-base line-clamp-1">{s.title}</span>
               <span
                 className={cn(
-                  "rounded-full px-2 py-0.5 text-[10px] font-medium shrink-0",
+                  "rounded-full px-2 py-0.5 text-xs font-medium shrink-0",
                   st.className
                 )}
               >
                 {st.label}
               </span>
             </div>
-            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
               <span className="truncate">{s.author_name}</span>
               <span className="font-mono shrink-0">
                 {(s.latest_word_count ?? 0).toLocaleString()}字 ≈ {estP}P · v
@@ -429,7 +429,7 @@ export function SubmissionsPage() {
         );
       })}
       {filteredSubs.length === 0 && (
-        <div className="py-12 text-center text-xs text-muted-foreground">
+        <div className="py-12 text-center text-sm text-muted-foreground">
           当前筛选状态下暂无稿件
         </div>
       )}
@@ -441,19 +441,19 @@ export function SubmissionsPage() {
       <div className="px-3.5 sm:px-5 py-2.5 sm:py-3 border-b border-border bg-card flex flex-wrap items-center justify-between gap-2.5 shrink-0">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 flex-wrap">
-            <h2 className="font-editorial text-base sm:text-lg font-bold truncate">
+            <h2 className="font-editorial text-lg sm:text-xl font-bold truncate">
               {detail.title}
             </h2>
             <span
               className={cn(
-                "rounded-full px-2 py-0.5 text-[11px] font-medium shrink-0",
+                "rounded-full px-2.5 py-0.5 text-xs font-medium shrink-0",
                 (SUBMISSION_STATUS_META[detail.status] ?? SUBMISSION_STATUS_META.submitted).className
               )}
             >
               {(SUBMISSION_STATUS_META[detail.status] ?? SUBMISSION_STATUS_META.submitted).label}
             </span>
           </div>
-          <div className="text-xs text-muted-foreground font-mono mt-0.5">
+          <div className="text-sm text-muted-foreground font-mono mt-0.5">
             作者：{detail.author_name}
             {detail.author_contact ? ` (${detail.author_contact})` : ""} · v
             {latestVersion.version_num} · {latestVersion.word_count.toLocaleString()}字 ≈{" "}
@@ -516,7 +516,7 @@ export function SubmissionsPage() {
               type="button"
               onClick={() => setCanvasTab("edit")}
               className={cn(
-                "rounded-md px-3 py-1 text-xs font-medium cursor-pointer transition-colors",
+                "rounded-md px-3 py-1 text-sm font-medium cursor-pointer transition-colors",
                 canvasTab === "edit"
                   ? "bg-card text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground"
@@ -528,7 +528,7 @@ export function SubmissionsPage() {
               type="button"
               onClick={() => setCanvasTab("diff")}
               className={cn(
-                "inline-flex items-center gap-1 rounded-md px-3 py-1 text-xs font-medium cursor-pointer transition-colors",
+                "inline-flex items-center gap-1 rounded-md px-3 py-1 text-sm font-medium cursor-pointer transition-colors",
                 canvasTab === "diff"
                   ? "bg-card text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground"
@@ -539,12 +539,12 @@ export function SubmissionsPage() {
           </div>
 
           {canvasTab === "diff" && detailVersions.length > 1 && (
-            <div className="flex items-center gap-2 text-xs flex-wrap">
+            <div className="flex items-center gap-2 text-sm flex-wrap">
               <span className="text-muted-foreground">基准版本：</span>
               <select
                 value={diffBaseVerNum ?? ""}
                 onChange={(e) => setDiffBaseVerNum(Number(e.target.value))}
-                className="h-7 rounded border border-input bg-card px-2 font-mono text-xs"
+                className="h-8 rounded border border-input bg-card px-2 font-mono text-xs"
               >
                 {detailVersions.slice(1).map((v) => (
                   <option key={v.id} value={v.version_num}>
@@ -588,11 +588,11 @@ export function SubmissionsPage() {
             )}
           </div>
         ) : detailVersions.length < 2 ? (
-          <div className="rounded-xl border border-dashed border-border py-12 text-center text-xs text-muted-foreground">
+          <div className="rounded-xl border border-dashed border-border py-12 text-center text-sm text-muted-foreground">
             当前仅有 1 个版本（v1），保存修订版后即可在此查看红绿逐字差异高亮。
           </div>
         ) : (
-          <div className="rounded-xl border border-border bg-card p-4 sm:p-5 text-sm leading-relaxed whitespace-pre-wrap font-serif">
+          <div className="rounded-xl border border-border bg-card p-4 sm:p-5 text-base leading-relaxed whitespace-pre-wrap font-serif">
             {(diffChunks ?? []).map(([op, text], i) => {
               if (op === 1) {
                 return (
@@ -622,17 +622,17 @@ export function SubmissionsPage() {
         {/* Bottom Original Images Gallery & Doc Sandbox Preflight */}
         <div className="rounded-xl border border-border bg-card p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs font-semibold flex items-center gap-1.5">
-              <ImageIcon className="h-3.5 w-3.5 text-primary shrink-0" />
+            <div className="text-sm font-semibold flex items-center gap-1.5">
+              <ImageIcon className="h-4 w-4 text-primary shrink-0" />
               原始高清配图画廊（{latestVersion.attachments_meta.length}）与文稿体检
             </div>
             {(latestVersion.preflight_report ?? []).length === 0 ? (
-              <Badge variant="success" className="text-[10px]">
-                <CheckCircle2 className="h-3 w-3 mr-1" /> 文稿预检通过
+              <Badge variant="success" className="text-xs">
+                <CheckCircle2 className="h-3.5 w-3.5 mr-1" /> 文稿预检通过
               </Badge>
             ) : (
-              <Badge variant="warning" className="text-[10px]">
-                <AlertTriangle className="h-3 w-3 mr-1" />{" "}
+              <Badge variant="warning" className="text-xs">
+                <AlertTriangle className="h-3.5 w-3.5 mr-1" />{" "}
                 {(latestVersion.preflight_report ?? []).length} 条预检提示
               </Badge>
             )}
@@ -644,7 +644,7 @@ export function SubmissionsPage() {
                 <div
                   key={idx}
                   className={cn(
-                    "rounded-lg border px-3 py-2 text-xs flex items-start justify-between gap-2",
+                    "rounded-lg border px-3 py-2 text-sm flex items-start justify-between gap-2",
                     f.level === "ERROR"
                       ? "border-red-200 bg-red-50/70 dark:border-red-900/60 dark:bg-red-950/30"
                       : "border-amber-200 bg-amber-50/70 dark:border-amber-900/60 dark:bg-amber-950/30"
@@ -671,7 +671,7 @@ export function SubmissionsPage() {
                 return (
                   <div
                     key={idx}
-                    className="rounded-lg border border-border bg-background/60 p-2.5 text-xs space-y-1"
+                    className="rounded-lg border border-border bg-background/60 p-2.5 text-sm space-y-1"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-medium truncate">
@@ -679,12 +679,12 @@ export function SubmissionsPage() {
                       </span>
                       <Badge
                         variant={lowRes ? "destructive" : "success"}
-                        className="text-[10px] shrink-0"
+                        className="text-xs shrink-0"
                       >
                         {lowRes ? "低清" : "达标"}
                       </Badge>
                     </div>
-                    <div className="font-mono text-[10px] text-muted-foreground">
+                    <div className="font-mono text-xs text-muted-foreground">
                       {w}×{h}px · {String(att.mode ?? "RGB")} ·{" "}
                       {formatBytes(Number(att.file_size ?? 0))}
                     </div>
@@ -693,7 +693,7 @@ export function SubmissionsPage() {
               })}
             </div>
           ) : (
-            <div className="text-xs text-muted-foreground">本版本未附带配图文件</div>
+            <div className="text-sm text-muted-foreground">本版本未附带配图文件</div>
           )}
         </div>
       </>
@@ -702,20 +702,20 @@ export function SubmissionsPage() {
   const commentsPanelBody = (
     <>
       <div className="px-3.5 py-2.5 border-b border-border flex items-center justify-between shrink-0">
-        <span className="text-xs font-semibold">
+        <span className="text-sm font-semibold">
           段落 / 划词审校批注 ({latestComments.length})
         </span>
-        <span className="text-[10px] text-muted-foreground">划选正文自动引用</span>
+        <span className="text-xs text-muted-foreground">划选正文自动引用</span>
       </div>
 
       <div className="p-3 border-b border-border space-y-2 shrink-0">
         {commentQuote && (
-          <div className="rounded bg-accent/60 border-l-2 border-primary px-2 py-1 text-[11px] text-muted-foreground flex items-center justify-between gap-1">
+          <div className="rounded bg-accent/60 border-l-2 border-primary px-2 py-1 text-xs text-muted-foreground flex items-center justify-between gap-1">
             <span className="truncate">「{commentQuote}」</span>
             <button
               type="button"
               onClick={() => setCommentQuote("")}
-              className="text-[10px] hover:text-foreground cursor-pointer shrink-0"
+              className="text-xs hover:text-foreground cursor-pointer shrink-0"
             >
               清除
             </button>
@@ -726,13 +726,13 @@ export function SubmissionsPage() {
             type="number"
             min={1}
             placeholder="段号"
-            className="w-16 h-8 text-xs"
+            className="w-18 h-9 text-sm"
             value={commentParaIdx}
             onChange={(e) => setCommentParaIdx(e.target.value)}
           />
           <Input
             placeholder="输入审校修改意见..."
-            className="flex-1 h-8 text-xs"
+            className="flex-1 h-9 text-sm"
             value={commentText}
             onChange={(e) => setCommentText(e.target.value)}
             onKeyDown={(e) => {
@@ -745,7 +745,7 @@ export function SubmissionsPage() {
         </div>
         <Button
           size="sm"
-          className="w-full h-7 text-xs"
+          className="w-full h-8 text-sm"
           onClick={() => addCommentMutation.mutate()}
           disabled={!commentText.trim() || addCommentMutation.isPending}
         >
@@ -758,14 +758,14 @@ export function SubmissionsPage() {
           <div
             key={c.id}
             className={cn(
-              "rounded-lg border border-border p-2.5 text-xs space-y-1.5 bg-background/60",
+              "rounded-lg border border-border p-3 text-sm space-y-1.5 bg-background/60",
               c.is_resolved && "opacity-60"
             )}
           >
             <div className="flex items-center justify-between gap-1">
               <div className="flex items-center gap-1.5 min-w-0">
                 {c.paragraph_index && (
-                  <Badge variant="outline" className="font-mono text-[10px] px-1.5 py-0">
+                  <Badge variant="outline" className="font-mono text-xs px-1.5 py-0">
                     P{c.paragraph_index}
                   </Badge>
                 )}
@@ -774,13 +774,13 @@ export function SubmissionsPage() {
               <button
                 type="button"
                 onClick={() => toggleCommentMutation.mutate(c.id)}
-                className="text-[10px] text-primary hover:underline cursor-pointer shrink-0"
+                className="text-xs text-primary hover:underline cursor-pointer shrink-0"
               >
                 {c.is_resolved ? "已销项 ✓" : "标为已处理"}
               </button>
             </div>
             {c.quote_text && (
-              <div className="border-l-2 border-primary/50 pl-2 text-[11px] text-muted-foreground italic line-clamp-2">
+              <div className="border-l-2 border-primary/50 pl-2 text-xs text-muted-foreground italic line-clamp-2">
                 {c.quote_text}
               </div>
             )}
@@ -788,7 +788,7 @@ export function SubmissionsPage() {
           </div>
         ))}
         {latestComments.length === 0 && (
-          <div className="py-10 text-center text-[11px] text-muted-foreground">
+          <div className="py-10 text-center text-xs text-muted-foreground">
             暂无段落批注，划选正文可快速引用原文。
           </div>
         )}
@@ -816,25 +816,25 @@ export function SubmissionsPage() {
                 if (isMobile) setMobileView("list");
               }}
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-full px-2.5 sm:px-3 py-1 text-xs font-medium transition-colors cursor-pointer shrink-0",
+                "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm font-medium transition-colors cursor-pointer shrink-0",
                 statusFilter === item.k
                   ? "bg-primary text-primary-foreground"
                   : "bg-secondary/70 text-muted-foreground hover:text-foreground"
               )}
             >
               <span>{item.label}</span>
-              <span className="font-mono text-[10px] opacity-80">{countByStatus(item.k)}</span>
+              <span className="font-mono text-xs opacity-80">{countByStatus(item.k)}</span>
             </button>
           ))}
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {isEditor && (
-            <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => setInviteOpen(true)}>
+            <Button variant="outline" size="sm" className="h-8 text-sm" onClick={() => setInviteOpen(true)}>
               <Link2 className="h-3.5 w-3.5" /> 约稿链接
             </Button>
           )}
-          <Button size="sm" className="h-8 text-xs" onClick={() => setCreateOpen(true)}>
+          <Button size="sm" className="h-8 text-sm" onClick={() => setCreateOpen(true)}>
             <Plus className="h-3.5 w-3.5" /> 上传文稿
           </Button>
         </div>
@@ -847,8 +847,8 @@ export function SubmissionsPage() {
             <div className="mx-auto h-12 w-12 rounded-xl bg-primary/10 text-primary flex items-center justify-center">
               <FileText className="h-6 w-6" />
             </div>
-            <h2 className="font-editorial text-xl font-bold">当前刊物文稿池为空</h2>
-            <p className="text-xs text-muted-foreground leading-relaxed">
+            <h2 className="font-editorial text-2xl font-bold">当前刊物文稿池为空</h2>
+            <p className="text-sm text-muted-foreground leading-relaxed">
               可直接上传内部作者的 `.docx` / `.md` 文稿与高清原图，或一键生成外部作者免登约稿链接（支持收稿与退修续传）。
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
@@ -876,16 +876,16 @@ export function SubmissionsPage() {
               <button
                 type="button"
                 onClick={() => setMobileView("list")}
-                className="inline-flex items-center gap-1 text-xs font-medium text-primary cursor-pointer"
+                className="inline-flex items-center gap-1 text-sm font-medium text-primary cursor-pointer"
               >
-                <ArrowLeft className="h-3.5 w-3.5" /> 返回列表
+                <ArrowLeft className="h-4 w-4" /> 返回列表
               </button>
               <div className="inline-flex rounded-md border border-border bg-card p-0.5">
                 <button
                   type="button"
                   onClick={() => setMobileDetailTab("content")}
                   className={cn(
-                    "px-2.5 py-0.5 text-xs rounded font-medium cursor-pointer",
+                    "px-2.5 py-1 text-xs rounded font-medium cursor-pointer",
                     mobileDetailTab === "content"
                       ? "bg-primary text-primary-foreground"
                       : "text-muted-foreground"
@@ -897,7 +897,7 @@ export function SubmissionsPage() {
                   type="button"
                   onClick={() => setMobileDetailTab("comments")}
                   className={cn(
-                    "px-2.5 py-0.5 text-xs rounded font-medium cursor-pointer",
+                    "px-2.5 py-1 text-xs rounded font-medium cursor-pointer",
                     mobileDetailTab === "comments"
                       ? "bg-primary text-primary-foreground"
                       : "text-muted-foreground"
@@ -981,7 +981,7 @@ export function SubmissionsPage() {
                 </ResizablePanelGroup>
               </div>
             ) : (
-              <div className="flex-1 flex items-center justify-center text-xs text-muted-foreground">
+              <div className="flex-1 flex items-center justify-center text-sm text-muted-foreground">
                 请选择左侧稿件开始三审校对
               </div>
             )}
@@ -1117,16 +1117,16 @@ export function SubmissionsPage() {
             {(invitesQuery.data ?? []).map((inv) => (
               <div
                 key={inv.id}
-                className="rounded-lg border border-border p-2.5 flex items-center justify-between gap-2 text-xs"
+                className="rounded-lg border border-border p-2.5 flex items-center justify-between gap-2 text-sm"
               >
                 <div className="min-w-0">
                   <div className="font-medium truncate">
                     {inv.invitee_name || "未命名约稿"} · {inv.target_section || "不限栏目"}
                   </div>
-                  <div className="font-mono text-[10px] text-muted-foreground truncate">
+                  <div className="font-mono text-xs text-muted-foreground truncate">
                     {inv.invite_url}
                   </div>
-                  <div className="text-[10px] text-muted-foreground">
+                  <div className="text-xs text-muted-foreground">
                     已用 {inv.used_count}/{inv.max_uses} · 过期 {formatDateTime(inv.expires_at)}
                   </div>
                 </div>

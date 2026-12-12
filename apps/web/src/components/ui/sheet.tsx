@@ -148,7 +148,7 @@ export function SheetTitle({
 }: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Title>) {
   return (
     <DialogPrimitive.Title
-      className={cn("text-base font-bold font-editorial tracking-tight", className)}
+      className={cn("text-lg font-bold font-editorial tracking-tight", className)}
       {...props}
     />
   );
@@ -160,7 +160,7 @@ export function SheetDescription({
 }: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Description>) {
   return (
     <DialogPrimitive.Description
-      className={cn("text-xs text-muted-foreground", className)}
+      className={cn("text-sm text-muted-foreground", className)}
       {...props}
     />
   );

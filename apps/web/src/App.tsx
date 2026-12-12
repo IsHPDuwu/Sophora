@@ -73,7 +73,7 @@ export function App() {
           <div className="mx-auto h-10 w-10 rounded-xl bg-primary text-primary-foreground flex items-center justify-center font-editorial text-lg font-bold animate-pulse">
             槐
           </div>
-          <div className="text-xs text-muted-foreground">正在连接槐序工作台...</div>
+          <div className="text-sm text-muted-foreground">正在连接槐序工作台...</div>
         </div>
       </div>
     );

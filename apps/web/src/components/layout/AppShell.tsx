@@ -391,14 +391,14 @@ export function AppShell() {
             <DropdownMenu.Trigger asChild>
               <button
                 type="button"
-                className="inline-flex items-center gap-1 sm:gap-1.5 rounded-md border border-border bg-background px-2 sm:px-2.5 py-1 text-xs hover:bg-secondary/70 transition-colors cursor-pointer min-w-0 max-w-[44%] sm:max-w-[260px]"
+                className="inline-flex items-center gap-1 sm:gap-1.5 rounded-md border border-border bg-background px-2 sm:px-2.5 py-1 text-sm hover:bg-secondary/70 transition-colors cursor-pointer min-w-0 max-w-[44%] sm:max-w-[280px]"
                 title="切换刊物工作空间"
               >
                 <span className="font-editorial font-bold text-foreground truncate">
                   {activePub ? activePub.publication_name : "未选择刊物"}
                 </span>
                 {activePubRoleSummary && (
-                  <span className="hidden md:inline-block rounded bg-primary/10 text-primary px-1.5 py-0 text-[10px] font-medium truncate max-w-[110px]">
+                  <span className="hidden md:inline-block rounded bg-primary/10 text-primary px-1.5 py-0.5 text-xs font-medium leading-none truncate max-w-[120px]">
                     {activePubRoleSummary}
                   </span>
                 )}
@@ -409,9 +409,9 @@ export function AppShell() {
               <DropdownMenu.Content
                 align="start"
                 sideOffset={6}
-                className="z-50 w-64 rounded-xl border border-border bg-popover p-1.5 shadow-xl"
+                className="z-50 w-68 rounded-xl border border-border bg-popover p-1.5 shadow-xl"
               >
-                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                <div className="px-2 py-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                   切换刊物工作空间
                 </div>
                 {memberships.length > 0 ? (
@@ -422,30 +422,30 @@ export function AppShell() {
                         setActivePublicationId(m.publication_id);
                         queryClient.invalidateQueries();
                       }}
-                      className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs outline-none hover:bg-accent cursor-pointer"
+                      className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-sm outline-none hover:bg-accent cursor-pointer"
                     >
                       <div className="min-w-0">
                         <div className="font-medium truncate">{m.publication_name}</div>
-                        <div className="text-[10px] text-muted-foreground truncate">
+                        <div className="text-xs text-muted-foreground truncate">
                           {m.roles.map((r) => ROLE_LABELS[r] ?? r).join(" · ") || "成员"}
                         </div>
                       </div>
                       {m.publication_id === activePublicationId && (
-                        <Check className="h-3.5 w-3.5 text-primary shrink-0" />
+                        <Check className="h-4 w-4 text-primary shrink-0" />
                       )}
                     </DropdownMenu.Item>
                   ))
                 ) : (
-                  <div className="px-2 py-2 text-xs text-muted-foreground">暂无已加入刊物</div>
+                  <div className="px-2 py-2 text-sm text-muted-foreground">暂无已加入刊物</div>
                 )}
                 {isSuper && (
                   <>
                     <DropdownMenu.Separator className="my-1 h-px bg-border" />
                     <DropdownMenu.Item
                       onSelect={() => setCreatePubOpen(true)}
-                      className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs font-medium text-primary outline-none hover:bg-accent cursor-pointer"
+                      className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm font-medium text-primary outline-none hover:bg-accent cursor-pointer"
                     >
-                      <Plus className="h-3.5 w-3.5" /> 新建刊物
+                      <Plus className="h-4 w-4" /> 新建刊物
                     </DropdownMenu.Item>
                   </>
                 )}
@@ -461,7 +461,7 @@ export function AppShell() {
               <DropdownMenu.Trigger asChild>
                 <button
                   type="button"
-                  className="inline-flex items-center gap-1 sm:gap-1.5 rounded-md border border-border bg-background px-2 sm:px-2.5 py-1 text-xs font-medium hover:bg-secondary/70 transition-colors cursor-pointer min-w-0 max-w-[48%] sm:max-w-[290px]"
+                  className="inline-flex items-center gap-1 sm:gap-1.5 rounded-md border border-border bg-background px-2 sm:px-2.5 py-1 text-sm font-medium hover:bg-secondary/70 transition-colors cursor-pointer min-w-0 max-w-[48%] sm:max-w-[320px]"
                   title="切换当前在编刊期"
                 >
                   <span className="truncate font-semibold">
@@ -474,7 +474,7 @@ export function AppShell() {
                   {activeIssue && (
                     <span
                       className={cn(
-                        "hidden sm:inline-block rounded px-1.5 py-0 text-[10px] shrink-0",
+                        "hidden sm:inline-block rounded px-1.5 py-0.5 text-xs leading-none shrink-0",
                         (
                           ISSUE_STATUS_LABELS[activeIssue.status] ??
                           ISSUE_STATUS_LABELS.planning
@@ -496,9 +496,9 @@ export function AppShell() {
                 <DropdownMenu.Content
                   align="start"
                   sideOffset={6}
-                  className="z-50 w-72 rounded-xl border border-border bg-popover p-1.5 shadow-xl"
+                  className="z-50 w-80 rounded-xl border border-border bg-popover p-1.5 shadow-xl"
                 >
-                  <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  <div className="px-2 py-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                     当前刊期上下文
                   </div>
                   {(issuesQuery.data ?? []).map((iss) => {
@@ -511,28 +511,28 @@ export function AppShell() {
                           queryClient.invalidateQueries({ queryKey: ["issue-slots"] });
                           queryClient.invalidateQueries({ queryKey: ["issue-dashboard"] });
                         }}
-                        className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs outline-none hover:bg-accent cursor-pointer"
+                        className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-sm outline-none hover:bg-accent cursor-pointer"
                       >
                         <div className="min-w-0">
                           <div className="font-medium truncate flex items-center gap-1.5">
                             <span>{iss.name}</span>
-                            <span className="font-mono text-[10px] text-muted-foreground">
+                            <span className="font-mono text-xs text-muted-foreground">
                               {iss.issue_code}
                             </span>
                           </div>
-                          <div className="text-[10px] font-mono text-muted-foreground">
+                          <div className="text-xs font-mono text-muted-foreground">
                             {iss.page_width_mm}×{iss.page_height_mm}mm · {iss.total_inner_pages}P ·{" "}
                             {st.label}
                           </div>
                         </div>
                         {iss.id === activeIssueId && (
-                          <Check className="h-3.5 w-3.5 text-primary shrink-0" />
+                          <Check className="h-4 w-4 text-primary shrink-0" />
                         )}
                       </DropdownMenu.Item>
                     );
                   })}
                   {(issuesQuery.data ?? []).length === 0 && (
-                    <div className="px-2 py-2.5 text-xs text-muted-foreground">
+                    <div className="px-2 py-2.5 text-sm text-muted-foreground">
                       当前刊物尚未规划刊期
                     </div>
                   )}
@@ -541,9 +541,9 @@ export function AppShell() {
                       <DropdownMenu.Separator className="my-1 h-px bg-border" />
                       <DropdownMenu.Item
                         onSelect={() => setCreateIssueModalOpen(true)}
-                        className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs font-medium text-primary outline-none hover:bg-accent cursor-pointer"
+                        className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm font-medium text-primary outline-none hover:bg-accent cursor-pointer"
                       >
-                        <Plus className="h-3.5 w-3.5" /> 新建刊期
+                        <Plus className="h-4 w-4" /> 新建刊期
                       </DropdownMenu.Item>
                     </>
                   )}
@@ -558,13 +558,13 @@ export function AppShell() {
           <button
             type="button"
             onClick={() => setCommandPaletteOpen(true)}
-            className="inline-flex items-center gap-2 h-8 rounded-lg border border-border bg-background/80 px-2 sm:px-2.5 text-xs text-muted-foreground hover:text-foreground hover:bg-secondary/60 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-2 h-8 rounded-lg border border-border bg-background/80 px-2 sm:px-2.5 text-sm text-muted-foreground hover:text-foreground hover:bg-secondary/60 transition-colors cursor-pointer"
             title="全局搜索与快捷指令 (⌘K)"
           >
             <Search className="h-3.5 w-3.5" />
             <span className="hidden lg:inline">搜索文章 / 坑位 / 快捷指令</span>
-            <kbd className="hidden sm:inline-flex items-center gap-0.5 rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[10px]">
-              <Command className="h-2.5 w-2.5" />K
+            <kbd className="hidden sm:inline-flex items-center gap-0.5 rounded border border-border bg-card px-1.5 py-0.5 font-mono text-xs leading-none">
+              <Command className="h-3 w-3" />K
             </kbd>
           </button>
 
@@ -579,7 +579,7 @@ export function AppShell() {
                   style={{ width: `${approvalPct}%` }}
                 />
               </div>
-              <span className="text-[11px] text-muted-foreground">
+              <span className="text-xs text-muted-foreground">
                 {activeIssue.approved_slot_count}/{activeIssue.slot_count} ({approvalPct}%)
               </span>
             </div>
@@ -644,8 +644,8 @@ export function AppShell() {
                       槐
                     </div>
                     <div className="min-w-0">
-                      <div className="font-editorial font-bold text-sm leading-tight">槐序</div>
-                      <div className="text-[10px] font-mono text-muted-foreground leading-tight">
+                      <div className="font-editorial font-bold text-base leading-tight">槐序</div>
+                      <div className="text-xs font-mono text-muted-foreground leading-tight">
                         Sophora Press
                       </div>
                     </div>
@@ -667,8 +667,8 @@ export function AppShell() {
                       const GroupIcon = group.icon;
                       return (
                         <div key={group.key} className="space-y-1">
-                          <div className="px-2 flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-muted-foreground/85">
-                            <GroupIcon className="h-3 w-3 shrink-0" />
+                          <div className="px-2 flex items-center gap-1.5 text-xs font-semibold tracking-wider text-muted-foreground/85">
+                            <GroupIcon className="h-3.5 w-3.5 shrink-0" />
                             <span>{group.title}</span>
                           </div>
                           <div className="space-y-0.5">
@@ -695,7 +695,7 @@ export function AppShell() {
                                   {item.badgeText && (
                                     <span
                                       className={cn(
-                                        "shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-mono leading-none",
+                                        "shrink-0 rounded-full px-2 py-0.5 text-xs font-mono leading-none",
                                         item.badgeVariant === "warning"
                                           ? "bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300"
                                           : "bg-primary/15 text-primary"
@@ -715,12 +715,12 @@ export function AppShell() {
 
                 <div className="h-14 px-3 border-t border-border flex items-center justify-between gap-2 shrink-0">
                   <div className="flex items-center gap-2 min-w-0">
-                    <div className="h-8 w-8 rounded-full bg-primary/15 text-primary font-semibold text-xs flex items-center justify-center shrink-0">
+                    <div className="h-8 w-8 rounded-full bg-primary/15 text-primary font-semibold text-sm flex items-center justify-center shrink-0">
                       {getInitials(user?.display_name)}
                     </div>
                     <div className="min-w-0">
-                      <div className="text-xs font-medium truncate">{user?.display_name}</div>
-                      <div className="text-[10px] text-muted-foreground truncate">
+                      <div className="text-sm font-medium truncate">{user?.display_name}</div>
+                      <div className="text-xs text-muted-foreground truncate">
                         {isSuper ? "超级管理员" : `@${user?.username}`}
                       </div>
                     </div>
@@ -793,10 +793,10 @@ export function AppShell() {
               </div>
               {!sidebarCollapsed && (
                 <div className="min-w-0">
-                  <div className="font-editorial font-bold text-sm truncate leading-tight">
+                  <div className="font-editorial font-bold text-base truncate leading-tight">
                     槐序
                   </div>
-                  <div className="text-[10px] font-mono text-muted-foreground truncate leading-tight">
+                  <div className="text-xs font-mono text-muted-foreground truncate leading-tight">
                     Sophora Press
                   </div>
                 </div>
@@ -810,7 +810,7 @@ export function AppShell() {
                 onClick={toggleSidebar}
                 title="折叠侧边栏为极简图标条"
               >
-                <PanelLeftClose className="h-3.5 w-3.5" />
+                <PanelLeftClose className="h-4 w-4" />
               </Button>
             )}
           </div>
@@ -831,8 +831,8 @@ export function AppShell() {
                     {sidebarCollapsed ? (
                       gIdx > 0 && <div className="mx-2 my-1.5 h-px bg-border/80" />
                     ) : (
-                      <div className="px-2 flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-muted-foreground/85 truncate">
-                        <GroupIcon className="h-3 w-3 shrink-0" />
+                      <div className="px-2 flex items-center gap-1.5 text-xs font-semibold tracking-wider text-muted-foreground/85 truncate">
+                        <GroupIcon className="h-3.5 w-3.5 shrink-0" />
                         <span className="truncate">{group.title}</span>
                       </div>
                     )}
@@ -852,7 +852,7 @@ export function AppShell() {
                             }
                             className={({ isActive }) =>
                               cn(
-                                "relative flex items-center rounded-lg text-[13px] font-medium transition-colors",
+                                "relative flex items-center rounded-lg text-sm font-medium transition-colors",
                                 sidebarCollapsed
                                   ? "justify-center h-9 w-9 mx-auto"
                                   : "justify-between gap-2 px-2.5 py-1.5",
@@ -872,13 +872,13 @@ export function AppShell() {
                             ) : (
                               <>
                                 <span className="flex items-center gap-2 min-w-0">
-                                  <ItemIcon className="h-3.5 w-3.5 shrink-0" />
+                                  <ItemIcon className="h-4 w-4 shrink-0" />
                                   <span className="truncate">{item.label}</span>
                                 </span>
                                 {item.badgeText && (
                                   <span
                                     className={cn(
-                                      "shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-mono leading-none",
+                                      "shrink-0 rounded-full px-1.5 py-0.5 text-xs font-mono leading-none",
                                       item.badgeVariant === "warning"
                                         ? "bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300"
                                         : "bg-primary/15 text-primary"
@@ -904,7 +904,7 @@ export function AppShell() {
               "shrink-0 border-t border-border",
               sidebarCollapsed
                 ? "py-2 px-1 flex flex-col items-center gap-1"
-                : "h-12 px-2.5 flex items-center justify-between gap-1.5"
+                : "h-14 px-2.5 flex items-center justify-between gap-1.5"
             )}
           >
             {sidebarCollapsed ? (
@@ -914,7 +914,7 @@ export function AppShell() {
                     <button
                       type="button"
                       title={`${user?.display_name ?? "账户"} — 点击管理账户`}
-                      className="h-8 w-8 rounded-full bg-primary/15 text-primary font-semibold text-xs flex items-center justify-center hover:ring-2 hover:ring-primary/40 cursor-pointer"
+                      className="h-8 w-8 rounded-full bg-primary/15 text-primary font-semibold text-sm flex items-center justify-center hover:ring-2 hover:ring-primary/40 cursor-pointer"
                     >
                       {getInitials(user?.display_name)}
                     </button>
@@ -924,37 +924,37 @@ export function AppShell() {
                       side="right"
                       align="end"
                       sideOffset={8}
-                      className="z-50 w-48 rounded-xl border border-border bg-popover p-1.5 shadow-xl"
+                      className="z-50 w-52 rounded-xl border border-border bg-popover p-1.5 shadow-xl"
                     >
                       <div className="px-2 py-1.5 border-b border-border mb-1">
-                        <div className="text-xs font-semibold truncate">{user?.display_name}</div>
-                        <div className="text-[10px] text-muted-foreground truncate">
+                        <div className="text-sm font-semibold truncate">{user?.display_name}</div>
+                        <div className="text-xs text-muted-foreground truncate">
                           {isSuper ? "超级管理员" : `@${user?.username}`}
                         </div>
                       </div>
                       <DropdownMenu.Item
                         onSelect={toggleTheme}
-                        className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs outline-none hover:bg-accent cursor-pointer"
+                        className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm outline-none hover:bg-accent cursor-pointer"
                       >
                         {theme === "dark" ? (
-                          <Sun className="h-3.5 w-3.5" />
+                          <Sun className="h-4 w-4" />
                         ) : (
-                          <Moon className="h-3.5 w-3.5" />
+                          <Moon className="h-4 w-4" />
                         )}
                         切换暗黑 / 纸感主题
                       </DropdownMenu.Item>
                       <DropdownMenu.Item
                         onSelect={() => setPwdOpen(true)}
-                        className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs outline-none hover:bg-accent cursor-pointer"
+                        className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm outline-none hover:bg-accent cursor-pointer"
                       >
-                        <KeyRound className="h-3.5 w-3.5" /> 修改密码
+                        <KeyRound className="h-4 w-4" /> 修改密码
                       </DropdownMenu.Item>
                       <DropdownMenu.Separator className="my-1 h-px bg-border" />
                       <DropdownMenu.Item
                         onSelect={handleLogout}
-                        className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-destructive outline-none hover:bg-destructive/10 cursor-pointer"
+                        className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-destructive outline-none hover:bg-destructive/10 cursor-pointer"
                       >
-                        <LogOut className="h-3.5 w-3.5" /> 退出登录
+                        <LogOut className="h-4 w-4" /> 退出登录
                       </DropdownMenu.Item>
                     </DropdownMenu.Content>
                   </DropdownMenu.Portal>
@@ -966,20 +966,20 @@ export function AppShell() {
                   onClick={toggleSidebar}
                   title="展开侧边栏"
                 >
-                  <PanelLeftOpen className="h-3.5 w-3.5" />
+                  <PanelLeftOpen className="h-4 w-4" />
                 </Button>
               </>
             ) : (
               <>
                 <div className="flex items-center gap-2 min-w-0">
-                  <div className="h-7 w-7 rounded-full bg-primary/15 text-primary font-semibold text-xs flex items-center justify-center shrink-0">
+                  <div className="h-8 w-8 rounded-full bg-primary/15 text-primary font-semibold text-sm flex items-center justify-center shrink-0">
                     {getInitials(user?.display_name)}
                   </div>
                   <div className="min-w-0">
-                    <div className="text-xs font-medium truncate leading-tight">
+                    <div className="text-sm font-medium truncate leading-tight">
                       {user?.display_name}
                     </div>
-                    <div className="text-[10px] text-muted-foreground truncate">
+                    <div className="text-xs text-muted-foreground truncate">
                       {isSuper ? "超级管理员" : `@${user?.username}`}
                     </div>
                   </div>

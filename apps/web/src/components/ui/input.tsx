@@ -35,7 +35,7 @@ Textarea.displayName = "Textarea";
 export function Label({ className, ...props }: React.LabelHTMLAttributes<HTMLLabelElement>) {
   return (
     <label
-      className={cn("text-xs font-medium text-foreground/90 leading-none block mb-1.5", className)}
+      className={cn("text-sm font-medium text-foreground/90 leading-none block mb-1.5", className)}
       {...props}
     />
   );
