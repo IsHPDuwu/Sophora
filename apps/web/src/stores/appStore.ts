@@ -11,6 +11,10 @@ interface AppState {
   activeIssueId: string | null;
   theme: "light" | "dark";
 
+  // Global Shell UI state
+  commandPaletteOpen: boolean;
+  createIssueModalOpen: boolean;
+
   // Viewer local state
   viewerZoom: number;
   viewerTool: "pan" | "annotate";
@@ -23,6 +27,8 @@ interface AppState {
   clearAuth: () => void;
   setActivePublicationId: (id: string | null) => void;
   setActiveIssueId: (id: string | null) => void;
+  setCommandPaletteOpen: (open: boolean) => void;
+  setCreateIssueModalOpen: (open: boolean) => void;
   toggleTheme: () => void;
   setViewerZoom: (zoom: number) => void;
   setViewerTool: (tool: "pan" | "annotate") => void;
@@ -39,6 +45,9 @@ export const useAppStore = create<AppState>()(
       activePublicationId: null,
       activeIssueId: null,
       theme: "light",
+
+      commandPaletteOpen: false,
+      createIssueModalOpen: false,
 
       viewerZoom: 1.0,
       viewerTool: "pan",
@@ -74,6 +83,8 @@ export const useAppStore = create<AppState>()(
 
       setActivePublicationId: (id) => set({ activePublicationId: id, activeIssueId: null }),
       setActiveIssueId: (id) => set({ activeIssueId: id }),
+      setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
+      setCreateIssueModalOpen: (createIssueModalOpen) => set({ createIssueModalOpen }),
 
       toggleTheme: () => {
         const next = get().theme === "light" ? "dark" : "light";

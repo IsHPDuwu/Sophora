@@ -115,3 +115,131 @@ export const ASSET_CATEGORY_LABELS: Record<string, string> = {
   font_pack: "授权字体包",
   graphic_element: "视觉装饰元素",
 };
+
+export const ISSUE_STATUS_LABELS: Record<string, { label: string; className: string }> = {
+  planning: {
+    label: "筹划排期",
+    className: "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300",
+  },
+  in_production: {
+    label: "排版审校中",
+    className: "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300",
+  },
+  ready_to_publish: {
+    label: "待合刊签发",
+    className: "bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-300",
+  },
+  archived: {
+    label: "已成刊归档",
+    className: "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300",
+  },
+};
+
+export function getInitials(name: string | null | undefined): string {
+  if (!name) return "?";
+  const trimmed = name.trim();
+  if (!trimmed) return "?";
+  return trimmed.slice(0, 1).toUpperCase();
+}
+
+export function formatSlotPageRange(slot: {
+  slot_type: string;
+  cover_position?: string | null;
+  computed_start_page?: number | null;
+  expected_pages: number;
+}): string {
+  if (slot.slot_type === "cover") {
+    return slot.cover_position === "FULL_SPREAD"
+      ? "C1~C4 跨页"
+      : slot.cover_position || "外封";
+  }
+  if (!slot.computed_start_page) return "不计码";
+  if (slot.expected_pages <= 1) return `P${slot.computed_start_page}`;
+  return `P${slot.computed_start_page}–P${slot.computed_start_page + slot.expected_pages - 1}`;
+}
+
+export function getSlotPipelineStage(slot: {
+  slot_type: string;
+  status: string;
+  submission_id?: string | null;
+  submission_status?: string | null;
+  submission_has_bundle?: boolean;
+  preflight_error_count?: number;
+  open_annotations_count?: number;
+  fixed_annotations_count?: number;
+  latest_delivery?: unknown;
+}): { label: string; dotClass: string; badgeClass: string } {
+  if (slot.status === "approved") {
+    return {
+      label: "双审过关 · 可合刊",
+      dotClass: "bg-emerald-600",
+      badgeClass:
+        "bg-emerald-50 text-emerald-800 border border-emerald-200/80 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-900",
+    };
+  }
+  if (slot.status === "preflight_running") {
+    return {
+      label: "沙箱体检中...",
+      dotClass: "bg-sky-500 animate-pulse",
+      badgeClass:
+        "bg-sky-50 text-sky-800 border border-sky-200/80 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-900",
+    };
+  }
+  if (slot.status === "preflight_failed") {
+    const errs = slot.preflight_error_count ?? 0;
+    return {
+      label: errs > 0 ? `沙箱体检拦截 (${errs}条报错)` : "沙箱体检拦截",
+      dotClass: "bg-red-600",
+      badgeClass:
+        "bg-red-50 text-red-800 border border-red-200/80 dark:bg-red-950/40 dark:text-red-300 dark:border-red-900",
+    };
+  }
+  if (slot.status === "in_proofreading" || slot.status === "layout_revision") {
+    const open = slot.open_annotations_count ?? 0;
+    const fixed = slot.fixed_annotations_count ?? 0;
+    const suffix =
+      open > 0
+        ? ` (${open}条待销批注)`
+        : fixed > 0
+          ? ` (${fixed}条待核验)`
+          : "";
+    return {
+      label: `二校审读中${suffix}`,
+      dotClass: "bg-amber-500",
+      badgeClass:
+        "bg-amber-50 text-amber-800 border border-amber-200/80 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-900",
+    };
+  }
+  if (slot.slot_type === "article") {
+    if (!slot.submission_id) {
+      return {
+        label: "待配稿",
+        dotClass: "bg-zinc-400",
+        badgeClass:
+          "bg-zinc-100 text-zinc-700 border border-zinc-200/80 dark:bg-zinc-800 dark:text-zinc-300 dark:border-zinc-700",
+      };
+    }
+    if (slot.submission_status !== "text_locked") {
+      return {
+        label: "文稿审校中",
+        dotClass: "bg-blue-500",
+        badgeClass:
+          "bg-blue-50 text-blue-800 border border-blue-200/80 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-900",
+      };
+    }
+    return {
+      label: slot.submission_has_bundle ? "排版中（已出素材包）" : "排版中（文稿已定稿）",
+      dotClass: "bg-teal-600",
+      badgeClass:
+        "bg-teal-50 text-teal-800 border border-teal-200/80 dark:bg-teal-950/40 dark:text-teal-300 dark:border-teal-900",
+    };
+  }
+  return {
+    label: slot.status === "assigned" ? "排版中" : "待交稿",
+    dotClass: slot.status === "assigned" ? "bg-teal-600" : "bg-zinc-400",
+    badgeClass:
+      slot.status === "assigned"
+        ? "bg-teal-50 text-teal-800 border border-teal-200/80 dark:bg-teal-950/40 dark:text-teal-300 dark:border-teal-900"
+        : "bg-zinc-100 text-zinc-700 border border-zinc-200/80 dark:bg-zinc-800 dark:text-zinc-300 dark:border-zinc-700",
+  };
+}

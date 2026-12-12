@@ -93,7 +93,8 @@ export function App() {
               </ProtectedRoute>
             }
           >
-            <Route index element={<DashboardFlatplanPage />} />
+            <Route index element={<Navigate to="/flatplan" replace />} />
+            <Route path="flatplan" element={<DashboardFlatplanPage />} />
             <Route path="issues" element={<IssuesPage />} />
             <Route path="submissions" element={<SubmissionsPage />} />
             <Route path="preflight" element={<PreflightStudioPage />} />
