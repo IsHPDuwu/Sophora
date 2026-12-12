@@ -1,0 +1,45 @@
+# Sophora Press Caddy Configuration Reference
+# Active production blocks are deployed in /etc/caddy/Caddyfile
+
+sop.hpdnya.com {
+	log {
+		output file /var/log/caddy/sop.hpdnya.com.log {
+			roll_size 20MB
+		}
+		format json
+	}
+	tls IsHPDuwu@outlook.com
+	encode zstd gzip
+
+	handle /api/* {
+		reverse_proxy 127.0.0.1:8100
+	}
+
+	handle /openapi.json {
+		reverse_proxy 127.0.0.1:8100
+	}
+
+	handle {
+		root * /root/project/Sophora/apps/web/dist
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+storage.sop.hpdnya.com {
+	log {
+		output file /var/log/caddy/storage.sop.hpdnya.com.log {
+			roll_size 20MB
+		}
+		format json
+	}
+	tls IsHPDuwu@outlook.com
+
+	reverse_proxy 127.0.0.1:19000 {
+		header_up Host {http.request.host}
+		transport http {
+			read_timeout 300s
+			write_timeout 300s
+		}
+	}
+}
