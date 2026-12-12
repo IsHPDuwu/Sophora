@@ -36,20 +36,25 @@
 
 ### 1.3 文档处理、印刷印前与沙箱隔离组件
 
-* **PDF 几何坐标与图像提取**：**PyMuPDF (`fitz`)**（C 底层高速提取文本行/块 `bbox`、字号、字体嵌入信息、渲染高清 PNG 缩略图）。
+* **PDF 几何坐标与图像提取**：**PyMuPDF (`fitz`)**（C 底层高速提取文本行/块 `bbox`、字号、字体嵌入信息、页码占位符坐标与原色读取、渲染高清 PNG/WebP 缩略图）。
 
-* **无损合刊与印前 Box 操作（含单份 PDF 智能切片拼接）**：**pikepdf**（基于 QPDF，无损合并 PDF、操作 `TrimBox`/`BleedBox`、写入侧边栏书签 Outline，100% 保留 CMYK 色彩配置与矢量精度）。
+* **无损合刊与印前 Box 操作（含单份 PDF 智能切片拼接）**：**pikepdf**（基于 QPDF，无损合并 PDF、操作 `TrimBox`/`BleedBox`、解析与修改页面内容流、写入侧边栏书签 Outline，100% 保留 CMYK 色彩配置与矢量精度）。
   * **跨页文章“单份 PDF（`P1` 留空 + `P2` 条件过渡封面 + `P3` 起正文）”切片拼版规则**：
     * 针对开启 `p1_blank_p2_cond_cover` 交稿规范的正文坑位，美编统一交付一整份 A4 单页（含 `3mm` 出血）PDF，其中 `P1` 为占位空白页、`P2`（左页）为文章过渡封面、`P3~Pn` 为文章正文（`P3` 为右页起排，与 `P2` 形成天然跨页）；
     * 合刊拼版引擎执行时，**自动剥离丢弃 `P1` 空白占位页**，并根据前文累计页码的奇偶性自动判定是否保留 `P2` 过渡封面：若当前轮到页序需要补 1 页以对齐跨页奇偶方向，则截取 **`P2 ~ Pn`** 拼入全刊（保留过渡封面）；若奇偶方向已天然对齐、无需补页，则自动跳过 `P2`，直接截取 **`P3 ~ Pn`** 拼入全刊，并同步重算全刊页码与目录偏移。
 
-* **动态页码与自动目录生成（印前色彩与字体铁律）**：
+* **母版占位符（`{{PAGE}}`）原生内容流原色页码回填与自动目录生成（印前色彩与字体铁律）**：
 
-  * **组件选型**：**WeasyPrint**（HTML + CSS 渲染高精度目录页 PDF） + **ReportLab**（在指定坐标精准叠加全局连续页码与栏目眉题图层）。
+  * **组件选型**：**pikepdf**（解析并原地修改 PDF 内容流 `Tj`/`TJ` 文本指令，100% 保留原色彩与底图） + **PyMuPDF (`fitz`)**（读取占位符包围盒 `bbox` 与原文本色值） + **ReportLab**（缺字形异常情况下的同色兜底重绘） + **WeasyPrint**（HTML + CSS 渲染高精度目录页 PDF）。
 
-  * **字体挂载规范**：Linux 宿主机须在 `/usr/local/share/fonts/sophora/` 目录集中放置刊物授权的 `.ttf`/`.otf` 字体文件并执行 `fc-cache -fv`，确保 `WeasyPrint` 与 `ReportLab` 正确嵌入中文字体子集，杜绝缺字方块。
+  * **双层无损页码占位符替换机制（兼容黑底反白页码、彩色底图叠印与字体子集保护）**：
+    1. **官方母版预埋完整数字字形（全字符集微缩保留法）**：官方下发的 InDesign 母版页脚除可见的 `{{PAGE}}` / `{{SECTION}}` 占位文本框外，须在页脚旁预置一个 `0.1pt` 字号、0% 透明度（无填充无描边）的隐藏文本 `0123456789`，确保 InDesign 导出 PDF 时将页码字体的 `0~9` 完整矢量字形与 CMap 编码表嵌入字体子集；
+    2. **主路径 —— `pikepdf` 内容流直接原色原字体替换**：合刊引擎通过 `pikepdf` 扫描页面内容流中绘制 `{{PAGE}}` 的文本操作指令（`Tj`/`TJ`）。若该页属于外封或前置功能页（`suppress_page_number = TRUE`），直接从内容流中移除该文本绘制指令（完全不破坏下方黑底或满版图片，实现真正的“占页不印码”）；若属于正文页，则在**原封不动保留其前置颜色状态（无论是 CMYK `K100` 纯黑、黑底反白 `0 0 0 0 k`、专色还是透明度混合模式）、字体指令与变换矩阵**的前提下，直接将操作数替换为目标字体 CMap 编码下的真实连续物理页码（如 `04`、`05`）；
+    3. **兜底路径 —— 缺数字字形时继承原文本颜色原位重绘**：若个别非母版来稿的嵌入字体确实缺失 `0~9` 数字字形，则通过 `pikepdf` 移除原 `{{PAGE}}` 内容流指令后，读取 `PyMuPDF` 提取的原占位符文本色值（白字保持白色，黑字强制转为 CMYK `K100`）与基线坐标，调用 `ReportLab` 加载完整授权字体在原位同色重绘。
 
-  * **CMYK `K100` 纯单色黑铁律**：使用 `ReportLab` 注入全局页码、眉题及 `WeasyPrint` 生成目录文字时，**必须强制使用 CMYK 纯单色黑 `CMYKColor(0, 0, 0, 1)`（即 `K100`）**，严禁使用 RGB 默认黑色 `(0, 0, 0)`（防止转换为四色套印黑导致微字重影、被印厂拒收）。
+  * **字体挂载规范**：Linux 宿主机须在 `/usr/local/share/fonts/sophora/` 目录集中放置刊物授权的 `.ttf`/`.otf` 字体文件并执行 `fc-cache -fv`，确保 `WeasyPrint` 与兜底重绘器正确嵌入完整中文字体子集，杜绝缺字方块。
+
+  * **CMYK `K100` 纯单色黑铁律**：`WeasyPrint` 生成自动目录页及默认黑字重绘时，**必须强制使用 CMYK 纯单色黑 `CMYKColor(0, 0, 0, 1)`（即 `K100`）**，严禁使用 RGB 默认黑色 `(0, 0, 0)`（防止转换为四色套印黑导致微字重影、被印厂拒收）。
 
 * **电子传阅版压缩**：**Ghostscript (`gs`)** 命令行封装（重采样图片至 150 DPI 并裁剪出血位）。
 
@@ -103,7 +108,7 @@
 │   ┌───────────────────────────────────┐   ┌───────────────────────────────┴───────┐  │
 │   │ Celery Worker - Preflight/Sandbox │   │ Celery Worker - Assembly              │  │
 │   │ • PyMuPDF 提取元数据/缩略图         │   │ • pikepdf 无损合刊与书签              │  │
-│   │ • 拉起隔离沙箱容器执行校验脚本       │   │ • ReportLab (K100) / WeasyPrint       │  │
+│   │ • 拉起隔离沙箱容器执行校验脚本       │   │ • 内容流原色替换 {{PAGE}} 页码占位符    │  │
 │   └───────────────────────────────────┘   └───────────────────────────────────────┘  │
 └───────────────────────────────────────────────┬──────────────────────────────────────┘
                                                 │ 仅监听 queue_indesign (可选挂载)
@@ -336,7 +341,7 @@
 | `delivery_structure_mode` | `VARCHAR(32)` | DEFAULT 'standard' | 交稿结构规范：`standard`（标准直排） / `p1_blank_p2_cond_cover`（单份 PDF 中 `P1` 留空占位、`P2` 为左页条件过渡封面、`P3` 起右页跨页正文，合刊时按奇偶性自动丢弃 `P1` 并决定保留 `P2..Pn` 或仅取 `P3..Pn`） | 
 | `expected_pages` | `INT` | NOT NULL | 预计占页数（开启 `p1_blank_p2_cond_cover` 时指正文基础页数，若触发保留 `P2` 封面则实际自动 `+1P`） | 
 | `count_page_number` | `BOOLEAN` | DEFAULT TRUE | 是否计入内芯连续页码偏移（`cover` 恒为 `FALSE`，`front_matter` 为 `TRUE`） | 
-| `suppress_page_number` | `BOOLEAN` | DEFAULT FALSE | 合刊时是否隐藏页码水印（扉页/版权页设为 `TRUE` 占页不印码） | 
+| `suppress_page_number` | `BOOLEAN` | DEFAULT FALSE | 合刊时是否从内容流移除母版 `{{PAGE}}` 占位符不印页码（扉页/版权页设为 `TRUE` 占页不印码） | 
 | `include_in_toc` | `BOOLEAN` | DEFAULT TRUE | 是否自动提取进入全刊目录 | 
 | `submission_id` | `UUID` | FK -> `submissions.id`, NULL | 绑定的已定稿文稿 ID | 
 | `designer_id` | `UUID` | FK -> `users.id`, NULL | 负责排版的美编 | 
@@ -358,7 +363,7 @@
 | `source_file_key` | `VARCHAR(255)` | NOT NULL | 原始上传文件 MinIO 路径 | 
 | `normalized_pdf_key` | `VARCHAR(255)` | NULL | 标准化/InDesign 转换后的印刷 PDF 路径 | 
 | `thumbnails_meta` | `JSONB` | DEFAULT '[]' | 各页高清缩略图路径数组（供落版图墙展示） | 
-| `geometry_meta` | `JSONB` | NULL | `PyMuPDF` 提取的文本行/块坐标、图片坐标与 DPI 结构化数据（供沙箱复用） | 
+| `geometry_meta` | `JSONB` | NULL | `PyMuPDF` 提取的文本行/块坐标、图片坐标与 DPI 结构化数据（含 `{{PAGE}}` 页码占位符包围盒及原文本色值，供沙箱与合刊回填复用） | 
 | `preflight_report` | `JSONB` | NULL | 沙箱体检报告数组：`[{"rule_code": "...", "level": "ERROR", "page": 2, "bbox": [...], "message": "...", "suggestion": "..."}]` | 
 | `preflight_passed` | `BOOLEAN` | DEFAULT FALSE | 是否零 `ERROR` 通过机器体检 | 
 | `uploaded_by` | `UUID` | FK -> `users.id` | 上传美编 | 
@@ -388,7 +393,7 @@
 | `issue_id` | `UUID` | FK -> `issues.id` | 所属刊期 | 
 | `version_label` | `VARCHAR(64)` | NOT NULL | 版本标签（如“一校清样合刊”、“最终印厂定稿”） | 
 | `cover_print_pdf_key` | `VARCHAR(255)` | NULL | 独立跨页外封印刷级 PDF（含书脊与出血） | 
-| `inner_print_pdf_key` | `VARCHAR(255)` | NOT NULL | 内芯印刷级 PDF（保留 3mm 出血、CMYK、已注入页码与目录） | 
+| `inner_print_pdf_key` | `VARCHAR(255)` | NOT NULL | 内芯印刷级 PDF（保留 3mm 出血、CMYK、已替换母版页码占位符与生成目录） | 
 | `digital_reader_pdf_key` | `VARCHAR(255)` | NOT NULL | 电子传阅一体化 PDF（含 `C1~C4`、裁出血、150dpi 压缩与书签） | 
 | `toc_snapshot` | `JSONB` | NOT NULL | 导出时刻的全刊目录与页码快照 | 
 | `created_by` | `UUID` | FK -> `users.id` | 触发合成的主编 | 
