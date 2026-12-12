@@ -1,0 +1,127 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --font-serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
+  --font-sans: "Inter", "PingFang SC", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+:root {
+  --background: #faf8f4;
+  --foreground: #1c1917;
+  --card: #ffffff;
+  --card-foreground: #1c1917;
+  --popover: #ffffff;
+  --popover-foreground: #1c1917;
+  --primary: #1f5e4b;
+  --primary-foreground: #faf8f4;
+  --secondary: #f2ede4;
+  --secondary-foreground: #292524;
+  --muted: #f3efe8;
+  --muted-foreground: #6b655d;
+  --accent: #e8f1ed;
+  --accent-foreground: #164436;
+  --destructive: #c23b2b;
+  --destructive-foreground: #ffffff;
+  --border: #e7e1d6;
+  --input: #dfd8cb;
+  --ring: #1f5e4b;
+  --radius: 0.625rem;
+}
+
+.dark {
+  --background: #121110;
+  --foreground: #f4f0e8;
+  --card: #1b1917;
+  --card-foreground: #f4f0e8;
+  --popover: #1b1917;
+  --popover-foreground: #f4f0e8;
+  --primary: #34a07e;
+  --primary-foreground: #0c1713;
+  --secondary: #262320;
+  --secondary-foreground: #ece6db;
+  --muted: #221f1c;
+  --muted-foreground: #9f988d;
+  --accent: #1d352d;
+  --accent-foreground: #8be0c2;
+  --destructive: #e05242;
+  --destructive-foreground: #ffffff;
+  --border: #2e2a26;
+  --input: #36312c;
+  --ring: #34a07e;
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+  body {
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+  }
+}
+
+.font-editorial {
+  font-family: var(--font-serif);
+}
+
+/* Subtle paper grid background for the digital flatplan & viewer workspace */
+.flatplan-grid {
+  background-image: radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--border) 70%, transparent) 1px, transparent 0);
+  background-size: 20px 20px;
+}
+
+/* Tiptap editor clean editorial prose styling */
+.ProseMirror {
+  outline: none;
+  min-height: 280px;
+  line-height: 1.85;
+  font-size: 15px;
+}
+.ProseMirror h1 {
+  font-family: var(--font-serif);
+  font-size: 1.5rem;
+  font-weight: 700;
+  margin: 0.75rem 0 0.5rem;
+}
+.ProseMirror h2 {
+  font-family: var(--font-serif);
+  font-size: 1.25rem;
+  font-weight: 600;
+  margin: 0.75rem 0 0.4rem;
+}
+.ProseMirror p {
+  margin: 0.5rem 0;
+}
+.ProseMirror blockquote {
+  border-left: 3px solid var(--primary);
+  padding-left: 1rem;
+  color: var(--muted-foreground);
+  margin: 0.75rem 0;
+}
