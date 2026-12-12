@@ -4,7 +4,20 @@ import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [
+    {
+      name: "fontsource-woff2-only",
+      enforce: "pre",
+      transform(code, id) {
+        if (id.includes("@fontsource/") && id.endsWith(".css")) {
+          return code.replace(/,\s*url\([^)]+\.woff\)\s*format\(['"]woff['"]\)/g, "");
+        }
+        return null;
+      },
+    },
+    react(),
+    tailwindcss(),
+  ],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
@@ -28,6 +41,7 @@ export default defineConfig({
   },
   build: {
     sourcemap: false,
+    assetsInlineLimit: (filePath) => (filePath.endsWith(".woff2") ? false : undefined),
     rollupOptions: {
       output: {
         manualChunks: {

@@ -470,7 +470,7 @@ export function PreflightStudioPage() {
             automaticLayout: true,
             minimap: { enabled: false },
             fontSize: isMobile ? 13 : 14,
-            fontFamily: "'JetBrains Mono', monospace",
+            fontFamily: "Consolas, 'SF Mono', Menlo, monospace",
             scrollBeyondLastLine: false,
             wordWrap: "on",
             padding: { top: 12 },
