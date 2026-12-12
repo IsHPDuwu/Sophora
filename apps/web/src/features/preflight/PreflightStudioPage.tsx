@@ -7,6 +7,7 @@ import {
   Copy,
   FileCode2,
   Lock,
+  Pencil,
   Play,
   Plus,
   Save,
@@ -36,6 +37,7 @@ import {
 } from "@/components/ui/resizable";
 
 type RuleItem = Schemas["PreflightRuleResponse"];
+type ProfileItem = Schemas["PreflightProfileResponse"];
 type DryRunResult = Schemas["DryRunResponse"];
 
 const NEW_RULE_TEMPLATE = `"""自定义沙箱预检脚本示例"""
@@ -66,8 +68,9 @@ export function PreflightStudioPage() {
   const [nrName, setNrName] = useState("");
   const [nrType, setNrType] = useState<"pdf" | "doc">("pdf");
 
-  // New profile modal
-  const [newProfileOpen, setNewProfileOpen] = useState(false);
+  // Create / Edit profile modal
+  const [profileDialogOpen, setProfileDialogOpen] = useState(false);
+  const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
   const [pfName, setPfName] = useState("");
   const [pfType, setPfType] = useState<"pdf" | "doc">("pdf");
   const [pfBindings, setPfBindings] = useState<
@@ -229,15 +232,59 @@ export function PreflightStudioPage() {
     toast.success("已复制《沙箱 API 契约与 LLM 编写提示词》到剪贴板，可直接发给外部 AI 生成规则");
   };
 
-  const createProfileMutation = useMutation({
+  const openCreateProfileDialog = () => {
+    setEditingProfileId(null);
+    setPfName("");
+    setPfType("pdf");
+    setPfBindings([]);
+    setProfileDialogOpen(true);
+  };
+
+  const openEditProfileDialog = (pf: ProfileItem) => {
+    setEditingProfileId(pf.id);
+    setPfName(pf.name);
+    setPfType(pf.target_type === "doc" ? "doc" : "pdf");
+    setPfBindings(
+      (pf.rules_binding ?? []).map((b) => ({
+        rule_id: String(b.rule_id ?? ""),
+        severity: b.severity === "WARNING" ? "WARNING" : "ERROR",
+        paramsText: JSON.stringify(b.params ?? {}),
+      }))
+    );
+    setProfileDialogOpen(true);
+  };
+
+  const saveProfileMutation = useMutation({
     mutationFn: async () => {
       const parsedBindings = pfBindings.map((b) => {
         let params: Record<string, unknown> = {};
         if (b.paramsText.trim()) {
-          params = JSON.parse(b.paramsText) as Record<string, unknown>;
+          try {
+            const parsed = JSON.parse(b.paramsText);
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+              throw new Error("参数必须为 JSON 对象");
+            }
+            params = parsed as Record<string, unknown>;
+          } catch {
+            const rule = (rulesQuery.data ?? []).find((x) => x.id === b.rule_id);
+            throw new Error(`规则「${rule?.name ?? b.rule_id}」的覆写参数 JSON 格式不合法`);
+          }
         }
         return { rule_id: b.rule_id, severity: b.severity, params };
       });
+
+      if (editingProfileId) {
+        const { data, error } = await apiClient.PATCH("/api/v1/preflight/profiles/{profile_id}", {
+          params: { path: { profile_id: editingProfileId } },
+          body: {
+            name: pfName.trim(),
+            rules_binding: parsedBindings,
+          },
+        });
+        if (error || !data) throw new Error(extractErrorMessage(error));
+        return { updated: true, data };
+      }
+
       const { data, error } = await apiClient.POST("/api/v1/preflight/profiles", {
         body: {
           name: pfName.trim(),
@@ -246,14 +293,17 @@ export function PreflightStudioPage() {
         },
       });
       if (error || !data) throw new Error(extractErrorMessage(error));
-      return data;
+      return { updated: false, data };
     },
-    onSuccess: () => {
-      toast.success("预检规则方案已创建");
-      setNewProfileOpen(false);
+    onSuccess: ({ updated }) => {
+      toast.success(updated ? "预检规则方案已更新" : "预检规则方案已创建");
+      setProfileDialogOpen(false);
+      setEditingProfileId(null);
       setPfName("");
       setPfBindings([]);
       queryClient.invalidateQueries({ queryKey: ["preflight-profiles"] });
+      queryClient.invalidateQueries({ queryKey: ["issue-slots"] });
+      queryClient.invalidateQueries({ queryKey: ["issue-dashboard"] });
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
@@ -594,7 +644,7 @@ export function PreflightStudioPage() {
                 </CardDescription>
               </div>
               {isChief && (
-                <Button size="sm" onClick={() => setNewProfileOpen(true)}>
+                <Button size="sm" onClick={openCreateProfileDialog}>
                   <Plus className="h-4 w-4" /> 新建预检方案
                 </Button>
               )}
@@ -604,36 +654,64 @@ export function PreflightStudioPage() {
                 {(profilesQuery.data ?? []).map((pf) => (
                   <div
                     key={pf.id}
-                    className="rounded-xl border border-border p-4 space-y-3 bg-background/50"
+                    className="rounded-xl border border-border p-4 space-y-3 bg-background/50 hover:border-primary/40 transition-colors"
                   >
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <div className="font-semibold text-sm">{pf.name}</div>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-sm truncate">{pf.name}</div>
                         <div className="text-[11px] text-muted-foreground font-mono">
                           适用对象：{pf.target_type.toUpperCase()} · 包含 {pf.rules_binding.length}{" "}
                           条规则
                         </div>
                       </div>
                       {isChief && (
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="h-8 w-8 text-destructive"
-                          onClick={() => deleteProfileMutation.mutate(pf.id)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-xs"
+                            onClick={() => openEditProfileDialog(pf)}
+                          >
+                            <Pencil className="h-3 w-3" /> 编辑
+                          </Button>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="h-7 w-7 text-destructive"
+                            title="删除方案"
+                            onClick={() => deleteProfileMutation.mutate(pf.id)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
                       )}
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {pf.rules_binding.map((b, idx) => {
                         const r = (rulesQuery.data ?? []).find((x) => x.id === b.rule_id);
+                        const paramsObj =
+                          b.params && typeof b.params === "object"
+                            ? (b.params as Record<string, unknown>)
+                            : {};
+                        const paramEntries = Object.entries(paramsObj);
+                        const paramSummary =
+                          paramEntries.length > 0
+                            ? ` · ${paramEntries.map(([k, v]) => `${k}=${String(v)}`).join(", ")}`
+                            : "";
                         return (
-                          <Badge key={idx} variant="secondary" className="text-[10px]">
-                            {r?.name ?? String(b.rule_id).slice(0, 8)} ({String(b.severity)})
+                          <Badge
+                            key={idx}
+                            variant={b.severity === "WARNING" ? "warning" : "secondary"}
+                            className="text-[10px] font-normal"
+                          >
+                            {r?.name ?? String(b.rule_id).slice(0, 8)} ({String(b.severity)}
+                            {paramSummary})
                           </Badge>
                         );
                       })}
+                      {pf.rules_binding.length === 0 && (
+                        <span className="text-[11px] text-muted-foreground">未挂载任何规则</span>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -703,18 +781,27 @@ export function PreflightStudioPage() {
         </DialogContent>
       </Dialog>
 
-      {/* New Profile Dialog */}
-      <Dialog open={newProfileOpen} onOpenChange={setNewProfileOpen}>
-        <DialogContent className="max-w-xl">
+      {/* Create / Edit Profile Dialog */}
+      <Dialog
+        open={profileDialogOpen}
+        onOpenChange={(open) => {
+          setProfileDialogOpen(open);
+          if (!open) setEditingProfileId(null);
+        }}
+      >
+        <DialogContent className="max-w-2xl">
           <DialogHeader>
-            <DialogTitle>新建预检规则方案包</DialogTitle>
-            <DialogDescription>勾选需要挂载的规则，可覆写每条规则的 JSON 参数（如 min_dpi）。</DialogDescription>
+            <DialogTitle>{editingProfileId ? "编辑预检规则方案包" : "新建预检规则方案包"}</DialogTitle>
+            <DialogDescription>
+              勾选需要挂载的规则脚本，可单独调整阻断级别（ERROR / WARNING）并覆写 JSON 参数（如{" "}
+              <code className="font-mono">{'{"min_dpi": 300}'}</code>）。
+            </DialogDescription>
           </DialogHeader>
           <form
             className="space-y-3"
             onSubmit={(e) => {
               e.preventDefault();
-              createProfileMutation.mutate();
+              saveProfileMutation.mutate();
             }}
           >
             <div className="grid grid-cols-3 gap-3">
@@ -730,12 +817,13 @@ export function PreflightStudioPage() {
               <div>
                 <Label>对象类型</Label>
                 <select
+                  disabled={Boolean(editingProfileId)}
                   value={pfType}
                   onChange={(e) => {
                     setPfType(e.target.value as "pdf" | "doc");
                     setPfBindings([]);
                   }}
-                  className="w-full h-9 rounded-md border border-input bg-card px-3 text-sm"
+                  className="w-full h-9 rounded-md border border-input bg-card px-3 text-sm disabled:opacity-60"
                 >
                   <option value="pdf">PDF 版面</option>
                   <option value="doc">上游文稿</option>
@@ -743,70 +831,157 @@ export function PreflightStudioPage() {
               </div>
             </div>
 
-            <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-              <Label>选择规则脚本</Label>
-              {(rulesQuery.data ?? [])
-                .filter((r) => r.target_type === pfType)
-                .map((r) => {
-                  const binding = pfBindings.find((b) => b.rule_id === r.id);
-                  return (
-                    <div key={r.id} className="rounded-lg border border-border p-2.5 space-y-2">
-                      <label className="flex items-center justify-between text-xs cursor-pointer">
-                        <span className="flex items-center gap-2 font-medium">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(binding)}
-                            onChange={() => toggleRuleInProfile(r.id)}
-                          />
-                          {r.name}
-                        </span>
-                        <span className="font-mono text-[10px] text-muted-foreground">
-                          {r.code}
-                        </span>
-                      </label>
-                      {binding && (
-                        <div className="grid grid-cols-3 gap-2 pl-5">
-                          <select
-                            value={binding.severity}
-                            onChange={(e) =>
-                              setPfBindings((prev) =>
-                                prev.map((x) =>
-                                  x.rule_id === r.id
-                                    ? { ...x, severity: e.target.value as "ERROR" | "WARNING" }
-                                    : x
-                                )
-                              )
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <Label className="mb-0">
+                  挂载规则脚本（已选 {pfBindings.length} 条）
+                </Label>
+                <div className="flex items-center gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const matched = (rulesQuery.data ?? []).filter(
+                        (r) => r.target_type === pfType
+                      );
+                      setPfBindings((prev) => {
+                        const map = new Map(prev.map((b) => [b.rule_id, b]));
+                        return matched.map(
+                          (r) =>
+                            map.get(r.id) ?? {
+                              rule_id: r.id,
+                              severity:
+                                r.default_severity === "WARNING" ? "WARNING" : "ERROR",
+                              paramsText: "{}",
                             }
-                            className="h-7 rounded border border-input bg-card px-2 text-xs"
-                          >
-                            <option value="ERROR">ERROR</option>
-                            <option value="WARNING">WARNING</option>
-                          </select>
-                          <Input
-                            className="col-span-2 h-7 text-xs font-mono"
-                            placeholder='覆写参数 JSON，例如 {"min_dpi": 300}'
-                            value={binding.paramsText}
-                            onChange={(e) =>
-                              setPfBindings((prev) =>
-                                prev.map((x) =>
-                                  x.rule_id === r.id ? { ...x, paramsText: e.target.value } : x
-                                )
-                              )
-                            }
-                          />
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                        );
+                      });
+                    }}
+                    className="text-primary hover:underline cursor-pointer"
+                  >
+                    全选当前类型
+                  </button>
+                  <span className="text-border">|</span>
+                  <button
+                    type="button"
+                    onClick={() => setPfBindings([])}
+                    className="text-muted-foreground hover:text-foreground cursor-pointer"
+                  >
+                    清空
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                {(rulesQuery.data ?? [])
+                  .filter((r) => r.target_type === pfType)
+                  .map((r) => {
+                    const binding = pfBindings.find((b) => b.rule_id === r.id);
+                    let jsonInvalid = false;
+                    if (binding && binding.paramsText.trim()) {
+                      try {
+                        const p = JSON.parse(binding.paramsText);
+                        if (!p || typeof p !== "object" || Array.isArray(p)) jsonInvalid = true;
+                      } catch {
+                        jsonInvalid = true;
+                      }
+                    }
+                    return (
+                      <div
+                        key={r.id}
+                        className={cn(
+                          "rounded-lg border p-2.5 space-y-2 transition-colors",
+                          binding ? "border-primary/40 bg-accent/25" : "border-border"
+                        )}
+                      >
+                        <label className="flex items-start justify-between gap-2 text-xs cursor-pointer">
+                          <span className="flex items-start gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              className="mt-0.5"
+                              checked={Boolean(binding)}
+                              onChange={() => toggleRuleInProfile(r.id)}
+                            />
+                            <span className="min-w-0">
+                              <span className="font-medium block">{r.name}</span>
+                              {r.description && (
+                                <span className="text-[10px] text-muted-foreground block line-clamp-1">
+                                  {r.description}
+                                </span>
+                              )}
+                            </span>
+                          </span>
+                          <span className="font-mono text-[10px] text-muted-foreground shrink-0">
+                            {r.code}
+                          </span>
+                        </label>
+                        {binding && (
+                          <div className="space-y-1 pl-5">
+                            <div className="grid grid-cols-3 gap-2">
+                              <select
+                                value={binding.severity}
+                                onChange={(e) =>
+                                  setPfBindings((prev) =>
+                                    prev.map((x) =>
+                                      x.rule_id === r.id
+                                        ? {
+                                            ...x,
+                                            severity: e.target.value as "ERROR" | "WARNING",
+                                          }
+                                        : x
+                                    )
+                                  )
+                                }
+                                className="h-7 rounded border border-input bg-card px-2 text-xs"
+                              >
+                                <option value="ERROR">阻断 (ERROR)</option>
+                                <option value="WARNING">警告 (WARNING)</option>
+                              </select>
+                              <Input
+                                className={cn(
+                                  "col-span-2 h-7 text-xs font-mono",
+                                  jsonInvalid && "border-destructive focus-visible:ring-destructive"
+                                )}
+                                placeholder='覆写参数 JSON，例如 {"min_dpi": 300}'
+                                value={binding.paramsText}
+                                onChange={(e) =>
+                                  setPfBindings((prev) =>
+                                    prev.map((x) =>
+                                      x.rule_id === r.id
+                                        ? { ...x, paramsText: e.target.value }
+                                        : x
+                                    )
+                                  )
+                                }
+                              />
+                            </div>
+                            {jsonInvalid && (
+                              <div className="text-[10px] text-destructive">
+                                参数必须为合法 JSON 对象（如 {"{}"} 或 {"{\"min_dpi\": 300}"}）
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="outline" onClick={() => setNewProfileOpen(false)}>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setProfileDialogOpen(false)}
+              >
                 取消
               </Button>
-              <Button type="submit" disabled={createProfileMutation.isPending}>
-                保存方案
+              <Button type="submit" disabled={saveProfileMutation.isPending}>
+                <Save className="h-3.5 w-3.5" />
+                {saveProfileMutation.isPending
+                  ? "保存中..."
+                  : editingProfileId
+                    ? "保存修改"
+                    : "创建方案"}
               </Button>
             </div>
           </form>
