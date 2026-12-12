@@ -184,8 +184,8 @@ export function AssetsHubPage() {
               <p className="text-sm text-muted-foreground line-clamp-2 min-h-[2.5rem]">
                 {asset.description || "暂无使用说明"}
               </p>
-              <div className="text-xs font-mono text-muted-foreground flex items-center justify-between border-t border-border pt-3">
-                <span>{formatBytes(asset.file_size)}</span>
+              <div className="text-xs tabular-nums text-muted-foreground flex items-center justify-between border-t border-border pt-3">
+                <span className="font-mono">{formatBytes(asset.file_size)}</span>
                 <span>
                   {asset.uploader_name || "编辑部"} · {formatDateTime(asset.updated_at)}
                 </span>

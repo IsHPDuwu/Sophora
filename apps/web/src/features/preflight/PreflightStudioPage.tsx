@@ -504,7 +504,7 @@ export function PreflightStudioPage() {
               <Badge variant={dryRunResult.ok ? "success" : "destructive"}>
                 {dryRunResult.ok ? "执行成功" : "拦截 / 报错"}
               </Badge>
-              <span className="font-mono text-xs text-muted-foreground">
+              <span className="tabular-nums text-xs text-muted-foreground">
                 耗时 {dryRunResult.elapsed_ms} ms
               </span>
             </div>
@@ -549,7 +549,7 @@ export function PreflightStudioPage() {
                     <Badge variant={f.level === "ERROR" ? "destructive" : "warning"}>
                       {f.level}
                     </Badge>
-                    <span className="font-mono text-xs text-muted-foreground">
+                    <span className="tabular-nums text-xs text-muted-foreground">
                       {f.location || (f.page ? `P${f.page}` : "")}
                     </span>
                   </div>
@@ -717,7 +717,7 @@ export function PreflightStudioPage() {
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="font-semibold text-base truncate">{pf.name}</div>
-                        <div className="text-xs text-muted-foreground font-mono">
+                        <div className="text-xs text-muted-foreground tabular-nums">
                           适用对象：{pf.target_type.toUpperCase()} · 包含 {pf.rules_binding.length}{" "}
                           条规则
                         </div>

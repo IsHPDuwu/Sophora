@@ -420,7 +420,7 @@ export function SubmissionsPage() {
             </div>
             <div className="flex items-center justify-between text-xs text-muted-foreground">
               <span className="truncate">{s.author_name}</span>
-              <span className="font-mono shrink-0">
+              <span className="tabular-nums shrink-0">
                 {(s.latest_word_count ?? 0).toLocaleString()}字 ≈ {estP}P · v
                 {s.latest_version_num ?? 1}
               </span>
@@ -453,7 +453,7 @@ export function SubmissionsPage() {
               {(SUBMISSION_STATUS_META[detail.status] ?? SUBMISSION_STATUS_META.submitted).label}
             </span>
           </div>
-          <div className="text-sm text-muted-foreground font-mono mt-0.5">
+          <div className="text-sm text-muted-foreground tabular-nums mt-0.5">
             作者：{detail.author_name}
             {detail.author_contact ? ` (${detail.author_contact})` : ""} · v
             {latestVersion.version_num} · {latestVersion.word_count.toLocaleString()}字 ≈{" "}

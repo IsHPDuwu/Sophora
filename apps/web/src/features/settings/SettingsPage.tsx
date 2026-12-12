@@ -610,7 +610,7 @@ export function SettingsPage() {
                             </Badge>
                           </div>
                         </div>
-                        <div className="text-xs font-mono text-muted-foreground mt-1">
+                        <div className="text-xs tabular-nums text-muted-foreground mt-1">
                           {p.default_width_mm}×{p.default_height_mm}mm · 出血 {p.default_bleed_mm}mm
                         </div>
                       </div>

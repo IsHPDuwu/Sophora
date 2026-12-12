@@ -262,7 +262,15 @@ export function SlotWorkDrawer({
       <SheetContent>
         <SheetHeader>
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="outline" className="font-mono text-xs">
+            <Badge
+              variant="outline"
+              className={cn(
+                "text-xs",
+                slot.slot_type === "cover" || !slot.computed_start_page
+                  ? "tabular-nums"
+                  : "font-mono"
+              )}
+            >
               {formatSlotPageRange(slot)} · {slot.effective_pages ?? slot.expected_pages}P
             </Badge>
             <Badge variant="secondary" className="text-xs">
@@ -479,7 +487,7 @@ export function SlotWorkDrawer({
                           <AlertTriangle className="h-3.5 w-3.5 mr-1" />
                           {f.level}
                         </Badge>
-                        <span className="font-mono text-xs text-muted-foreground">
+                        <span className="tabular-nums text-xs text-muted-foreground">
                           {f.location || (f.page ? `第 ${f.page} 页` : "")} · 点击定位 ↗
                         </span>
                       </div>
@@ -703,7 +711,7 @@ export function SlotWorkDrawer({
                     </div>
                     <div className="text-sm text-muted-foreground flex flex-wrap items-center justify-between gap-1">
                       <span>上传：{d.uploader_name || "美编"}</span>
-                      <span className="font-mono text-xs">
+                      <span className="tabular-nums text-xs">
                         批注：待改 {d.open_annotations_count} · 已改 {d.fixed_annotations_count} ·
                         核验 {d.verified_annotations_count}
                       </span>

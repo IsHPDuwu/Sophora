@@ -117,7 +117,16 @@ function SortableFlatplanRow({
           ) : (
             <span className="w-5 inline-block shrink-0" />
           )}
-          <span className="font-mono text-sm font-bold text-primary">{pageRange}</span>
+          <span
+            className={cn(
+              "text-sm font-bold text-primary",
+              slot.slot_type === "cover" || !slot.computed_start_page
+                ? "tabular-nums"
+                : "font-mono"
+            )}
+          >
+            {pageRange}
+          </span>
           <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-xs text-muted-foreground leading-none">
             {displayPages}P
           </span>
@@ -163,7 +172,7 @@ function SortableFlatplanRow({
               <span className="truncate">{slot.submission_title}</span>
               <ArrowUpRight className="h-3.5 w-3.5 opacity-0 group-hover/link:opacity-100 shrink-0 transition-opacity" />
             </div>
-            <div className="text-xs font-mono text-muted-foreground truncate">
+            <div className="text-xs tabular-nums text-muted-foreground truncate">
               {slot.submission_author || "—"}
               {slot.submission_word_count != null
                 ? ` · ${slot.submission_word_count.toLocaleString()}字`
@@ -301,7 +310,16 @@ function MobileFlatplanCard({
     <div className="p-3.5 space-y-2.5 border-b border-border/70 last:border-b-0">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
-          <span className="font-mono text-sm font-bold text-primary shrink-0">{pageRange}</span>
+          <span
+            className={cn(
+              "text-sm font-bold text-primary shrink-0",
+              slot.slot_type === "cover" || !slot.computed_start_page
+                ? "tabular-nums"
+                : "font-mono"
+            )}
+          >
+            {pageRange}
+          </span>
           <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-xs text-muted-foreground leading-none shrink-0">
             {displayPages}P
           </span>
@@ -892,7 +910,7 @@ export function FlatplanConsolePage() {
                     </Badge>
                   )}
                 </div>
-                <span className="text-xs font-mono text-muted-foreground">
+                <span className="text-xs tabular-nums text-muted-foreground">
                   {dash.issue.page_width_mm}×{dash.issue.page_height_mm}mm · 出血{" "}
                   {dash.issue.bleed_mm}mm
                 </span>
@@ -989,7 +1007,12 @@ export function FlatplanConsolePage() {
                         className="rounded-xl border border-border bg-card p-3 shadow-xs cursor-pointer hover:border-primary/60 transition-all space-y-2"
                       >
                         <div className="flex items-center justify-between text-sm">
-                          <span className="font-mono font-bold text-primary">
+                          <span
+                            className={cn(
+                              "font-bold text-primary",
+                              slot.slot_type === "cover" ? "tabular-nums" : "font-mono"
+                            )}
+                          >
                             {formatSlotPageRange(slot)}
                           </span>
                           <span className={cn("h-2.5 w-2.5 rounded-full", st.dotClass)} title={st.label} />
@@ -1024,7 +1047,7 @@ export function FlatplanConsolePage() {
                     key={idx}
                     className="rounded-xl border border-border bg-card p-3 shadow-xs space-y-2"
                   >
-                    <div className="flex items-center justify-between text-xs font-mono text-muted-foreground">
+                    <div className="flex items-center justify-between text-xs tabular-nums text-muted-foreground">
                       <span>
                         {pair.left ? `P${pair.left.physicalPage}` : "封二内侧"} /{" "}
                         {pair.right ? `P${pair.right.physicalPage}` : "封三内侧"}

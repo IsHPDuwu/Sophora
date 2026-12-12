@@ -733,7 +733,15 @@ export function StudioPage() {
               >
                 <div className="flex items-center justify-between gap-1.5">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <Badge variant="outline" className="font-mono text-xs px-1.5 py-0 shrink-0">
+                    <Badge
+                      variant="outline"
+                      className={cn(
+                        "text-xs px-1.5 py-0 shrink-0",
+                        slot.slot_type === "cover" || !slot.computed_start_page
+                          ? "tabular-nums"
+                          : "font-mono"
+                      )}
+                    >
                       {formatSlotPageRange(slot)}
                     </Badge>
                     {spreadBadge && (
@@ -860,7 +868,15 @@ export function StudioPage() {
           </Button>
         )}
 
-        <Badge variant="outline" className="font-mono text-xs shrink-0">
+        <Badge
+          variant="outline"
+          className={cn(
+            "text-xs shrink-0",
+            activeSlot.slot_type === "cover" || !activeSlot.computed_start_page
+              ? "tabular-nums"
+              : "font-mono"
+          )}
+        >
           {formatSlotPageRange(activeSlot)}
         </Badge>
         {(() => {
@@ -885,7 +901,7 @@ export function StudioPage() {
           <select
             value={activeDelivery?.id ?? ""}
             onChange={(e) => setSelectedDeliveryId(e.target.value)}
-            className="h-8 rounded-md border border-input bg-background px-2 text-xs font-mono"
+            className="h-8 rounded-md border border-input bg-background px-2 text-xs tabular-nums"
             title="切换交付版本"
           >
             {deliveries.map((d) => (
@@ -1133,7 +1149,7 @@ export function StudioPage() {
                   ? "将印刷级 .pdf 或 .indd 打包压缩包拖拽至此处，或点击选择文件上传；落地后自动运行无网沙箱印前体检并生成高清看样图。"
                   : "等待美编上传首版 PDF 交付物，通过沙箱体检后将自动进入看样校对流程。"}
               </p>
-              <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-xs font-mono text-muted-foreground">
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-xs tabular-nums text-muted-foreground">
                 <Badge variant="secondary">
                   {formatSlotPageRange(activeSlot)} · 预计{" "}
                   {activeSlot.effective_pages ?? activeSlot.expected_pages}P
@@ -1553,7 +1569,7 @@ export function StudioPage() {
                     <AlertTriangle className="h-3.5 w-3.5 mr-1" />
                     {f.level}
                   </Badge>
-                  <span className="text-xs font-mono text-muted-foreground">
+                  <span className="text-xs tabular-nums text-muted-foreground">
                     {f.location || (f.page ? `第 ${f.page} 页` : "")}
                   </span>
                 </div>
@@ -1838,8 +1854,8 @@ export function StudioPage() {
                 onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
               />
               {uploadFile && (
-                <div className="text-xs text-primary mt-1 font-mono">
-                  已选文件：{uploadFile.name}
+                <div className="text-xs text-primary mt-1">
+                  已选文件：<span className="font-mono">{uploadFile.name}</span>
                 </div>
               )}
             </div>

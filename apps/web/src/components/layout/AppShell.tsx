@@ -520,7 +520,7 @@ export function AppShell() {
                               {iss.issue_code}
                             </span>
                           </div>
-                          <div className="text-xs font-mono text-muted-foreground">
+                          <div className="text-xs tabular-nums text-muted-foreground">
                             {iss.page_width_mm}×{iss.page_height_mm}mm · {iss.total_inner_pages}P ·{" "}
                             {st.label}
                           </div>
@@ -695,7 +695,7 @@ export function AppShell() {
                                   {item.badgeText && (
                                     <span
                                       className={cn(
-                                        "shrink-0 rounded-full px-2 py-0.5 text-xs font-mono leading-none",
+                                        "shrink-0 rounded-full px-2 py-0.5 text-xs font-medium tabular-nums leading-none",
                                         item.badgeVariant === "warning"
                                           ? "bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300"
                                           : "bg-primary/15 text-primary"
@@ -878,7 +878,7 @@ export function AppShell() {
                                 {item.badgeText && (
                                   <span
                                     className={cn(
-                                      "shrink-0 rounded-full px-1.5 py-0.5 text-xs font-mono leading-none",
+                                      "shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium tabular-nums leading-none",
                                       item.badgeVariant === "warning"
                                         ? "bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300"
                                         : "bg-primary/15 text-primary"
