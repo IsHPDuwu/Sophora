@@ -9,8 +9,11 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Download,
+  ExternalLink,
   FileText,
   FileUp,
   GitCompare,
@@ -21,6 +24,7 @@ import {
   Plus,
   RotateCcw,
   Send,
+  ZoomIn,
 } from "lucide-react";
 import { toast } from "sonner";
 import { apiClient, apiUploadForm, extractErrorMessage, type Schemas } from "@/lib/api";
@@ -102,6 +106,10 @@ export function SubmissionsPage() {
   const [commentText, setCommentText] = useState("");
   const [commentParaIdx, setCommentParaIdx] = useState("");
   const [commentQuote, setCommentQuote] = useState("");
+
+  // Image Gallery Lightbox state
+  const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
+  const [brokenPreviewKeys, setBrokenPreviewKeys] = useState<Record<string, boolean>>({});
 
   // Upload new submission dialog
   const [createOpen, setCreateOpen] = useState(false);
@@ -208,8 +216,31 @@ export function SubmissionsPage() {
         setDiffBaseVerNum(null);
       }
       setCanvasTab("edit");
+      setLightboxIdx(null);
+      setBrokenPreviewKeys({});
     }
   }, [editor, latestVersion?.id, detail?.status, isEditor]);
+
+  const latestAttachments = latestVersion?.attachments_meta ?? [];
+  const activeLightboxAtt =
+    lightboxIdx !== null && lightboxIdx >= 0 && lightboxIdx < latestAttachments.length
+      ? latestAttachments[lightboxIdx]
+      : null;
+
+  useEffect(() => {
+    if (lightboxIdx === null || latestAttachments.length <= 1) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "ArrowLeft") {
+        setLightboxIdx((i) =>
+          i === null ? null : (i - 1 + latestAttachments.length) % latestAttachments.length
+        );
+      } else if (e.key === "ArrowRight") {
+        setLightboxIdx((i) => (i === null ? null : (i + 1) % latestAttachments.length));
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [lightboxIdx, latestAttachments.length]);
 
   const diffChunks = useMemo(() => {
     if (!detail || !latestVersion || !diffBaseVerNum) return null;
@@ -662,31 +693,94 @@ export function SubmissionsPage() {
             </div>
           )}
 
-          {latestVersion.attachments_meta.length > 0 ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {latestVersion.attachments_meta.map((att, idx) => {
+          {latestAttachments.length > 0 ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {latestAttachments.map((att, idx) => {
                 const w = Number(att.width ?? 0);
                 const h = Number(att.height ?? 0);
                 const lowRes = Math.max(w, h) > 0 && Math.max(w, h) < 1200;
+                const filename = String(att.filename ?? "image");
+                const previewUrl =
+                  typeof att.preview_url === "string" && att.preview_url ? att.preview_url : "";
+                const downloadUrl =
+                  typeof att.download_url === "string" && att.download_url
+                    ? att.download_url
+                    : previewUrl;
+                const imgKey = `${latestVersion.id}-${idx}-${String(att.file_key ?? filename)}`;
+                const isBroken = Boolean(brokenPreviewKeys[imgKey]);
+                const caption = typeof att.caption === "string" ? att.caption.trim() : "";
+
                 return (
                   <div
-                    key={idx}
-                    className="rounded-lg border border-border bg-background/60 p-2.5 text-sm space-y-1"
+                    key={imgKey}
+                    className="rounded-xl border border-border bg-background/60 overflow-hidden flex flex-col hover:border-primary/45 transition-colors"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-medium truncate">
-                        {String(att.filename ?? "image")}
-                      </span>
+                    {/* Clickable Thumbnail Preview */}
+                    <button
+                      type="button"
+                      onClick={() => setLightboxIdx(idx)}
+                      className="group relative aspect-[16/10] w-full bg-muted/50 border-b border-border/70 overflow-hidden flex items-center justify-center cursor-zoom-in"
+                      title={`点击放大预览：${filename}`}
+                    >
+                      {previewUrl && !isBroken ? (
+                        <>
+                          <img
+                            src={previewUrl}
+                            alt={filename}
+                            loading="lazy"
+                            onError={() =>
+                              setBrokenPreviewKeys((prev) => ({ ...prev, [imgKey]: true }))
+                            }
+                            className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                          />
+                          <div className="absolute inset-0 bg-black/0 group-hover:bg-black/25 transition-colors flex items-center justify-center">
+                            <span className="opacity-0 group-hover:opacity-100 transition-opacity inline-flex items-center gap-1 rounded-full bg-black/70 text-white px-2.5 py-1 text-xs font-medium shadow-sm">
+                              <ZoomIn className="h-3.5 w-3.5" /> 预览大图
+                            </span>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="flex flex-col items-center justify-center gap-1 text-muted-foreground p-3 text-center">
+                          <ImageIcon className="h-6 w-6 opacity-50" />
+                          <span className="text-xs">暂不支持内嵌预览</span>
+                        </div>
+                      )}
                       <Badge
                         variant={lowRes ? "destructive" : "success"}
-                        className="text-xs shrink-0"
+                        className="absolute top-2 right-2 text-xs shadow-xs"
                       >
                         {lowRes ? "低清" : "达标"}
                       </Badge>
-                    </div>
-                    <div className="font-mono text-xs text-muted-foreground">
-                      {w}×{h}px · {String(att.mode ?? "RGB")} ·{" "}
-                      {formatBytes(Number(att.file_size ?? 0))}
+                    </button>
+
+                    {/* Metadata & Quick Download */}
+                    <div className="p-2.5 text-sm space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium truncate" title={filename}>
+                          {filename}
+                        </span>
+                        {downloadUrl && (
+                          <a
+                            href={downloadUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="rounded p-1 text-muted-foreground hover:text-primary hover:bg-accent transition-colors shrink-0"
+                            title="下载原始高清图"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                          </a>
+                        )}
+                      </div>
+                      <div className="font-mono text-xs text-muted-foreground">
+                        {w}×{h}px · {String(att.mode ?? "RGB")} ·{" "}
+                        {formatBytes(Number(att.file_size ?? 0))}
+                      </div>
+                      {caption && (
+                        <div className="text-xs text-muted-foreground line-clamp-1" title={caption}>
+                          图注：{caption}
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -988,6 +1082,136 @@ export function SubmissionsPage() {
           </ResizablePanel>
         </ResizablePanelGroup>
       )}
+
+      {/* Attachment Image Lightbox Preview Dialog */}
+      <Dialog
+        open={Boolean(activeLightboxAtt)}
+        onOpenChange={(open) => {
+          if (!open) setLightboxIdx(null);
+        }}
+      >
+        <DialogContent className="max-w-4xl">
+          {activeLightboxAtt && (() => {
+            const w = Number(activeLightboxAtt.width ?? 0);
+            const h = Number(activeLightboxAtt.height ?? 0);
+            const lowRes = Math.max(w, h) > 0 && Math.max(w, h) < 1200;
+            const filename = String(activeLightboxAtt.filename ?? "image");
+            const previewUrl =
+              typeof activeLightboxAtt.preview_url === "string"
+                ? activeLightboxAtt.preview_url
+                : "";
+            const downloadUrl =
+              typeof activeLightboxAtt.download_url === "string" && activeLightboxAtt.download_url
+                ? activeLightboxAtt.download_url
+                : previewUrl;
+            const imgKey = `${latestVersion?.id ?? ""}-${lightboxIdx}-${String(
+              activeLightboxAtt.file_key ?? filename
+            )}`;
+            const isBroken = Boolean(brokenPreviewKeys[imgKey]);
+            const caption =
+              typeof activeLightboxAtt.caption === "string" ? activeLightboxAtt.caption.trim() : "";
+
+            return (
+              <>
+                <DialogHeader>
+                  <DialogTitle className="flex flex-wrap items-center gap-2 pr-8">
+                    <span className="truncate">{filename}</span>
+                    <Badge variant={lowRes ? "destructive" : "success"}>
+                      {lowRes ? "低清警示 (<1200px)" : "清晰度达标"}
+                    </Badge>
+                    {latestAttachments.length > 1 && lightboxIdx !== null && (
+                      <span className="text-xs font-mono font-normal text-muted-foreground">
+                        {lightboxIdx + 1} / {latestAttachments.length}
+                      </span>
+                    )}
+                  </DialogTitle>
+                  <DialogDescription className="font-mono">
+                    {w}×{h}px · {String(activeLightboxAtt.mode ?? "RGB")} ·{" "}
+                    {formatBytes(Number(activeLightboxAtt.file_size ?? 0))}
+                  </DialogDescription>
+                </DialogHeader>
+
+                <div className="relative rounded-xl border border-border flatplan-grid bg-muted/30 flex items-center justify-center min-h-[260px] max-h-[70dvh] overflow-hidden p-2 sm:p-4">
+                  {previewUrl && !isBroken ? (
+                    <img
+                      src={previewUrl}
+                      alt={filename}
+                      onError={() =>
+                        setBrokenPreviewKeys((prev) => ({ ...prev, [imgKey]: true }))
+                      }
+                      className="max-h-[65dvh] max-w-full w-auto h-auto object-contain rounded-lg shadow-md"
+                    />
+                  ) : (
+                    <div className="py-12 text-center space-y-2 text-muted-foreground">
+                      <ImageIcon className="h-10 w-10 mx-auto opacity-45" />
+                      <div className="text-sm">该图片格式暂不支持浏览器内嵌预览</div>
+                      <div className="text-xs">可点击下方按钮下载原始高清文件本地查验</div>
+                    </div>
+                  )}
+
+                  {latestAttachments.length > 1 && (
+                    <>
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="secondary"
+                        className="absolute left-2 sm:left-3 top-1/2 -translate-y-1/2 h-9 w-9 rounded-full shadow-md opacity-90 hover:opacity-100"
+                        onClick={() =>
+                          setLightboxIdx((i) =>
+                            i === null
+                              ? 0
+                              : (i - 1 + latestAttachments.length) % latestAttachments.length
+                          )
+                        }
+                        title="上一张 (←)"
+                      >
+                        <ChevronLeft className="h-5 w-5" />
+                      </Button>
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="secondary"
+                        className="absolute right-2 sm:right-3 top-1/2 -translate-y-1/2 h-9 w-9 rounded-full shadow-md opacity-90 hover:opacity-100"
+                        onClick={() =>
+                          setLightboxIdx((i) =>
+                            i === null ? 0 : (i + 1) % latestAttachments.length
+                          )
+                        }
+                        title="下一张 (→)"
+                      >
+                        <ChevronRight className="h-5 w-5" />
+                      </Button>
+                    </>
+                  )}
+                </div>
+
+                {caption && (
+                  <div className="text-sm text-muted-foreground bg-secondary/40 rounded-lg px-3 py-2">
+                    图注：{caption}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                  {previewUrl && (
+                    <Button variant="outline" size="sm" asChild>
+                      <a href={previewUrl} target="_blank" rel="noopener noreferrer">
+                        <ExternalLink className="h-3.5 w-3.5" /> 新标签页打开原图
+                      </a>
+                    </Button>
+                  )}
+                  {downloadUrl && (
+                    <Button size="sm" asChild>
+                      <a href={downloadUrl} target="_blank" rel="noopener noreferrer">
+                        <Download className="h-3.5 w-3.5" /> 下载原始高清图
+                      </a>
+                    </Button>
+                  )}
+                </div>
+              </>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
 
       {/* Upload New Submission Dialog */}
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>

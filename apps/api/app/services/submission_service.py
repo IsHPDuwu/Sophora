@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import mimetypes
 import re
 import zipfile
 from datetime import UTC, datetime
@@ -56,7 +57,8 @@ def ingest_submission_files(
                 img_key = f"submissions/{submission_id}/v{version_num}/embedded_{img_name}"
                 raw_img = emb.pop("raw_bytes", b"")
                 if raw_img:
-                    storage.put_bytes(storage.bucket_drafts, img_key, raw_img, "image/octet-stream")
+                    guessed_ct = mimetypes.guess_type(img_name)[0] or "image/png"
+                    storage.put_bytes(storage.bucket_drafts, img_key, raw_img, guessed_ct)
                     attachments_meta.append(
                         {
                             "filename": img_name,

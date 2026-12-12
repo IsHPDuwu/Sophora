@@ -218,10 +218,13 @@ class S3StorageService:
         key: str,
         expires_in: int = 3600,
         download_filename: str | None = None,
+        response_content_type: str | None = None,
     ) -> str:
         params: dict[str, Any] = {"Bucket": bucket, "Key": key}
         if download_filename:
             params["ResponseContentDisposition"] = f'attachment; filename="{download_filename}"'
+        if response_content_type:
+            params["ResponseContentType"] = response_content_type
         return self.public_client.generate_presigned_url(
             "get_object",
             Params=params,

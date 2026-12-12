@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import mimetypes
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
@@ -74,6 +76,36 @@ async def _user_name_map(db: AsyncSession, user_ids: set[UUID]) -> dict[UUID, st
     return {uid: name for uid, name in rows}
 
 
+def _enrich_attachments_with_urls(
+    raw_attachments: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    if not raw_attachments:
+        return []
+    storage = get_storage()
+    enriched: list[dict[str, Any]] = []
+    for att in raw_attachments:
+        item = dict(att)
+        file_key = item.get("file_key")
+        filename = str(item.get("filename") or "image")
+        if file_key:
+            guessed_ct = mimetypes.guess_type(filename)[0]
+            inline_ct = guessed_ct if guessed_ct and guessed_ct.startswith("image/") else None
+            item["preview_url"] = storage.presign_get(
+                bucket=storage.bucket_drafts,
+                key=str(file_key),
+                expires_in=3600,
+                response_content_type=inline_ct,
+            )
+            item["download_url"] = storage.presign_get(
+                bucket=storage.bucket_drafts,
+                key=str(file_key),
+                expires_in=3600,
+                download_filename=safe_filename(filename),
+            )
+        enriched.append(item)
+    return enriched
+
+
 async def _serialize_submission_detail(
     db: AsyncSession, sub: Submission
 ) -> SubmissionDetailResponse:
@@ -103,7 +135,7 @@ async def _serialize_submission_detail(
             source_file_key=v.source_file_key,
             clean_markdown=v.clean_markdown,
             word_count=v.word_count,
-            attachments_meta=list(v.attachments_meta or []),
+            attachments_meta=_enrich_attachments_with_urls(v.attachments_meta),
             preflight_report=v.preflight_report,
             editor_notes=v.editor_notes,
             created_by=v.created_by,
