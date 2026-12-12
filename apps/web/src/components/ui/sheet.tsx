@@ -2,6 +2,7 @@ import * as React from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { GripVertical, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useIsMobile } from "@/lib/useIsMobile";
 
 export const Sheet = DialogPrimitive.Root;
 export const SheetTrigger = DialogPrimitive.Trigger;
@@ -42,6 +43,7 @@ export function SheetContent({
   style,
   ...props
 }: SheetContentProps) {
+  const isMobile = useIsMobile(639);
   const [widthVw, setWidthVw] = React.useState<number>(() =>
     readStoredVw(storageKey, defaultWidthVw, minWidthVw, maxWidthVw)
   );
@@ -88,15 +90,15 @@ export function SheetContent({
     <DialogPrimitive.Portal>
       <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/35 backdrop-blur-[1px] transition-opacity" />
       <DialogPrimitive.Content
-        style={{ width: `${widthVw}vw`, ...style }}
+        style={isMobile ? style : { width: `${widthVw}vw`, ...style }}
         className={cn(
-          "fixed inset-y-0 right-0 z-50 flex h-full min-w-[22rem] max-w-[92vw] flex-col border-l border-border bg-card shadow-2xl outline-none",
+          "fixed inset-y-0 right-0 z-50 flex h-full w-full sm:min-w-[22rem] sm:max-w-[92vw] flex-col border-l border-border bg-card shadow-2xl outline-none",
           dragging && "select-none",
           className
         )}
         {...props}
       >
-        {resizable && (
+        {resizable && !isMobile && (
           <div
             onPointerDown={handlePointerDown}
             onDoubleClick={resetWidth}

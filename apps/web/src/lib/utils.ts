@@ -47,19 +47,19 @@ export function getSpreadModeBadge(slot: {
   if (slot.delivery_structure_mode !== "p1_blank_p2_cond_cover") return null;
   if (slot.includes_p2_cover) {
     return {
-      label: "含 P2 封面 +1P",
+      label: "跨",
       title:
-        "当前起始于偶数左页：合刊时将自动剥离 P1 并保留 P2 过渡封面（+1P），使 P3 正文自然落至奇数右页对齐跨页",
+        "跨页特化 · 含 P2 过渡封面 (+1P)：当前起始于偶数左页，合刊时将剥离 P1 并保留 P2 封面使 P3 对齐右页",
       className:
-        "bg-indigo-50 text-indigo-700 border border-indigo-200/80 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-900",
+        "bg-indigo-50 text-indigo-700 border border-indigo-200/90 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800",
     };
   }
   return {
-    label: "跳过 P2 直入正文",
+    label: "跨",
     title:
-      "当前起始于奇数右页，奇偶方向已天然对齐：合刊时将自动剥离 P1 与 P2，直接截取 P3 起排正文",
+      "跨页特化 · 跳过 P2 直入正文：当前起始于奇数右页，奇偶已天然对齐，合刊时自动剥离 P1 与 P2 从 P3 起排",
     className:
-      "bg-slate-100 text-slate-700 border border-slate-200/80 dark:bg-slate-800/70 dark:text-slate-300 dark:border-slate-700",
+      "bg-slate-100 text-slate-600 border border-slate-200/90 dark:bg-slate-800/70 dark:text-slate-300 dark:border-slate-700",
   };
 }
 
