@@ -1,17 +1,21 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   BookMarked,
   CheckCircle2,
+  ClipboardCopy,
   Download,
   FileArchive,
   Loader2,
+  Plus,
   Printer,
   Sparkles,
 } from "lucide-react";
 import { toast } from "sonner";
 import { apiClient, extractErrorMessage } from "@/lib/api";
-import { cn, formatDateTime, SLOT_STATUS_META, SLOT_TYPE_LABELS } from "@/lib/utils";
+import { cn, formatDateTime } from "@/lib/utils";
 import { useActiveRoles, useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -20,7 +24,7 @@ import { Input, Label } from "@/components/ui/input";
 
 export function AssemblyExportPage() {
   const queryClient = useQueryClient();
-  const { activePublicationId, activeIssueId, setActiveIssueId } = useAppStore();
+  const { activeIssueId, setCreateIssueModalOpen } = useAppStore();
   const roles = useActiveRoles();
   const isChief = roles.has("chief_editor");
 
@@ -29,29 +33,11 @@ export function AssemblyExportPage() {
   const [injectHeaders, setInjectHeaders] = useState(true);
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
 
-  const issuesQuery = useQuery({
-    queryKey: ["issues", activePublicationId],
-    queryFn: async () => {
-      const { data, error } = await apiClient.GET("/api/v1/issues");
-      if (error || !data) throw new Error(extractErrorMessage(error));
-      return data;
-    },
-  });
-
-  useEffect(() => {
-    const list = issuesQuery.data ?? [];
-    if (list.length > 0 && (!activeIssueId || !list.some((i) => i.id === activeIssueId))) {
-      setActiveIssueId(list[0].id);
-    }
-  }, [issuesQuery.data, activeIssueId, setActiveIssueId]);
-
-  const activeIssue = (issuesQuery.data ?? []).find((i) => i.id === activeIssueId) ?? null;
-
-  const slotsQuery = useQuery({
-    queryKey: ["issue-slots", activeIssueId],
+  const dashboardQuery = useQuery({
+    queryKey: ["issue-dashboard", activeIssueId],
     enabled: Boolean(activeIssueId),
     queryFn: async () => {
-      const { data, error } = await apiClient.GET("/api/v1/issues/{issue_id}/slots", {
+      const { data, error } = await apiClient.GET("/api/v1/issues/{issue_id}/dashboard", {
         params: { path: { issue_id: activeIssueId! } },
       });
       if (error || !data) throw new Error(extractErrorMessage(error));
@@ -118,9 +104,40 @@ export function AssemblyExportPage() {
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
 
-  const slots = slotsQuery.data ?? [];
-  const tocPreview = slots
-    .filter((s) => s.slot_type !== "cover" && s.include_in_toc)
+  const dash = dashboardQuery.data ?? null;
+  const activeIssue = dash?.issue ?? null;
+
+  if (!activeIssueId) {
+    return (
+      <div className="h-full flex items-center justify-center p-8">
+        <div className="max-w-md rounded-2xl border border-dashed border-border bg-card p-8 text-center space-y-3">
+          <Printer className="h-9 w-9 mx-auto text-primary/70" />
+          <div className="font-editorial text-xl font-bold">尚未选择刊期</div>
+          <p className="text-xs text-muted-foreground">
+            请从顶部全局上下文栏切换或新建刊期，再进入拼版与成刊工坊生成双轨印刷/电子成品包。
+          </p>
+          {isChief && (
+            <Button size="sm" onClick={() => setCreateIssueModalOpen(true)}>
+              <Plus className="h-4 w-4" /> 新建刊期
+            </Button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const coverSlots = dash?.cover_slots ?? [];
+  const innerSlots = dash?.inner_slots ?? [];
+  const coverReady = coverSlots.length > 0 && coverSlots.every((s) => s.status === "approved");
+  const coverUploaded = coverSlots.some((s) => Boolean(s.latest_delivery));
+  const innerApproved = innerSlots.filter((s) => s.status === "approved").length;
+  const unresolvedAnns = (dash?.open_annotations_total ?? 0) + (dash?.fixed_annotations_total ?? 0);
+  const totalInnerPages = activeIssue?.total_inner_pages ?? 0;
+  const isEvenPages = totalInnerPages > 0 && totalInnerPages % 2 === 0;
+  const isQuadPages = totalInnerPages > 0 && totalInnerPages % 4 === 0;
+
+  const tocPreview = innerSlots
+    .filter((s) => s.include_in_toc)
     .map((s, idx) => ({
       code: `P_ART_${String(idx + 1).padStart(2, "0")}`,
       section: s.section_name,
@@ -130,40 +147,115 @@ export function AssemblyExportPage() {
       pages: s.expected_pages,
     }));
 
+  const handleCopyPlaceholders = async () => {
+    const text = tocPreview
+      .map((item) => `{{${item.code}}}\tP${String(item.startPage).padStart(2, "0")}\t[${item.section}] ${item.title}`)
+      .join("\n");
+    await navigator.clipboard.writeText(text || "暂无目录条目");
+    toast.success("已复制目录占位符对照表到剪贴板");
+  };
+
+  const healthChecks = [
+    {
+      label: "外封交付状态",
+      ok: coverReady,
+      warn: !coverReady && coverUploaded,
+      detail: coverReady
+        ? `已签发过审（${coverSlots.length} 个外封坑位）`
+        : coverUploaded
+          ? "外封已上传，尚未全部签发可合刊"
+          : "尚未上传外封（将仅导出内芯）",
+    },
+    {
+      label: "内芯版面过审比例",
+      ok: innerSlots.length > 0 && innerApproved === innerSlots.length,
+      warn: innerApproved > 0 && innerApproved < innerSlots.length,
+      detail: `${innerApproved} / ${innerSlots.length} 个内芯坑位可合刊（${dash?.slot_approval_rate ?? 0}%）`,
+    },
+    {
+      label: "校对批注清零核查",
+      ok: unresolvedAnns === 0,
+      warn: false,
+      detail:
+        unresolvedAnns === 0
+          ? "全刊未销项批注已清零"
+          : `仍有 ${dash?.open_annotations_total ?? 0} 条待改、${dash?.fixed_annotations_total ?? 0} 条待核验`,
+    },
+    {
+      label: "奇偶页与装订页数合规性",
+      ok: isEvenPages,
+      warn: isEvenPages && !isQuadPages,
+      detail:
+        totalInnerPages === 0
+          ? "尚未配置内芯页数"
+          : isQuadPages
+            ? `内芯共 ${totalInnerPages}P（满足胶装 / 骑马钉 4P 整数倍）`
+            : isEvenPages
+              ? `内芯共 ${totalInnerPages}P（满足双面印刷偶数页；骑马钉建议调整为 4 的倍数）`
+              : `内芯共 ${totalInnerPages}P（奇数页，印厂拼版会自动补 1P 空白）`,
+    },
+  ];
+
   return (
-    <div className="p-6 max-w-7xl mx-auto space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="p-5 max-w-[1440px] mx-auto space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="font-editorial text-2xl font-bold">拼版与双轨无损成刊工坊</h1>
-          <p className="text-xs text-muted-foreground mt-1">
-            pikepdf 无损保留 CMYK 与 3mm 出血 · ReportLab 纯单色黑 K100 注入连续页码与眉题 · WeasyPrint 自动目录/占位符回填 · Ghostscript 150 DPI 电子阅读版。
+          <h1 className="font-editorial text-xl font-bold">拼版与成刊工坊</h1>
+          <p className="text-xs text-muted-foreground mt-0.5">
+            {activeIssue
+              ? `${activeIssue.name} (${activeIssue.issue_code}) · ${activeIssue.page_width_mm}×${activeIssue.page_height_mm}mm · 出血 ${activeIssue.bleed_mm}mm · 书脊 ${activeIssue.spine_width_mm}mm`
+              : "pikepdf 无损保留 CMYK 出血 · ReportLab K100 连续页码 · Ghostscript 150 DPI 电子阅读版"}
           </p>
         </div>
-        <select
-          value={activeIssueId ?? ""}
-          onChange={(e) => setActiveIssueId(e.target.value)}
-          className="h-9 rounded-md border border-input bg-card px-3 text-sm font-medium"
-        >
-          {(issuesQuery.data ?? []).map((i) => (
-            <option key={i.id} value={i.id}>
-              {i.name} ({i.issue_code})
-            </option>
-          ))}
-        </select>
+        <Button variant="outline" size="sm" asChild>
+          <Link to="/flatplan">返回电子落版总控台</Link>
+        </Button>
       </div>
 
       {activeIssue && (
         <div className="grid lg:grid-cols-12 gap-5 items-start">
-          {/* Left: Trigger & TOC Preview */}
-          <div className="lg:col-span-5 space-y-5">
+          {/* Left Column: Pre-Assembly Health Checklist & Export Controls */}
+          <div className="lg:col-span-5 space-y-4">
             <Card>
-              <CardHeader>
-                <CardTitle>一键触发双轨合成导出</CardTitle>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-sm">合刊前健康检查清单</CardTitle>
                 <CardDescription>
-                  当前目录模式：
+                  实时聚合全刊外封、内芯过审率、批注销项与装订页数合规性
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2.5">
+                {healthChecks.map((item) => (
+                  <div
+                    key={item.label}
+                    className="rounded-lg border border-border bg-background/60 p-3 flex items-start gap-2.5 text-xs"
+                  >
+                    {item.ok ? (
+                      <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertTriangle
+                        className={cn(
+                          "h-4 w-4 shrink-0 mt-0.5",
+                          item.warn ? "text-amber-500" : "text-red-500"
+                        )}
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <div className="font-semibold">{item.label}</div>
+                      <div className="text-[11px] text-muted-foreground mt-0.5">{item.detail}</div>
+                    </div>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-sm">双轨成刊导出控制</CardTitle>
+                <CardDescription>
+                  目录模式：
                   {activeIssue.toc_mode === "auto_render"
-                    ? "模式 A（WeasyPrint 全自动渲染）"
-                    : "模式 B（美编精排 + {{P_ART_XX}} 占位符回填）"}
+                    ? "模式 A（WeasyPrint 全自动渲染 K100 目录）"
+                    : "模式 B（美编精排 + {{P_ART_XX}} 占位符自动回填）"}
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
@@ -182,7 +274,7 @@ export function AssemblyExportPage() {
                       checked={injectHeaders}
                       onChange={(e) => setInjectHeaders(e.target.checked)}
                     />
-                    在正文页注入纯单色黑 K100 眉题与连续页码（自动跳过外封与占页不印码前置页）
+                    在正文页注入纯单色黑 K100 眉题与连续页码（跳过外封与占页不印码前置页）
                   </label>
                   <label className="flex items-center gap-2 cursor-pointer">
                     <input
@@ -190,7 +282,7 @@ export function AssemblyExportPage() {
                       checked={forceUnapproved}
                       onChange={(e) => setForceUnapproved(e.target.checked)}
                     />
-                    允许包含未签发坑位（用于过程清样试拼；未交稿坑位自动生成占位页）
+                    允许未签发坑位生成占位页试拼（过程清样模式）
                   </label>
                 </div>
 
@@ -198,7 +290,7 @@ export function AssemblyExportPage() {
                   <div className="rounded-lg border border-primary/30 bg-accent/50 p-3 text-xs flex items-center gap-2.5">
                     <Loader2 className="h-4 w-4 animate-spin text-primary shrink-0" />
                     <div>
-                      <div className="font-semibold text-primary">Celery 拼版引擎运行中...</div>
+                      <div className="font-semibold text-primary">Celery 无损拼版引擎运行中...</div>
                       <div className="text-muted-foreground">
                         {taskStatusQuery.data?.progress_message || "排队调度中"}
                       </div>
@@ -212,7 +304,7 @@ export function AssemblyExportPage() {
                   onClick={() => triggerExportMutation.mutate()}
                 >
                   <Printer className="h-4 w-4" />
-                  {activeTaskId ? "正在拼版合成..." : "生成印刷交付包 + 电子传阅版"}
+                  {activeTaskId ? "正在拼版合成..." : "生成双轨成刊包"}
                 </Button>
                 {!isChief && (
                   <p className="text-[11px] text-muted-foreground text-center">
@@ -221,90 +313,66 @@ export function AssemblyExportPage() {
                 )}
               </CardContent>
             </Card>
+          </div>
 
-            {/* Computed TOC Snapshot & Placeholder Reference */}
+          {/* Right Column: Auto TOC Reference + Dual-Track Archive Downloads */}
+          <div className="lg:col-span-7 space-y-5">
             <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2 text-sm">
-                  <BookMarked className="h-4 w-4 text-primary" /> 自动推算目录与占位符对照表
-                </CardTitle>
-                <CardDescription>
-                  随电子落版图顺序实时联动；美编精排目录时填入右侧占位符即可在合刊时自动回填页码。
-                </CardDescription>
+              <CardHeader className="flex flex-row items-center justify-between gap-2 pb-3">
+                <div>
+                  <CardTitle className="flex items-center gap-2 text-sm">
+                    <BookMarked className="h-4 w-4 text-primary" /> 自动推算目录与占位符对照表
+                  </CardTitle>
+                  <CardDescription>
+                    实时联动电子落版总控大表物理页序，可直接复制供美编精排目录使用
+                  </CardDescription>
+                </div>
+                {tocPreview.length > 0 && (
+                  <Button size="sm" variant="outline" className="h-7 text-xs" onClick={handleCopyPlaceholders}>
+                    <ClipboardCopy className="h-3.5 w-3.5" /> 复制占位符对照表
+                  </Button>
+                )}
               </CardHeader>
-              <CardContent className="space-y-2">
+              <CardContent className="space-y-1.5 max-h-64 overflow-y-auto">
                 {tocPreview.length === 0 ? (
-                  <div className="text-xs text-muted-foreground py-4 text-center">
-                    暂无“纳入总目录”的正文坑位
+                  <div className="text-xs text-muted-foreground py-6 text-center">
+                    暂无“收录进全刊目录”的正文栏目坑位
                   </div>
                 ) : (
                   tocPreview.map((item) => (
                     <div
                       key={item.code}
-                      className="flex items-center justify-between gap-2 text-xs border-b border-border/60 pb-2"
+                      className="flex items-center justify-between gap-2 text-xs border-b border-border/60 py-1.5"
                     >
                       <div className="min-w-0">
-                        <div className="font-medium truncate">
-                          <span className="text-muted-foreground mr-1">[{item.section}]</span>
-                          {item.title}
-                        </div>
-                        <div className="text-[10px] text-muted-foreground">
-                          {item.author || "—"} · 共 {item.pages}P
-                        </div>
+                        <span className="text-muted-foreground mr-1.5">[{item.section}]</span>
+                        <span className="font-medium">{item.title}</span>
+                        {item.author && (
+                          <span className="text-muted-foreground ml-1.5">／{item.author}</span>
+                        )}
                       </div>
                       <div className="flex items-center gap-2 shrink-0 font-mono">
                         <Badge variant="outline" className="text-[10px]">
                           {`{{${item.code}}}`}
                         </Badge>
-                        <span className="font-bold text-primary">P{item.startPage}</span>
+                        <span className="font-bold text-primary w-8 text-right">
+                          P{String(item.startPage).padStart(2, "0")}
+                        </span>
                       </div>
                     </div>
                   ))
                 )}
               </CardContent>
             </Card>
-          </div>
 
-          {/* Right: Readiness Checklist + Export History Downloads */}
-          <div className="lg:col-span-7 space-y-5">
-            {/* Slot Readiness */}
             <Card>
               <CardHeader className="pb-3">
-                <CardTitle className="text-sm">合刊前全刊状态核查</CardTitle>
-              </CardHeader>
-              <CardContent className="flex flex-wrap gap-2">
-                {slots.map((s) => {
-                  const st = SLOT_STATUS_META[s.status] ?? SLOT_STATUS_META.empty;
-                  return (
-                    <div
-                      key={s.id}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs bg-background/60"
-                    >
-                      <span className={cn("h-2 w-2 rounded-full", st.dotClass)} />
-                      <span className="font-mono text-[10px] text-muted-foreground">
-                        {s.slot_type === "cover"
-                          ? s.cover_position || "外封"
-                          : `P${s.computed_start_page ?? "-"}`}
-                      </span>
-                      <span className="font-medium">{s.section_name}</span>
-                      <span className="text-[10px] text-muted-foreground">
-                        ({SLOT_TYPE_LABELS[s.slot_type]})
-                      </span>
-                    </div>
-                  );
-                })}
-              </CardContent>
-            </Card>
-
-            {/* Export History Cards */}
-            <Card>
-              <CardHeader>
-                <CardTitle>成刊导出历史（永久归档于 sophora-archive）</CardTitle>
+                <CardTitle className="text-sm">成刊归档历史（sophora-archive 永久保存）</CardTitle>
                 <CardDescription>
-                  严格分离印刷厂交付包与电子传阅压缩版，点击即通过 HTTPS 临时签名链接高速下载。
+                  区分「印厂标准交付包（含 3mm 出血与 CMYK）」与「电子传阅一体化压缩版（150 DPI + 书签）」
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-4">
+              <CardContent className="space-y-3.5">
                 {(exportsQuery.data ?? []).map((exp) => (
                   <div
                     key={exp.id}
@@ -317,59 +385,68 @@ export function AssemblyExportPage() {
                           {exp.version_label}
                         </div>
                         <div className="text-xs text-muted-foreground mt-0.5">
-                          导出人：{exp.creator_name || "主编"} · {formatDateTime(exp.created_at)} ·
-                          收录目录 {exp.toc_snapshot.length} 篇
+                          导出：{exp.creator_name || "主编"} · {formatDateTime(exp.created_at)} ·
+                          目录收录 {exp.toc_snapshot.length} 篇
                         </div>
                       </div>
-                      <Badge variant="success">双轨归档完成</Badge>
+                      <Badge variant="success">双轨成品就绪</Badge>
                     </div>
 
-                    <div className="grid sm:grid-cols-3 gap-2.5">
-                      {exp.cover_print_url ? (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="justify-start"
-                          onClick={() =>
-                            window.open(exp.cover_print_url!, "_blank", "noopener,noreferrer")
-                          }
-                        >
-                          <FileArchive className="h-3.5 w-3.5 text-primary" /> 00_Cover_Spread.pdf
-                        </Button>
-                      ) : (
-                        <div className="rounded-md border border-dashed border-border px-3 py-1.5 text-[11px] text-muted-foreground flex items-center">
-                          本期未上传外封
+                    <div className="grid sm:grid-cols-2 gap-2.5">
+                      <div className="rounded-lg border border-border bg-card p-3 space-y-2">
+                        <div className="text-[11px] font-semibold text-foreground">
+                          印厂交付包（CMYK 无损 + 3mm 出血）
                         </div>
-                      )}
-                      {exp.inner_print_url && (
-                        <Button
-                          size="sm"
-                          className="justify-start"
-                          onClick={() =>
-                            window.open(exp.inner_print_url!, "_blank", "noopener,noreferrer")
-                          }
-                        >
-                          <Download className="h-3.5 w-3.5" /> 01_Inner_Body.pdf (印刷版)
-                        </Button>
-                      )}
-                      {exp.digital_reader_url && (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          className="justify-start"
-                          onClick={() =>
-                            window.open(exp.digital_reader_url!, "_blank", "noopener,noreferrer")
-                          }
-                        >
-                          <Sparkles className="h-3.5 w-3.5 text-primary" /> 电子传阅版 (150DPI)
-                        </Button>
-                      )}
+                        <div className="flex flex-wrap gap-2">
+                          {exp.cover_print_url && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-xs"
+                              onClick={() =>
+                                window.open(exp.cover_print_url!, "_blank", "noopener,noreferrer")
+                              }
+                            >
+                              <FileArchive className="h-3.5 w-3.5 text-primary" /> 00_Cover_Spread.pdf
+                            </Button>
+                          )}
+                          {exp.inner_print_url && (
+                            <Button
+                              size="sm"
+                              className="h-7 text-xs"
+                              onClick={() =>
+                                window.open(exp.inner_print_url!, "_blank", "noopener,noreferrer")
+                              }
+                            >
+                              <Download className="h-3.5 w-3.5" /> 01_Inner_Body.pdf
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="rounded-lg border border-border bg-card p-3 space-y-2">
+                        <div className="text-[11px] font-semibold text-foreground">
+                          电子传阅压缩版（单本裁出血 + 150DPI + 书签）
+                        </div>
+                        {exp.digital_reader_url && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            className="h-7 text-xs w-full justify-start"
+                            onClick={() =>
+                              window.open(exp.digital_reader_url!, "_blank", "noopener,noreferrer")
+                            }
+                          >
+                            <Sparkles className="h-3.5 w-3.5 text-primary" /> 下载电子阅读一体化 PDF
+                          </Button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 ))}
                 {(exportsQuery.data ?? []).length === 0 && (
                   <div className="py-10 text-center text-xs text-muted-foreground">
-                    尚未生成任何成刊导出包，请在左侧填写版本标签并点击合成按钮。
+                    尚未生成任何成刊导出包，请在左侧确认健康检查项后点击「生成双轨成刊包」。
                   </div>
                 )}
               </CardContent>
