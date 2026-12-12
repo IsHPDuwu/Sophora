@@ -1,0 +1,58 @@
+[
+  {
+    "code": "preset_geometry_bleed",
+    "filename": "preset_geometry_bleed.py",
+    "name": "内芯尺寸与出血规范",
+    "description": "检查页面裁切框（TrimBox）净尺寸误差（默认匹配刊期配置，如 A4 210×297mm）及四边出血位（BleedBox）是否满足 ≥ 3mm。",
+    "target_type": "pdf",
+    "default_severity": "ERROR"
+  },
+  {
+    "code": "preset_cover_spread_check",
+    "filename": "preset_cover_spread_check.py",
+    "name": "跨页外封与书脊尺寸校验",
+    "description": "专为跨页外封（封四+书脊+封一）设计，读取当前刊期书脊厚度，校验总净宽是否严格等于 2×单页宽 + 书脊厚度且四边出血达标。",
+    "target_type": "pdf",
+    "default_severity": "ERROR"
+  },
+  {
+    "code": "preset_fonts_safety",
+    "filename": "preset_fonts_safety.py",
+    "name": "字体嵌入与黑名单检查",
+    "description": "遍历全文字体表，拦截未嵌入子集的字体及印刷禁用系统字体黑名单，杜绝印厂缺字替换风险。",
+    "target_type": "pdf",
+    "default_severity": "ERROR"
+  },
+  {
+    "code": "preset_image_cmyk_dpi",
+    "filename": "preset_image_cmyk_dpi.py",
+    "name": "图像精度与印刷色彩（CMYK / DPI / 四色黑）",
+    "description": "检测页面位图有效分辨率（默认阈值 300 DPI），拦截 RGB 色彩空间图像及正文四色黑文字，并在看样器高亮定位。",
+    "target_type": "pdf",
+    "default_severity": "ERROR"
+  },
+  {
+    "code": "preset_page_integrity",
+    "filename": "preset_page_integrity.py",
+    "name": "页数核对与空白页检测",
+    "description": "核对交付 PDF 实际页数与分配坑位期望页数是否一致，可选奇偶页校验，并基于像素方差识别疑似误出空白页。",
+    "target_type": "pdf",
+    "default_severity": "ERROR"
+  },
+  {
+    "code": "preset_anti_cross_image_read",
+    "filename": "preset_anti_cross_image_read.py",
+    "name": "防“跨图跳读”版式检测",
+    "description": "通过几何包围盒判定同一行正文是否被居中插图腰斩导致读者视线必须跨图左右跳读，将违规图片坐标回传前端红框高亮。",
+    "target_type": "pdf",
+    "default_severity": "ERROR"
+  },
+  {
+    "code": "preset_doc_submission_basic",
+    "filename": "preset_doc_submission_basic.py",
+    "name": "上游投稿基础体检（字数 / 原图清晰度 / 占位符）",
+    "description": "检查纯文字稿件字数区间、原始配图长边像素下限（拦截微信压缩低清图）及正文中残留的待补充占位符。",
+    "target_type": "doc",
+    "default_severity": "WARNING"
+  }
+]
