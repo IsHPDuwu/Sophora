@@ -98,7 +98,7 @@ function SortableFlatplanRow({
       )}
     >
       {/* 1. Drag Handle + Physical Page Range */}
-      <td className="py-2.5 pl-3 pr-2 whitespace-nowrap w-[148px]">
+      <td className="py-2.5 pl-3 pr-2 whitespace-nowrap w-[12%]">
         <div className="flex items-center gap-1.5">
           {canDrag ? (
             <button
@@ -121,7 +121,7 @@ function SortableFlatplanRow({
       </td>
 
       {/* 2. Slot Type + Section Name */}
-      <td className="py-2.5 px-3 whitespace-nowrap">
+      <td className="py-2.5 px-3 w-[17%]">
         <div className="flex items-center gap-2">
           <Badge
             variant={slot.slot_type === "cover" ? "default" : "outline"}
@@ -141,7 +141,7 @@ function SortableFlatplanRow({
       </td>
 
       {/* 3. Linked Submission (Clickable Direct Jump or Inline Bind) */}
-      <td className="py-2.5 px-3 max-w-[260px]">
+      <td className="py-2.5 px-3 w-[24%] max-w-0">
         {slot.submission_id && slot.submission_title ? (
           <button
             type="button"
@@ -168,7 +168,7 @@ function SortableFlatplanRow({
                 onInlinePatch(slot.id, { submission_id: e.target.value });
               }
             }}
-            className="h-7 max-w-[210px] rounded border border-dashed border-input bg-background/80 px-2 text-xs text-muted-foreground hover:border-primary/60 focus:outline-none focus:ring-1 focus:ring-ring"
+            className="h-7 w-full max-w-[14rem] rounded border border-dashed border-input bg-background/80 px-2 text-xs text-muted-foreground hover:border-primary/60 focus:outline-none focus:ring-1 focus:ring-ring"
           >
             <option value="">+ 行内绑定文稿...</option>
             {submissions.map((s) => (
@@ -185,7 +185,7 @@ function SortableFlatplanRow({
       </td>
 
       {/* 4. Text Editor + Designer Chips (Inline Quick Assign) */}
-      <td className="py-2.5 px-3 whitespace-nowrap">
+      <td className="py-2.5 px-3 whitespace-nowrap w-[16%]">
         <div className="flex items-center gap-1.5">
           {slot.submission_editor_name && (
             <span
@@ -234,7 +234,7 @@ function SortableFlatplanRow({
       </td>
 
       {/* 5. Unified End-to-End Pipeline Stage */}
-      <td className="py-2.5 px-3 whitespace-nowrap">
+      <td className="py-2.5 px-3 whitespace-nowrap w-[17%]">
         <span
           className={cn(
             "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium",
@@ -247,18 +247,16 @@ function SortableFlatplanRow({
       </td>
 
       {/* 6. Quick Actions */}
-      <td className="py-2.5 pl-2 pr-4 whitespace-nowrap text-right">
+      <td className="py-2.5 pl-2 pr-4 whitespace-nowrap text-right w-[14%]">
         <div className="inline-flex items-center gap-1.5">
-          {slot.latest_delivery && (
-            <Button
-              size="sm"
-              variant="secondary"
-              className="h-7 px-2.5 text-xs"
-              onClick={() => onOpenViewer(slot.id)}
-            >
-              看样校对 <ArrowUpRight className="h-3 w-3" />
-            </Button>
-          )}
+          <Button
+            size="sm"
+            variant="secondary"
+            className="h-7 px-2.5 text-xs"
+            onClick={() => onOpenViewer(slot.id)}
+          >
+            看样校对 <ArrowUpRight className="h-3 w-3" />
+          </Button>
           <Button
             size="sm"
             variant="outline"
@@ -683,7 +681,7 @@ export function FlatplanConsolePage() {
           </div>
         ) : viewMode === "table" && dash ? (
           /* Default Primary View: Master Flatplan Table */
-          <div className="space-y-4 max-w-[1440px] mx-auto">
+          <div className="space-y-4 w-full">
             {/* Pinned Outer Cover Group */}
             <div className="rounded-xl border border-border bg-card overflow-hidden shadow-xs">
               <div className="px-4 py-2 bg-secondary/45 border-b border-border flex items-center justify-between">
@@ -710,7 +708,7 @@ export function FlatplanConsolePage() {
                           onInlinePatch={(slotId, body) =>
                             inlinePatchMutation.mutate({ slotId, body })
                           }
-                          onOpenViewer={(id) => navigate(`/viewer/${id}`)}
+                          onOpenViewer={(id) => navigate(`/studio?slotId=${id}`)}
                           onOpenDrawer={(s, t) => {
                             setDrawerInitialTab(t ?? "delivery");
                             setDrawerSlotId(s.id);
@@ -765,12 +763,12 @@ export function FlatplanConsolePage() {
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-border bg-muted/40 text-[11px] font-medium text-muted-foreground">
-                      <th className="py-2 pl-3 pr-2">物理页码</th>
-                      <th className="py-2 px-3">坑位类型 / 栏目</th>
-                      <th className="py-2 px-3">绑定文稿（点击直达三审）</th>
-                      <th className="py-2 px-3">责编 / 美编负责人</th>
-                      <th className="py-2 px-3">全流程进度</th>
-                      <th className="py-2 pl-2 pr-4 text-right">快捷直达</th>
+                      <th className="py-2 pl-3 pr-2 w-[12%]">物理页码</th>
+                      <th className="py-2 px-3 w-[17%]">坑位类型 / 栏目</th>
+                      <th className="py-2 px-3 w-[24%]">绑定文稿（点击直达三审）</th>
+                      <th className="py-2 px-3 w-[16%]">责编 / 美编负责人</th>
+                      <th className="py-2 px-3 w-[17%]">全流程进度</th>
+                      <th className="py-2 pl-2 pr-4 text-right w-[14%]">快捷直达</th>
                     </tr>
                   </thead>
                   <DndContext
@@ -794,7 +792,7 @@ export function FlatplanConsolePage() {
                             onInlinePatch={(slotId, body) =>
                               inlinePatchMutation.mutate({ slotId, body })
                             }
-                            onOpenViewer={(id) => navigate(`/viewer/${id}`)}
+                            onOpenViewer={(id) => navigate(`/studio?slotId=${id}`)}
                             onOpenDrawer={(s, t) => {
                               setDrawerInitialTab(t ?? "delivery");
                               setDrawerSlotId(s.id);
@@ -813,14 +811,14 @@ export function FlatplanConsolePage() {
           </div>
         ) : dash ? (
           /* Secondary View: Spread Thumbnail Preview (Verso Even + Recto Odd) */
-          <div className="max-w-[1440px] mx-auto space-y-6 flatplan-grid rounded-2xl border border-border p-5">
+          <div className="w-full space-y-6 flatplan-grid rounded-2xl border border-border p-5">
             {/* Cover Strip */}
             {dash.cover_slots.length > 0 && (
               <div className="space-y-2.5">
                 <div className="text-xs font-semibold flex items-center gap-2">
                   <span className="h-2 w-2 rounded-full bg-primary" /> 外封预览
                 </div>
-                <div className="flex flex-wrap gap-4">
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(16rem,1fr))] gap-4">
                   {dash.cover_slots.map((slot) => {
                     const st = getSlotPipelineStage(slot);
                     const thumbs = (slot.latest_delivery?.thumbnails_meta ?? []) as Array<{
@@ -829,12 +827,8 @@ export function FlatplanConsolePage() {
                     return (
                       <div
                         key={slot.id}
-                        onClick={() =>
-                          slot.latest_delivery
-                            ? navigate(`/viewer/${slot.id}`)
-                            : setDrawerSlotId(slot.id)
-                        }
-                        className="rounded-xl border border-border bg-card p-3 shadow-xs cursor-pointer hover:border-primary/60 transition-all w-64 space-y-2"
+                        onClick={() => navigate(`/studio?slotId=${slot.id}`)}
+                        className="rounded-xl border border-border bg-card p-3 shadow-xs cursor-pointer hover:border-primary/60 transition-all space-y-2"
                       >
                         <div className="flex items-center justify-between text-xs">
                           <span className="font-mono font-bold text-primary">
@@ -866,7 +860,7 @@ export function FlatplanConsolePage() {
               <div className="text-xs font-semibold flex items-center gap-2">
                 <span className="h-2 w-2 rounded-full bg-emerald-600" /> 内芯对页拼版预览（左偶页 + 右奇页）
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(20rem,1fr))] gap-5">
                 {spreadPages.map((pair, idx) => (
                   <div
                     key={idx}
@@ -897,9 +891,7 @@ export function FlatplanConsolePage() {
                             key={sideIdx}
                             type="button"
                             onClick={() =>
-                              cell.slot.latest_delivery
-                                ? navigate(`/viewer/${cell.slot.id}?page=${cell.relPage}`)
-                                : setDrawerSlotId(cell.slot.id)
+                              navigate(`/studio?slotId=${cell.slot.id}&page=${cell.relPage}`)
                             }
                             className="relative aspect-[210/297] bg-white overflow-hidden group cursor-pointer text-left"
                           >
@@ -944,7 +936,7 @@ export function FlatplanConsolePage() {
         )}
       </div>
 
-      {/* Right 540px Slide-Over Slot Work Drawer */}
+      {/* Right Fluid Resizable Slide-Over Slot Work Drawer (default 38vw) */}
       <SlotWorkDrawer
         slot={activeDrawerSlot}
         open={Boolean(activeDrawerSlot)}

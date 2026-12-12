@@ -276,15 +276,13 @@ export function SlotWorkDrawer({
                 ? `绑定文稿：《${slot.submission_title}》`
                 : "尚未绑定上游文稿"}
             </span>
-            {latest && (
-              <Button
-                size="sm"
-                className="h-7 text-xs shrink-0"
-                onClick={() => navigate(`/viewer/${slot.id}`)}
-              >
-                全屏看样与校对台 <ArrowUpRight className="h-3.5 w-3.5" />
-              </Button>
-            )}
+            <Button
+              size="sm"
+              className="h-7 text-xs shrink-0"
+              onClick={() => navigate(`/studio?slotId=${slot.id}`)}
+            >
+              进入排版与看样校对台 <ArrowUpRight className="h-3.5 w-3.5" />
+            </Button>
           </SheetDescription>
         </SheetHeader>
 
@@ -435,7 +433,7 @@ export function SlotWorkDrawer({
                     size="sm"
                     variant="outline"
                     className="h-7 text-xs"
-                    onClick={() => navigate(`/viewer/${slot.id}`)}
+                    onClick={() => navigate(`/studio?slotId=${slot.id}`)}
                   >
                     去二校看样
                   </Button>
@@ -447,7 +445,7 @@ export function SlotWorkDrawer({
                       key={idx}
                       type="button"
                       onClick={() =>
-                        navigate(`/viewer/${slot.id}?page=${f.page ?? 1}&finding=${idx}`)
+                        navigate(`/studio?slotId=${slot.id}&page=${f.page ?? 1}&finding=${idx}`)
                       }
                       className={cn(
                         "w-full text-left rounded-xl border p-3 text-xs space-y-1 transition-colors cursor-pointer",
@@ -626,12 +624,10 @@ export function SlotWorkDrawer({
 
           {/* Tab 3: Version History */}
           <TabsContent value="history" className="flex-1 overflow-y-auto p-5 space-y-3 mt-0">
-            {latest && (
-              <Button className="w-full" onClick={() => navigate(`/viewer/${slot.id}`)}>
-                进入全屏看样与校对台（支持新旧版本叠图对比）
-                <ArrowUpRight className="h-4 w-4" />
-              </Button>
-            )}
+            <Button className="w-full" onClick={() => navigate(`/studio?slotId=${slot.id}`)}>
+              进入排版与看样校对台（支持新旧版本叠图对比）
+              <ArrowUpRight className="h-4 w-4" />
+            </Button>
             {deliveries.length === 0 ? (
               <div className="py-12 text-center text-xs text-muted-foreground">
                 暂无交付版本记录

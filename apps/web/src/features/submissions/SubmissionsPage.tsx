@@ -35,6 +35,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from "@/components/ui/resizable";
 
 function markdownToBasicHtml(md: string): string {
   return md
@@ -443,10 +448,20 @@ export function SubmissionsPage() {
           </div>
         </div>
       ) : (
-        /* Master-Detail Split Workspace */
-        <div className="flex-1 min-h-0 flex overflow-hidden">
-          {/* Left 320px Dense List */}
-          <aside className="w-[320px] shrink-0 border-r border-border bg-card/50 overflow-y-auto divide-y divide-border/70">
+        /* Fluid Resizable Master-Detail Split Workspace (26% : 74%) */
+        <ResizablePanelGroup
+          storageId="sophora-submissions-outer"
+          orientation="horizontal"
+          className="flex-1 min-h-0"
+        >
+          {/* Left Dense List (default 26%, draggable) */}
+          <ResizablePanel
+            id="subs-list"
+            defaultSize="26%"
+            minSize="18%"
+            maxSize="40%"
+            className="bg-card/50 overflow-y-auto divide-y divide-border/70"
+          >
             {filteredSubs.map((s) => {
               const st = SUBMISSION_STATUS_META[s.status] ?? SUBMISSION_STATUS_META.submitted;
               const estP = estimatePages(s.latest_word_count);
@@ -486,9 +501,17 @@ export function SubmissionsPage() {
                 当前筛选状态下暂无稿件
               </div>
             )}
-          </aside>
+          </ResizablePanel>
 
-          {/* Right Immersive Review Workspace */}
+          <ResizableHandle />
+
+          {/* Right Immersive Review Workspace (default 74%) */}
+          <ResizablePanel
+            id="subs-detail"
+            defaultSize="74%"
+            minSize="55%"
+            className="flex flex-col min-w-0 overflow-hidden"
+          >
           {detail && latestVersion ? (
             <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
               {/* Top Review Action Bar */}
@@ -558,10 +581,19 @@ export function SubmissionsPage() {
                 </div>
               </div>
 
-              {/* Dual-Pane Body: Manuscript/Diff + Original Images on Left, Paragraph Comments Sidebar on Right */}
-              <div className="flex-1 min-h-0 flex overflow-hidden">
-                {/* Center Manuscript + Diff + Bottom Images Gallery */}
-                <div className="flex-1 min-w-0 overflow-y-auto p-5 space-y-5">
+              {/* Inner Resizable Split: Manuscript/Diff + Images (68%) | Paragraph Comments (32%) */}
+              <ResizablePanelGroup
+                storageId="sophora-submissions-inner"
+                orientation="horizontal"
+                className="flex-1 min-h-0"
+              >
+                {/* Center Manuscript + Diff + Bottom Images Gallery (default 68%) */}
+                <ResizablePanel
+                  id="subs-editor"
+                  defaultSize="68%"
+                  minSize="45%"
+                  className="overflow-y-auto p-5 space-y-5"
+                >
                   {/* Editor / Diff Mode Switcher */}
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="inline-flex rounded-lg border border-border bg-secondary/60 p-0.5">
@@ -745,10 +777,18 @@ export function SubmissionsPage() {
                       <div className="text-xs text-muted-foreground">本版本未附带配图文件</div>
                     )}
                   </div>
-                </div>
+                </ResizablePanel>
 
-                {/* Right Dedicated 300px Paragraph / Quote Comments Sidebar */}
-                <aside className="w-[300px] shrink-0 border-l border-border bg-card/70 flex flex-col">
+                <ResizableHandle />
+
+                {/* Right Paragraph / Quote Comments Sidebar (default 32%) */}
+                <ResizablePanel
+                  id="subs-comments"
+                  defaultSize="32%"
+                  minSize="22%"
+                  maxSize="48%"
+                  className="bg-card/70 flex flex-col overflow-hidden"
+                >
                   <div className="px-3.5 py-2.5 border-b border-border flex items-center justify-between">
                     <span className="text-xs font-semibold">
                       段落 / 划词审校批注 ({latestComments.length})
@@ -843,15 +883,16 @@ export function SubmissionsPage() {
                       </div>
                     )}
                   </div>
-                </aside>
-              </div>
+                </ResizablePanel>
+              </ResizablePanelGroup>
             </div>
           ) : (
             <div className="flex-1 flex items-center justify-center text-xs text-muted-foreground">
               请选择左侧稿件开始三审校对
             </div>
           )}
-        </div>
+          </ResizablePanel>
+        </ResizablePanelGroup>
       )}
 
       {/* Upload New Submission Dialog */}
