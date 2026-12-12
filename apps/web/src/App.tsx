@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes, useParams, useSearchParams } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "sonner";
 import { refreshAccessToken } from "@/lib/api";
@@ -7,12 +7,10 @@ import { useAppStore } from "@/stores/appStore";
 import { AppShell } from "@/components/layout/AppShell";
 import { LoginPage } from "@/features/auth/LoginPage";
 import { FlatplanConsolePage } from "@/features/flatplan/FlatplanConsolePage";
-import { MyLayoutsPage } from "@/features/visual/MyLayoutsPage";
-import { ProofreadingQueuePage } from "@/features/visual/ProofreadingQueuePage";
+import { StudioPage } from "@/features/studio/StudioPage";
 import { SubmissionsPage } from "@/features/submissions/SubmissionsPage";
 import { PublicMagicSubmitPage } from "@/features/submissions/PublicMagicSubmitPage";
 import { PreflightStudioPage } from "@/features/preflight/PreflightStudioPage";
-import { PdfViewerPage } from "@/features/viewer/PdfViewerPage";
 import { AssemblyExportPage } from "@/features/assembly/AssemblyExportPage";
 import { AssetsHubPage } from "@/features/assets-hub/AssetsHubPage";
 import { SettingsPage } from "@/features/settings/SettingsPage";
@@ -33,6 +31,15 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
     return <Navigate to="/login" replace />;
   }
   return <>{children}</>;
+}
+
+/** Compatibility redirect from legacy /viewer/:slotId deep links into unified /studio */
+function LegacyViewerRedirect() {
+  const { slotId } = useParams<{ slotId: string }>();
+  const [searchParams] = useSearchParams();
+  const next = new URLSearchParams(searchParams);
+  if (slotId) next.set("slotId", slotId);
+  return <Navigate to={`/studio?${next.toString()}`} replace />;
 }
 
 export function App() {
@@ -82,7 +89,7 @@ export function App() {
             path="/viewer/:slotId"
             element={
               <ProtectedRoute>
-                <PdfViewerPage />
+                <LegacyViewerRedirect />
               </ProtectedRoute>
             }
           />
@@ -98,8 +105,9 @@ export function App() {
             <Route path="flatplan" element={<FlatplanConsolePage />} />
             <Route path="issues" element={<Navigate to="/flatplan" replace />} />
             <Route path="submissions" element={<SubmissionsPage />} />
-            <Route path="my-layouts" element={<MyLayoutsPage />} />
-            <Route path="proofreading" element={<ProofreadingQueuePage />} />
+            <Route path="studio" element={<StudioPage />} />
+            <Route path="my-layouts" element={<Navigate to="/studio?tab=mine" replace />} />
+            <Route path="proofreading" element={<Navigate to="/studio?tab=proofreading" replace />} />
             <Route path="preflight" element={<PreflightStudioPage />} />
             <Route path="assembly" element={<AssemblyExportPage />} />
             <Route path="assets" element={<AssetsHubPage />} />
