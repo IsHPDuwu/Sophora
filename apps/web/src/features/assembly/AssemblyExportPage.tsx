@@ -211,7 +211,7 @@ export function AssemblyExportPage() {
           <span className="text-xs text-muted-foreground truncate hidden md:inline">
             {activeIssue
               ? `${activeIssue.name} (${activeIssue.issue_code}) · ${activeIssue.page_width_mm}×${activeIssue.page_height_mm}mm · 出血 ${activeIssue.bleed_mm}mm · 书脊 ${activeIssue.spine_width_mm}mm`
-              : "pikepdf 无损保留 CMYK 出血 · ReportLab K100 连续页码 · Ghostscript 150 DPI 电子阅读版"}
+              : "pikepdf 原生内容流原色回填 {{PAGE}} · 跨页智能切片 · Ghostscript 150 DPI 电子阅读版"}
           </span>
         </div>
         <Button variant="outline" size="sm" className="h-8 shrink-0" asChild>
@@ -291,7 +291,7 @@ export function AssemblyExportPage() {
                       checked={injectHeaders}
                       onChange={(e) => setInjectHeaders(e.target.checked)}
                     />
-                    在正文页注入纯单色黑 K100 眉题与连续页码（跳过外封与占页不印码前置页）
+                    自动原色回填母版 {"{{PAGE}}"} / {"{{SECTION}}"} 占位符（无占位符页面兜底压印 K100 眉题页码；占页不印码页自动移除占位符）
                   </label>
                   <label className="flex items-center gap-2 cursor-pointer">
                     <input

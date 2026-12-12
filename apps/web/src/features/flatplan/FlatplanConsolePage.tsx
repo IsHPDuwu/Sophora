@@ -1134,7 +1134,7 @@ export function FlatplanConsolePage() {
                     checked={suppressPg}
                     onChange={(e) => setSuppressPg(e.target.checked)}
                   />
-                  隐藏全局页码水印（占页不印码）
+                  合刊时移除母版 {"{{PAGE}}"} 占位符（占页不印码，无白块遮挡）
                 </label>
                 {slotType === "article" && (
                   <label className="flex items-center gap-2 cursor-pointer">

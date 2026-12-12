@@ -635,7 +635,7 @@ export function SlotWorkDrawer({
                       checked={suppressPg}
                       onChange={(e) => setSuppressPg(e.target.checked)}
                     />
-                    合刊时隐藏页码与眉题水印（占页不印码，适用于扉页 / 版权页）
+                    合刊时从内容流移除母版 {"{{PAGE}}"} 占位符不印页码（占页不印码，适用于扉页 / 版权页）
                   </label>
                   {slot.slot_type === "article" && (
                     <label className="flex items-center gap-2 cursor-pointer">
