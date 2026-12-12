@@ -206,6 +206,18 @@ def validate(target, context) -> list[dict]:
           ]
         }
       ],
+      "placeholders": [
+        {
+          "token": "{{PAGE}}",
+          "bbox": [0.85, 0.94, 0.92, 0.96],
+          "origin_pt": [512.0, 795.4],
+          "font": "NotoSerifCJKsc",
+          "font_size": 9.0,
+          "color_rgb": [255, 255, 255],
+          "color_cmyk": [0.0, 0.0, 0.0, 0.0],
+          "is_white": true
+        }
+      ],
       "images": [
         {
           "bbox": [0.35, 0.22, 0.65, 0.45],

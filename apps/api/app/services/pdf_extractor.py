@@ -10,6 +10,7 @@ import pikepdf
 from PIL import Image, ImageStat
 
 from app.core.storage import get_storage
+from app.services.pdf_placeholder_service import extract_page_placeholders
 
 logger = logging.getLogger(__name__)
 
@@ -167,6 +168,9 @@ def extract_pdf_metadata_and_thumbnails(
                         stext = sp.get("text", "")
                         sb = sp.get("bbox", lb)
                         sz = float(sp.get("size", 10.0))
+                        # Ignore sub-0.5pt hidden master glyph-retention anchors (e.g. 0.1pt "0123456789")
+                        if sz < 0.5:
+                            continue
                         color_int = int(sp.get("color", 0))
                         r = (color_int >> 16) & 0xFF
                         g = (color_int >> 8) & 0xFF
@@ -205,6 +209,9 @@ def extract_pdf_metadata_and_thumbnails(
                                 "spans": spans_out,
                             }
                         )
+
+            # 1b. Extract master placeholders ({{PAGE}}, {{SECTION}}, {{P_ART_XX}}) with bbox & original color
+            placeholders_out = extract_page_placeholders(page, raw_dict=raw_dict)
 
             # 2. Extract images with effective DPI & colorspace
             images_out: list[dict[str, Any]] = []
@@ -307,6 +314,7 @@ def extract_pdf_metadata_and_thumbnails(
                     "pixel_variance": pixel_variance,
                     "text_char_count": text_char_count,
                     "text_lines": text_lines,
+                    "placeholders": placeholders_out,
                     "images": images_out,
                     "fonts": fonts_out,
                     "rich_black_texts": box_info["rich_black_texts"],

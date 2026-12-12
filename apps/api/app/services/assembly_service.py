@@ -19,6 +19,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas as rl_canvas
 
 from app.core.config import get_settings
+from app.services.pdf_placeholder_service import process_page_placeholders
 
 logger = logging.getLogger(__name__)
 
@@ -298,7 +299,8 @@ def backfill_toc_placeholders_pdf(
     source_toc_pdf_bytes: bytes,
     toc_entries: list[dict[str, Any]],
 ) -> bytes:
-    """Mode B: Locate {{P_ART_XX}} placeholders in designer TOC PDF and stamp K100 page numbers."""
+    """Mode B: Replace {{P_ART_XX}} placeholders in designer TOC PDF via lossless content-stream
+    replacement (preserving original font/color/background) with same-color ReportLab fallback."""
     mapping: dict[str, str] = {}
     for entry in toc_entries:
         code = str(entry.get("placeholder_code") or "")
@@ -310,53 +312,15 @@ def backfill_toc_placeholders_pdf(
         return source_toc_pdf_bytes
 
     font_name = _ensure_cjk_reportlab_font()
-    fitz_doc = fitz.open(stream=source_toc_pdf_bytes, filetype="pdf")
-    replacements_by_page: dict[int, list[tuple[fitz.Rect, str, float, float]]] = {}
-    try:
-        for p_idx in range(len(fitz_doc)):
-            page = fitz_doc[p_idx]
-            ph = float(page.rect.height)
-            pw = float(page.rect.width)
-            hits: list[tuple[fitz.Rect, str, float, float]] = []
-            for token, page_str in mapping.items():
-                rects = page.search_for(token)
-                for r in rects:
-                    hits.append((r, page_str, pw, ph))
-            if hits:
-                replacements_by_page[p_idx] = hits
-    finally:
-        fitz_doc.close()
-
-    if not replacements_by_page:
-        return source_toc_pdf_bytes
-
-    out_buf = io.BytesIO()
-    with pikepdf.open(io.BytesIO(source_toc_pdf_bytes)) as pdf:
-        for p_idx, hits in replacements_by_page.items():
-            pw = hits[0][2]
-            ph = hits[0][3]
-            ov_buf = io.BytesIO()
-            c = rl_canvas.Canvas(ov_buf, pagesize=(pw, ph), initialFontName=font_name)
-            for rect, page_str, _, _ in hits:
-                # Convert fitz top-left Y to PDF bottom-left Y
-                rl_x = float(rect.x0)
-                rl_y = ph - float(rect.y1)
-                rl_w = max(12.0, float(rect.width))
-                rl_h = max(10.0, float(rect.height))
-                # White K0 mask over placeholder text
-                c.setFillColor(K0_WHITE)
-                c.rect(rl_x - 1.0, rl_y - 1.0, rl_w + 2.0, rl_h + 2.0, fill=1, stroke=0)
-                # Pure CMYK K100 page number
-                c.setFillColor(K100_BLACK)
-                font_size = max(8.0, min(14.0, rl_h * 0.85))
-                c.setFont(font_name, font_size)
-                c.drawString(rl_x, rl_y + (rl_h - font_size) * 0.25, page_str)
-            c.showPage()
-            c.save()
-            _overlay_pdf_page(pdf, p_idx, ov_buf.getvalue())
-        pdf.save(out_buf)
-
-    return out_buf.getvalue()
+    with pikepdf.open(io.BytesIO(source_toc_pdf_bytes)) as src:
+        num_pages = len(src.pages)
+    page_maps = {p_idx: dict(mapping) for p_idx in range(num_pages)}
+    replaced_bytes, _stats = process_page_placeholders(
+        pdf_bytes=source_toc_pdf_bytes,
+        page_token_maps=page_maps,
+        fallback_font_name=font_name,
+    )
+    return replaced_bytes
 
 
 def _create_placeholder_blank_page_pdf(
@@ -601,10 +565,11 @@ def assemble_issue_pdfs(
         else:
             slot_start_pages[s.slot_id] = None
 
-    # 2. Build 01_Inner_Body.pdf losslessly with pikepdf + K100 folio overlays + Outline bookmarks
+    # 2. Build 01_Inner_Body.pdf losslessly with pikepdf + native {{PAGE}}/{{SECTION}} replacement + K100 fallback
     if progress_cb:
-        progress_cb("正在无损拼合内芯版面并注入 CMYK K100 连续页码...")
+        progress_cb("正在无损拼合内芯版面并原色回填母版 {{PAGE}} 页码占位符...")
 
+    fallback_font_name = _ensure_cjk_reportlab_font()
     inner_pdf = pikepdf.Pdf.new()
     outline_entries: list[tuple[str, int]] = []  # (title, 0-based page index in inner_pdf)
 
@@ -638,6 +603,28 @@ def assemble_issue_pdfs(
                 count=slot_page_counts.get(s.slot_id, s.expected_pages),
             )
 
+        # Dual-layer native {{PAGE}} / {{SECTION}} placeholder replacement (or clean content-stream removal if suppressed)
+        start_pg = slot_start_pages.get(s.slot_id)
+        with pikepdf.open(io.BytesIO(slot_bytes)) as count_pdf:
+            slot_num_pages = len(count_pdf.pages)
+
+        page_token_maps: dict[int, dict[str, str]] = {}
+        for offset in range(slot_num_pages):
+            if s.suppress_page_number or start_pg is None:
+                # Suppressed / front-matter / TOC: cleanly remove any {{PAGE}} / {{SECTION}} from content stream
+                page_token_maps[offset] = {"{{PAGE}}": "", "{{SECTION}}": ""}
+            else:
+                page_token_maps[offset] = {
+                    "{{PAGE}}": f"{start_pg + offset:02d}",
+                    "{{SECTION}}": s.section_name,
+                }
+
+        slot_bytes, ph_stats = process_page_placeholders(
+            pdf_bytes=slot_bytes,
+            page_token_maps=page_token_maps,
+            fallback_font_name=fallback_font_name,
+        )
+
         start_idx_in_pdf = len(inner_pdf.pages)
         if s.include_in_toc:
             bm_title = f"{s.section_name} · {s.title}" if s.title else s.section_name
@@ -649,10 +636,12 @@ def assemble_issue_pdfs(
             num_pages = len(src.pages)
             inner_pdf.pages.extend(src.pages)
 
-        # Inject pure K100 page number & running header on non-suppressed pages
-        start_pg = slot_start_pages.get(s.slot_id)
+        # For legacy pages WITHOUT any {{PAGE}} master placeholder, optionally stamp pure K100 corner folio
         if not s.suppress_page_number and start_pg is not None:
             for offset in range(num_pages):
+                st = ph_stats.get(offset)
+                if st and "{{PAGE}}" in st.found_tokens:
+                    continue  # Already handled natively in-place (or same-color fallback)!
                 pdf_page_idx = start_idx_in_pdf + offset
                 page_obj = inner_pdf.pages[pdf_page_idx]
                 mb = [float(v) for v in page_obj.MediaBox]
@@ -698,7 +687,15 @@ def assemble_issue_pdfs(
     for cs in cover_slots:
         if cs.pdf_bytes:
             pos = (cs.cover_position or "FULL_SPREAD").upper()
-            cover_by_pos[pos] = cs.pdf_bytes
+            # Cleanly strip any accidental {{PAGE}}/{{SECTION}} master placeholders on cover pages
+            with pikepdf.open(io.BytesIO(cs.pdf_bytes)) as csrc:
+                c_maps = {idx: {"{{PAGE}}": "", "{{SECTION}}": ""} for idx in range(len(csrc.pages))}
+            cleaned_cover, _ = process_page_placeholders(
+                pdf_bytes=cs.pdf_bytes,
+                page_token_maps=c_maps,
+                fallback_font_name=fallback_font_name,
+            )
+            cover_by_pos[pos] = cleaned_cover
 
     if "FULL_SPREAD" in cover_by_pos:
         cover_print_bytes = cover_by_pos["FULL_SPREAD"]
