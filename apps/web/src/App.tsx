@@ -6,8 +6,9 @@ import { refreshAccessToken } from "@/lib/api";
 import { useAppStore } from "@/stores/appStore";
 import { AppShell } from "@/components/layout/AppShell";
 import { LoginPage } from "@/features/auth/LoginPage";
-import { DashboardFlatplanPage } from "@/features/dashboard/DashboardFlatplanPage";
-import { IssuesPage } from "@/features/issues/IssuesPage";
+import { FlatplanConsolePage } from "@/features/flatplan/FlatplanConsolePage";
+import { MyLayoutsPage } from "@/features/visual/MyLayoutsPage";
+import { ProofreadingQueuePage } from "@/features/visual/ProofreadingQueuePage";
 import { SubmissionsPage } from "@/features/submissions/SubmissionsPage";
 import { PublicMagicSubmitPage } from "@/features/submissions/PublicMagicSubmitPage";
 import { PreflightStudioPage } from "@/features/preflight/PreflightStudioPage";
@@ -93,9 +94,12 @@ export function App() {
               </ProtectedRoute>
             }
           >
-            <Route index element={<DashboardFlatplanPage />} />
-            <Route path="issues" element={<IssuesPage />} />
+            <Route index element={<Navigate to="/flatplan" replace />} />
+            <Route path="flatplan" element={<FlatplanConsolePage />} />
+            <Route path="issues" element={<Navigate to="/flatplan" replace />} />
             <Route path="submissions" element={<SubmissionsPage />} />
+            <Route path="my-layouts" element={<MyLayoutsPage />} />
+            <Route path="proofreading" element={<ProofreadingQueuePage />} />
             <Route path="preflight" element={<PreflightStudioPage />} />
             <Route path="assembly" element={<AssemblyExportPage />} />
             <Route path="assets" element={<AssetsHubPage />} />

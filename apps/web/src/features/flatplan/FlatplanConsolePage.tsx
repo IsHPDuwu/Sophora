@@ -1,0 +1,1115 @@
+import { useEffect, useMemo, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  DndContext,
+  closestCenter,
+  KeyboardSensor,
+  PointerSensor,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from "@dnd-kit/core";
+import {
+  arrayMove,
+  SortableContext,
+  sortableKeyboardCoordinates,
+  verticalListSortingStrategy,
+  useSortable,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import {
+  ArrowUpRight,
+  BookOpen,
+  GripVertical,
+  LayoutGrid,
+  List,
+  Plus,
+  SlidersHorizontal,
+  Sparkles,
+} from "lucide-react";
+import { toast } from "sonner";
+import { apiClient, extractErrorMessage, type Schemas } from "@/lib/api";
+import {
+  cn,
+  formatSlotPageRange,
+  getInitials,
+  getSlotPipelineStage,
+  SLOT_TYPE_LABELS,
+} from "@/lib/utils";
+import { useActiveRoles, useAppStore } from "@/stores/appStore";
+import { SlotWorkDrawer } from "@/features/flatplan/SlotWorkDrawer";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Input, Label } from "@/components/ui/input";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+
+type SlotItem = Schemas["SlotResponse"];
+type SlotType = "cover" | "front_matter" | "toc" | "article";
+type CoverPos = "C1" | "C2" | "C3" | "C4" | "FULL_SPREAD";
+
+function SortableFlatplanRow({
+  slot,
+  canDrag,
+  isChief,
+  members,
+  submissions,
+  onInlinePatch,
+  onOpenViewer,
+  onOpenDrawer,
+  onOpenSubmission,
+}: {
+  slot: SlotItem;
+  canDrag: boolean;
+  isChief: boolean;
+  members: Schemas["MemberResponse"][];
+  submissions: Schemas["SubmissionResponse"][];
+  onInlinePatch: (slotId: string, body: Schemas["SlotUpdateRequest"]) => void;
+  onOpenViewer: (slotId: string) => void;
+  onOpenDrawer: (slot: SlotItem, tab?: "config" | "delivery" | "history") => void;
+  onOpenSubmission: (submissionId: string) => void;
+}) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: slot.id,
+    disabled: !canDrag,
+  });
+
+  const style = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+  };
+
+  const stage = getSlotPipelineStage(slot);
+  const pageRange = formatSlotPageRange(slot);
+
+  return (
+    <tr
+      ref={setNodeRef}
+      style={style}
+      className={cn(
+        "group border-b border-border/70 hover:bg-secondary/35 transition-colors",
+        isDragging && "bg-accent/70 shadow-md relative z-20"
+      )}
+    >
+      {/* 1. Drag Handle + Physical Page Range */}
+      <td className="py-2.5 pl-3 pr-2 whitespace-nowrap w-[148px]">
+        <div className="flex items-center gap-1.5">
+          {canDrag ? (
+            <button
+              type="button"
+              {...attributes}
+              {...listeners}
+              className="p-0.5 text-muted-foreground/60 hover:text-foreground cursor-grab active:cursor-grabbing"
+              title="拖拽调序（松手自动重算后续所有页码）"
+            >
+              <GripVertical className="h-4 w-4" />
+            </button>
+          ) : (
+            <span className="w-5 inline-block" />
+          )}
+          <span className="font-mono text-xs font-bold text-primary">{pageRange}</span>
+          <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+            {slot.expected_pages}P
+          </span>
+        </div>
+      </td>
+
+      {/* 2. Slot Type + Section Name */}
+      <td className="py-2.5 px-3 whitespace-nowrap">
+        <div className="flex items-center gap-2">
+          <Badge
+            variant={slot.slot_type === "cover" ? "default" : "outline"}
+            className="text-[10px] px-1.5 py-0 shrink-0"
+          >
+            {slot.slot_type === "front_matter"
+              ? "前置占页"
+              : (SLOT_TYPE_LABELS[slot.slot_type] ?? slot.slot_type)}
+          </Badge>
+          <span className="font-medium text-sm">{slot.section_name}</span>
+          {slot.suppress_page_number && slot.slot_type !== "cover" && (
+            <span className="text-[10px] text-muted-foreground" title="合刊时占页不印页码">
+              · 不印码
+            </span>
+          )}
+        </div>
+      </td>
+
+      {/* 3. Linked Submission (Clickable Direct Jump or Inline Bind) */}
+      <td className="py-2.5 px-3 max-w-[260px]">
+        {slot.submission_id && slot.submission_title ? (
+          <button
+            type="button"
+            onClick={() => onOpenSubmission(slot.submission_id!)}
+            className="group/link text-left max-w-full cursor-pointer"
+            title="点击直达投稿池与三审台展开该文稿"
+          >
+            <div className="text-xs font-medium text-foreground group-hover/link:text-primary group-hover/link:underline truncate flex items-center gap-1">
+              <span className="truncate">{slot.submission_title}</span>
+              <ArrowUpRight className="h-3 w-3 opacity-0 group-hover/link:opacity-100 shrink-0 transition-opacity" />
+            </div>
+            <div className="text-[10px] font-mono text-muted-foreground truncate">
+              {slot.submission_author || "—"}
+              {slot.submission_word_count != null
+                ? ` · ${slot.submission_word_count.toLocaleString()}字`
+                : ""}
+            </div>
+          </button>
+        ) : slot.slot_type === "article" && isChief ? (
+          <select
+            value=""
+            onChange={(e) => {
+              if (e.target.value) {
+                onInlinePatch(slot.id, { submission_id: e.target.value });
+              }
+            }}
+            className="h-7 max-w-[210px] rounded border border-dashed border-input bg-background/80 px-2 text-xs text-muted-foreground hover:border-primary/60 focus:outline-none focus:ring-1 focus:ring-ring"
+          >
+            <option value="">+ 行内绑定文稿...</option>
+            {submissions.map((s) => (
+              <option key={s.id} value={s.id}>
+                [{s.status === "text_locked" ? "定稿" : "审校"}] {s.title}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <span className="text-xs text-muted-foreground/70">
+            {slot.slot_type === "article" ? "待配稿" : "—"}
+          </span>
+        )}
+      </td>
+
+      {/* 4. Text Editor + Designer Chips (Inline Quick Assign) */}
+      <td className="py-2.5 px-3 whitespace-nowrap">
+        <div className="flex items-center gap-1.5">
+          {slot.submission_editor_name && (
+            <span
+              className="inline-flex items-center gap-1 rounded-full bg-secondary px-2 py-0.5 text-[11px]"
+              title="责任编辑"
+            >
+              <span className="h-4 w-4 rounded-full bg-blue-600/15 text-blue-700 dark:text-blue-300 text-[9px] font-bold flex items-center justify-center">
+                {getInitials(slot.submission_editor_name)}
+              </span>
+              <span>责:{slot.submission_editor_name}</span>
+            </span>
+          )}
+
+          {isChief ? (
+            <select
+              value={slot.designer_id ?? ""}
+              onChange={(e) =>
+                onInlinePatch(slot.id, { designer_id: e.target.value || null })
+              }
+              className={cn(
+                "h-6 rounded-full border px-2 text-[11px] bg-card cursor-pointer focus:outline-none focus:ring-1 focus:ring-ring",
+                slot.designer_id
+                  ? "border-border text-foreground font-medium"
+                  : "border-dashed border-input text-muted-foreground"
+              )}
+              title="行内快捷指派 / 改派美编"
+            >
+              <option value="">+ 派美编</option>
+              {members.map((m) => (
+                <option key={m.user_id} value={m.user_id}>
+                  美:{m.display_name}
+                </option>
+              ))}
+            </select>
+          ) : slot.designer_name ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-secondary px-2 py-0.5 text-[11px]">
+              <span className="h-4 w-4 rounded-full bg-primary/15 text-primary text-[9px] font-bold flex items-center justify-center">
+                {getInitials(slot.designer_name)}
+              </span>
+              <span>美:{slot.designer_name}</span>
+            </span>
+          ) : (
+            <span className="text-[11px] text-muted-foreground">未派美编</span>
+          )}
+        </div>
+      </td>
+
+      {/* 5. Unified End-to-End Pipeline Stage */}
+      <td className="py-2.5 px-3 whitespace-nowrap">
+        <span
+          className={cn(
+            "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium",
+            stage.badgeClass
+          )}
+        >
+          <span className={cn("h-1.5 w-1.5 rounded-full shrink-0", stage.dotClass)} />
+          {stage.label}
+        </span>
+      </td>
+
+      {/* 6. Quick Actions */}
+      <td className="py-2.5 pl-2 pr-4 whitespace-nowrap text-right">
+        <div className="inline-flex items-center gap-1.5">
+          {slot.latest_delivery && (
+            <Button
+              size="sm"
+              variant="secondary"
+              className="h-7 px-2.5 text-xs"
+              onClick={() => onOpenViewer(slot.id)}
+            >
+              看样校对 <ArrowUpRight className="h-3 w-3" />
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 px-2.5 text-xs"
+            onClick={() => onOpenDrawer(slot, slot.latest_delivery ? "delivery" : "config")}
+          >
+            <SlidersHorizontal className="h-3 w-3" /> 交稿 / 配置
+          </Button>
+        </div>
+      </td>
+    </tr>
+  );
+}
+
+export function FlatplanConsolePage() {
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const queryClient = useQueryClient();
+  const { activePublicationId, activeIssueId, setCreateIssueModalOpen } = useAppStore();
+  const roles = useActiveRoles();
+  const isChief = roles.has("chief_editor");
+
+  const [viewMode, setViewMode] = useState<"table" | "spreads">("table");
+  const [drawerSlotId, setDrawerSlotId] = useState<string | null>(null);
+  const [drawerInitialTab, setDrawerInitialTab] = useState<"config" | "delivery" | "history">(
+    "delivery"
+  );
+
+  // Add Slot dialog
+  const [addSlotOpen, setAddSlotOpen] = useState(false);
+  const [slotType, setSlotType] = useState<SlotType>("article");
+  const [coverPos, setCoverPos] = useState<CoverPos>("FULL_SPREAD");
+  const [sectionName, setSectionName] = useState("");
+  const [expectedPages, setExpectedPages] = useState("2");
+  const [suppressPg, setSuppressPg] = useState(false);
+  const [includeToc, setIncludeToc] = useState(true);
+  const [submissionId, setSubmissionId] = useState("");
+  const [designerId, setDesignerId] = useState("");
+  const [profileId, setProfileId] = useState("");
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+  );
+
+  const dashboardQuery = useQuery({
+    queryKey: ["issue-dashboard", activeIssueId],
+    enabled: Boolean(activePublicationId && activeIssueId),
+    refetchInterval: (q) => {
+      const d = q.state.data;
+      const anyRunning =
+        d &&
+        [...d.cover_slots, ...d.inner_slots].some((s) => s.status === "preflight_running");
+      return anyRunning ? 2500 : 12000;
+    },
+    queryFn: async () => {
+      const { data, error } = await apiClient.GET("/api/v1/issues/{issue_id}/dashboard", {
+        params: { path: { issue_id: activeIssueId! } },
+      });
+      if (error || !data) throw new Error(extractErrorMessage(error));
+      return data;
+    },
+  });
+
+  const membersQuery = useQuery({
+    queryKey: ["pub-members", activePublicationId],
+    enabled: Boolean(activePublicationId),
+    queryFn: async () => {
+      const { data, error } = await apiClient.GET("/api/v1/publications/current/members");
+      if (error || !data) throw new Error(extractErrorMessage(error));
+      return data;
+    },
+  });
+
+  const subsQuery = useQuery({
+    queryKey: ["submissions", activePublicationId],
+    enabled: Boolean(activePublicationId),
+    queryFn: async () => {
+      const { data, error } = await apiClient.GET("/api/v1/submissions");
+      if (error || !data) throw new Error(extractErrorMessage(error));
+      return data;
+    },
+  });
+
+  const profilesQuery = useQuery({
+    queryKey: ["preflight-profiles", activePublicationId, "pdf"],
+    enabled: Boolean(activePublicationId),
+    queryFn: async () => {
+      const { data, error } = await apiClient.GET("/api/v1/preflight/profiles", {
+        params: { query: { target_type: "pdf" } },
+      });
+      if (error || !data) throw new Error(extractErrorMessage(error));
+      return data;
+    },
+  });
+
+  // React to Cmd+K query params (?action=new-slot or ?slotId=...)
+  useEffect(() => {
+    const action = searchParams.get("action");
+    const slotIdParam = searchParams.get("slotId");
+    if (action === "new-slot" && activeIssueId) {
+      setAddSlotOpen(true);
+      searchParams.delete("action");
+      setSearchParams(searchParams, { replace: true });
+    } else if (slotIdParam) {
+      setDrawerSlotId(slotIdParam);
+      setDrawerInitialTab("delivery");
+      searchParams.delete("slotId");
+      setSearchParams(searchParams, { replace: true });
+    }
+  }, [searchParams, activeIssueId, setSearchParams]);
+
+  const dash = dashboardQuery.data ?? null;
+  const allSlots = useMemo(
+    () => (dash ? [...dash.cover_slots, ...dash.inner_slots] : []),
+    [dash]
+  );
+  const activeDrawerSlot = allSlots.find((s) => s.id === drawerSlotId) ?? null;
+
+  const invalidateAll = () => {
+    queryClient.invalidateQueries({ queryKey: ["issue-dashboard", activeIssueId] });
+    queryClient.invalidateQueries({ queryKey: ["issue-slots", activeIssueId] });
+    queryClient.invalidateQueries({ queryKey: ["issues"] });
+  };
+
+  const reorderMutation = useMutation({
+    mutationFn: async (orderedIds: string[]) => {
+      const { data, error } = await apiClient.PUT("/api/v1/issues/{issue_id}/flatplan/reorder", {
+        params: { path: { issue_id: activeIssueId! } },
+        body: { ordered_slot_ids: orderedIds },
+      });
+      if (error || !data) throw new Error(extractErrorMessage(error));
+      return data;
+    },
+    onSuccess: () => {
+      toast.success("已调序并实时重算全刊页码");
+      invalidateAll();
+    },
+    onError: (err) => toast.error(extractErrorMessage(err)),
+  });
+
+  const inlinePatchMutation = useMutation({
+    mutationFn: async ({ slotId, body }: { slotId: string; body: Schemas["SlotUpdateRequest"] }) => {
+      const { data, error } = await apiClient.PATCH("/api/v1/slots/{slot_id}", {
+        params: { path: { slot_id: slotId } },
+        body,
+      });
+      if (error || !data) throw new Error(extractErrorMessage(error));
+      return data;
+    },
+    onSuccess: () => {
+      toast.success("已就地更新派单信息");
+      invalidateAll();
+    },
+    onError: (err) => toast.error(extractErrorMessage(err)),
+  });
+
+  const applyTemplateMutation = useMutation({
+    mutationFn: async () => {
+      const { data, error } = await apiClient.POST(
+        "/api/v1/issues/{issue_id}/apply-standard-template",
+        { params: { path: { issue_id: activeIssueId! } } }
+      );
+      if (error || !data) throw new Error(extractErrorMessage(error));
+      return data;
+    },
+    onSuccess: (created) => {
+      toast.success(`已一键生成标准刊期骨架（共 ${created.length} 个坑位）`);
+      invalidateAll();
+    },
+    onError: (err) => toast.error(extractErrorMessage(err)),
+  });
+
+  const createSlotMutation = useMutation({
+    mutationFn: async () => {
+      if (!activeIssueId) throw new Error("请先新建或选择刊期");
+      const { data, error } = await apiClient.POST("/api/v1/issues/{issue_id}/slots", {
+        params: { path: { issue_id: activeIssueId } },
+        body: {
+          section_name: sectionName.trim(),
+          slot_type: slotType,
+          cover_position: slotType === "cover" ? coverPos : null,
+          expected_pages: Number(expectedPages) || 1,
+          suppress_page_number: slotType === "cover" ? true : suppressPg,
+          include_in_toc: slotType === "article" ? includeToc : false,
+          submission_id: submissionId || null,
+          designer_id: designerId || null,
+          preflight_profile_id: profileId || null,
+        },
+      });
+      if (error || !data) throw new Error(extractErrorMessage(error));
+      return data;
+    },
+    onSuccess: () => {
+      toast.success("已新增坑位并重算页码");
+      setAddSlotOpen(false);
+      setSectionName("");
+      setSubmissionId("");
+      invalidateAll();
+    },
+    onError: (err) => toast.error(extractErrorMessage(err)),
+  });
+
+  const handleDragEnd = (event: DragEndEvent) => {
+    if (!dash || !isChief) return;
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    const inner = dash.inner_slots;
+    const oldIndex = inner.findIndex((s) => s.id === active.id);
+    const newIndex = inner.findIndex((s) => s.id === over.id);
+    if (oldIndex < 0 || newIndex < 0) return;
+    const reordered = arrayMove(inner, oldIndex, newIndex);
+    reorderMutation.mutate([
+      ...dash.cover_slots.map((s) => s.id),
+      ...reordered.map((s) => s.id),
+    ]);
+  };
+
+  const applySlotTypeDefaults = (nextType: SlotType) => {
+    setSlotType(nextType);
+    if (nextType === "cover") {
+      setExpectedPages("1");
+      setSuppressPg(true);
+      setIncludeToc(false);
+      if (!sectionName) setSectionName("跨页外封");
+    } else if (nextType === "front_matter") {
+      setExpectedPages("2");
+      setSuppressPg(true);
+      setIncludeToc(false);
+      if (!sectionName) setSectionName("扉页与版权页");
+    } else if (nextType === "toc") {
+      setExpectedPages("2");
+      setSuppressPg(true);
+      setIncludeToc(false);
+      if (!sectionName) setSectionName("总目录");
+    } else {
+      setExpectedPages("2");
+      setSuppressPg(false);
+      setIncludeToc(true);
+    }
+  };
+
+  // Build Spread Pairs (Left Even / Verso + Right Odd / Recto) for Thumbnail View
+  const spreadPages = useMemo(() => {
+    if (!dash) return [];
+    const flatPages: Array<{
+      slot: SlotItem;
+      physicalPage: number;
+      thumbUrl: string | null;
+      relPage: number;
+    }> = [];
+    for (const s of dash.inner_slots) {
+      const start = s.computed_start_page ?? 1;
+      const thumbs = (s.latest_delivery?.thumbnails_meta ?? []) as Array<{
+        page?: number;
+        url?: string;
+      }>;
+      for (let i = 0; i < Math.max(1, s.expected_pages); i++) {
+        flatPages.push({
+          slot: s,
+          physicalPage: start + i,
+          thumbUrl: thumbs[i]?.url ?? null,
+          relPage: i + 1,
+        });
+      }
+    }
+    // Pair into real print spreads: [null, P1], [P2, P3], [P4, P5]...
+    const pairs: Array<{
+      left: (typeof flatPages)[number] | null;
+      right: (typeof flatPages)[number] | null;
+    }> = [];
+    if (flatPages.length > 0) {
+      pairs.push({ left: null, right: flatPages[0] });
+      for (let i = 1; i < flatPages.length; i += 2) {
+        pairs.push({ left: flatPages[i] ?? null, right: flatPages[i + 1] ?? null });
+      }
+    }
+    return pairs;
+  }, [dash]);
+
+  // Zero Dead-End Empty State: No Issue Yet
+  if (!activeIssueId) {
+    return (
+      <div className="h-full flex items-center justify-center p-8">
+        <div className="max-w-lg text-center rounded-2xl border border-border bg-card p-8 space-y-4 shadow-xs">
+          <div className="mx-auto h-12 w-12 rounded-xl bg-primary/10 text-primary flex items-center justify-center">
+            <BookOpen className="h-6 w-6" />
+          </div>
+          <h2 className="font-editorial text-xl font-bold">当前刊物尚未规划刊期</h2>
+          <p className="text-xs text-muted-foreground leading-relaxed">
+            创建刊期（如「2026 冬季刊 VOL.12」）后，即可一键套用标准出版骨架，在一张电子落版总控大表中统筹全刊文稿、派单、沙箱体检与校对进度。
+          </p>
+          {isChief ? (
+            <Button onClick={() => setCreateIssueModalOpen(true)}>
+              <Plus className="h-4 w-4" /> 新建首个刊期
+            </Button>
+          ) : (
+            <Badge variant="outline">请联系主编创建本期排期</Badge>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col h-full">
+      {/* Compact 48px KPI & Toolbar Bar */}
+      <div className="h-12 shrink-0 border-b border-border bg-card/60 px-4 flex items-center justify-between gap-4 overflow-x-auto">
+        {/* Left: Compact Inline KPI Strip */}
+        <div className="flex items-center gap-4 text-xs whitespace-nowrap">
+          <div className="flex items-center gap-1.5">
+            <span className="text-muted-foreground">文稿定稿</span>
+            <span className="font-mono font-bold text-foreground">
+              {dash ? `${dash.submission_lock_rate}%` : "—"}
+            </span>
+            <span className="font-mono text-[11px] text-muted-foreground">
+              ({dash?.locked_submissions ?? 0}/{dash?.total_submissions ?? 0})
+            </span>
+          </div>
+          <span className="text-border">|</span>
+          <div className="flex items-center gap-1.5">
+            <span className="text-muted-foreground">版面过审</span>
+            <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
+              {dash ? `${dash.slot_approval_rate}%` : "—"}
+            </span>
+            <span className="font-mono text-[11px] text-muted-foreground">
+              ({dash?.approved_slots ?? 0}/{dash?.total_slots ?? 0})
+            </span>
+          </div>
+          <span className="text-border">|</span>
+          <div className="flex items-center gap-1.5">
+            <span className="text-muted-foreground">沙箱拦截</span>
+            <span
+              className={cn(
+                "font-mono font-bold",
+                (dash?.preflight_failed_slots ?? 0) > 0 ? "text-red-600" : "text-foreground"
+              )}
+            >
+              {dash?.preflight_failed_slots ?? 0}
+            </span>
+          </div>
+          <span className="text-border">|</span>
+          <div className="flex items-center gap-1.5">
+            <span className="text-muted-foreground">待销批注</span>
+            <span
+              className={cn(
+                "font-mono font-bold",
+                (dash?.open_annotations_total ?? 0) > 0 ? "text-amber-600" : "text-foreground"
+              )}
+            >
+              {dash?.open_annotations_total ?? 0}
+            </span>
+          </div>
+        </div>
+
+        {/* Right: Segmented Switcher + Add Slot CTA */}
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="inline-flex rounded-lg border border-border bg-secondary/60 p-0.5">
+            <button
+              type="button"
+              onClick={() => setViewMode("table")}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                viewMode === "table"
+                  ? "bg-card text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <List className="h-3.5 w-3.5" /> 总控大表
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("spreads")}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                viewMode === "spreads"
+                  ? "bg-card text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <LayoutGrid className="h-3.5 w-3.5" /> 缩略图预览
+            </button>
+          </div>
+          {isChief && (
+            <Button size="sm" className="h-8" onClick={() => setAddSlotOpen(true)}>
+              <Plus className="h-3.5 w-3.5" /> 新增坑位
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Main Scrollable Stage */}
+      <div className="flex-1 overflow-y-auto p-4 lg:p-5">
+        {dash && allSlots.length === 0 ? (
+          /* Zero Dead-End Empty State with One-Click Standard Template */
+          <div className="max-w-xl mx-auto mt-10 rounded-2xl border border-dashed border-border bg-card p-8 text-center space-y-4">
+            <div className="mx-auto h-12 w-12 rounded-xl bg-primary/10 text-primary flex items-center justify-center">
+              <Sparkles className="h-6 w-6" />
+            </div>
+            <h3 className="font-editorial text-xl font-bold">
+              {dash.issue.name}（{dash.issue.issue_code}）尚未配置版面坑位
+            </h3>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              可直接一键套用标准出版骨架（含跨页外封 + 2P 扉页版权页 + 2P 总目录 + 8 篇正文栏目，共 36P），或手动添加首个坑位。
+            </p>
+            {isChief && (
+              <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+                <Button
+                  onClick={() => applyTemplateMutation.mutate()}
+                  disabled={applyTemplateMutation.isPending}
+                >
+                  <Sparkles className="h-4 w-4" />{" "}
+                  {applyTemplateMutation.isPending
+                    ? "正在生成骨架..."
+                    : "一键套用标准刊期骨架（外封 + 扉页 + 目录 + 8篇正文）"}
+                </Button>
+                <Button variant="outline" onClick={() => setAddSlotOpen(true)}>
+                  <Plus className="h-4 w-4" /> 手动添加首个坑位
+                </Button>
+              </div>
+            )}
+          </div>
+        ) : viewMode === "table" && dash ? (
+          /* Default Primary View: Master Flatplan Table */
+          <div className="space-y-4 max-w-[1440px] mx-auto">
+            {/* Pinned Outer Cover Group */}
+            <div className="rounded-xl border border-border bg-card overflow-hidden shadow-xs">
+              <div className="px-4 py-2 bg-secondary/45 border-b border-border flex items-center justify-between">
+                <div className="flex items-center gap-2 text-xs font-semibold">
+                  <span className="h-2 w-2 rounded-full bg-primary" />
+                  <span>外封组（C1~C4 / 跨页外封 · 书脊 {dash.issue.spine_width_mm}mm）</span>
+                </div>
+                <span className="text-[11px] text-muted-foreground">
+                  不计入内芯连续页码 · 独立导出 00_Cover_Spread.pdf
+                </span>
+              </div>
+              {dash.cover_slots.length > 0 ? (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <tbody>
+                      {dash.cover_slots.map((slot) => (
+                        <SortableFlatplanRow
+                          key={slot.id}
+                          slot={slot}
+                          canDrag={false}
+                          isChief={isChief}
+                          members={membersQuery.data ?? []}
+                          submissions={subsQuery.data ?? []}
+                          onInlinePatch={(slotId, body) =>
+                            inlinePatchMutation.mutate({ slotId, body })
+                          }
+                          onOpenViewer={(id) => navigate(`/viewer/${id}`)}
+                          onOpenDrawer={(s, t) => {
+                            setDrawerInitialTab(t ?? "delivery");
+                            setDrawerSlotId(s.id);
+                          }}
+                          onOpenSubmission={(subId) =>
+                            navigate(`/submissions?submissionId=${subId}`)
+                          }
+                        />
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="px-4 py-3 text-xs text-muted-foreground flex items-center justify-between">
+                  <span>暂未设置外封坑位</span>
+                  {isChief && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 text-xs text-primary"
+                      onClick={() => {
+                        applySlotTypeDefaults("cover");
+                        setAddSlotOpen(true);
+                      }}
+                    >
+                      <Plus className="h-3.5 w-3.5" /> 添加外封坑位
+                    </Button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Inner Body Sequential Flatplan Table with Drag-and-Drop Reorder */}
+            <div className="rounded-xl border border-border bg-card overflow-hidden shadow-xs">
+              <div className="px-4 py-2 bg-secondary/45 border-b border-border flex items-center justify-between">
+                <div className="flex items-center gap-2 text-xs font-semibold">
+                  <span className="h-2 w-2 rounded-full bg-emerald-600" />
+                  <span>内芯连续页序总控表（P1 – P{dash.issue.total_inner_pages}）</span>
+                  {isChief && (
+                    <Badge variant="outline" className="text-[10px] font-normal">
+                      拖拽左侧手柄调序 · 自动重算全刊页码
+                    </Badge>
+                  )}
+                </div>
+                <span className="text-[11px] font-mono text-muted-foreground">
+                  {dash.issue.page_width_mm}×{dash.issue.page_height_mm}mm · 出血{" "}
+                  {dash.issue.bleed_mm}mm
+                </span>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-border bg-muted/40 text-[11px] font-medium text-muted-foreground">
+                      <th className="py-2 pl-3 pr-2">物理页码</th>
+                      <th className="py-2 px-3">坑位类型 / 栏目</th>
+                      <th className="py-2 px-3">绑定文稿（点击直达三审）</th>
+                      <th className="py-2 px-3">责编 / 美编负责人</th>
+                      <th className="py-2 px-3">全流程进度</th>
+                      <th className="py-2 pl-2 pr-4 text-right">快捷直达</th>
+                    </tr>
+                  </thead>
+                  <DndContext
+                    sensors={sensors}
+                    collisionDetection={closestCenter}
+                    onDragEnd={handleDragEnd}
+                  >
+                    <SortableContext
+                      items={dash.inner_slots.map((s) => s.id)}
+                      strategy={verticalListSortingStrategy}
+                    >
+                      <tbody>
+                        {dash.inner_slots.map((slot) => (
+                          <SortableFlatplanRow
+                            key={slot.id}
+                            slot={slot}
+                            canDrag={isChief}
+                            isChief={isChief}
+                            members={membersQuery.data ?? []}
+                            submissions={subsQuery.data ?? []}
+                            onInlinePatch={(slotId, body) =>
+                              inlinePatchMutation.mutate({ slotId, body })
+                            }
+                            onOpenViewer={(id) => navigate(`/viewer/${id}`)}
+                            onOpenDrawer={(s, t) => {
+                              setDrawerInitialTab(t ?? "delivery");
+                              setDrawerSlotId(s.id);
+                            }}
+                            onOpenSubmission={(subId) =>
+                              navigate(`/submissions?submissionId=${subId}`)
+                            }
+                          />
+                        ))}
+                      </tbody>
+                    </SortableContext>
+                  </DndContext>
+                </table>
+              </div>
+            </div>
+          </div>
+        ) : dash ? (
+          /* Secondary View: Spread Thumbnail Preview (Verso Even + Recto Odd) */
+          <div className="max-w-[1440px] mx-auto space-y-6 flatplan-grid rounded-2xl border border-border p-5">
+            {/* Cover Strip */}
+            {dash.cover_slots.length > 0 && (
+              <div className="space-y-2.5">
+                <div className="text-xs font-semibold flex items-center gap-2">
+                  <span className="h-2 w-2 rounded-full bg-primary" /> 外封预览
+                </div>
+                <div className="flex flex-wrap gap-4">
+                  {dash.cover_slots.map((slot) => {
+                    const st = getSlotPipelineStage(slot);
+                    const thumbs = (slot.latest_delivery?.thumbnails_meta ?? []) as Array<{
+                      url?: string;
+                    }>;
+                    return (
+                      <div
+                        key={slot.id}
+                        onClick={() =>
+                          slot.latest_delivery
+                            ? navigate(`/viewer/${slot.id}`)
+                            : setDrawerSlotId(slot.id)
+                        }
+                        className="rounded-xl border border-border bg-card p-3 shadow-xs cursor-pointer hover:border-primary/60 transition-all w-64 space-y-2"
+                      >
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-mono font-bold text-primary">
+                            {formatSlotPageRange(slot)}
+                          </span>
+                          <span className={cn("h-2.5 w-2.5 rounded-full", st.dotClass)} title={st.label} />
+                        </div>
+                        <div className="aspect-[16/10] rounded-lg bg-muted/50 border border-border/70 overflow-hidden flex items-center justify-center">
+                          {thumbs[0]?.url ? (
+                            <img
+                              src={thumbs[0].url}
+                              alt={slot.section_name}
+                              className="w-full h-full object-contain"
+                            />
+                          ) : (
+                            <span className="text-[11px] text-muted-foreground">待上传外封</span>
+                          )}
+                        </div>
+                        <div className="text-xs font-medium truncate">{slot.section_name}</div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Inner Spreads (Left Even + Right Odd) */}
+            <div className="space-y-3">
+              <div className="text-xs font-semibold flex items-center gap-2">
+                <span className="h-2 w-2 rounded-full bg-emerald-600" /> 内芯对页拼版预览（左偶页 + 右奇页）
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+                {spreadPages.map((pair, idx) => (
+                  <div
+                    key={idx}
+                    className="rounded-xl border border-border bg-card p-3 shadow-xs space-y-2"
+                  >
+                    <div className="flex items-center justify-between text-[11px] font-mono text-muted-foreground">
+                      <span>
+                        {pair.left ? `P${pair.left.physicalPage}` : "封二内侧"} /{" "}
+                        {pair.right ? `P${pair.right.physicalPage}` : "封三内侧"}
+                      </span>
+                      <span>对页 #{idx + 1}</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-0.5 bg-border/60 p-0.5 rounded-lg overflow-hidden">
+                      {[pair.left, pair.right].map((cell, sideIdx) => {
+                        if (!cell) {
+                          return (
+                            <div
+                              key={sideIdx}
+                              className="aspect-[210/297] bg-muted/40 flex items-center justify-center text-[10px] text-muted-foreground/60"
+                            >
+                              内封留白
+                            </div>
+                          );
+                        }
+                        const st = getSlotPipelineStage(cell.slot);
+                        return (
+                          <button
+                            key={sideIdx}
+                            type="button"
+                            onClick={() =>
+                              cell.slot.latest_delivery
+                                ? navigate(`/viewer/${cell.slot.id}?page=${cell.relPage}`)
+                                : setDrawerSlotId(cell.slot.id)
+                            }
+                            className="relative aspect-[210/297] bg-white overflow-hidden group cursor-pointer text-left"
+                          >
+                            {cell.thumbUrl ? (
+                              <img
+                                src={cell.thumbUrl}
+                                alt={`${cell.slot.section_name} P${cell.physicalPage}`}
+                                className="w-full h-full object-cover"
+                                loading="lazy"
+                              />
+                            ) : (
+                              <div className="w-full h-full bg-secondary/40 flex flex-col items-center justify-center p-2 text-center">
+                                <span className="font-mono text-xs font-bold text-primary">
+                                  P{cell.physicalPage}
+                                </span>
+                                <span className="text-[10px] font-medium text-foreground line-clamp-2 mt-1">
+                                  {cell.slot.submission_title || cell.slot.section_name}
+                                </span>
+                              </div>
+                            )}
+                            <span
+                              className={cn(
+                                "absolute top-1.5 right-1.5 h-2.5 w-2.5 rounded-full ring-2 ring-white",
+                                st.dotClass
+                              )}
+                              title={st.label}
+                            />
+                            <span className="absolute bottom-1 left-1 rounded bg-black/65 text-white font-mono text-[9px] px-1">
+                              P{cell.physicalPage}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="py-16 text-center text-xs text-muted-foreground">正在加载电子落版总控台...</div>
+        )}
+      </div>
+
+      {/* Right 540px Slide-Over Slot Work Drawer */}
+      <SlotWorkDrawer
+        slot={activeDrawerSlot}
+        open={Boolean(activeDrawerSlot)}
+        onOpenChange={(open) => !open && setDrawerSlotId(null)}
+        members={membersQuery.data ?? []}
+        submissions={subsQuery.data ?? []}
+        profiles={profilesQuery.data ?? []}
+        initialTab={drawerInitialTab}
+      />
+
+      {/* Add New Slot Dialog */}
+      <Dialog open={addSlotOpen} onOpenChange={setAddSlotOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>新增版面坑位</DialogTitle>
+            <DialogDescription>
+              四类专业印刷坑位自动应用页码计数、水印抑制与目录收录规则。
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              createSlotMutation.mutate();
+            }}
+          >
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label>坑位类型 *</Label>
+                <select
+                  value={slotType}
+                  onChange={(e) => applySlotTypeDefaults(e.target.value as SlotType)}
+                  className="w-full h-9 rounded-md border border-input bg-card px-3 text-sm"
+                >
+                  <option value="cover">外封坑位 (Cover)</option>
+                  <option value="front_matter">前置功能页 (占页不印码)</option>
+                  <option value="toc">目录坑位 (TOC)</option>
+                  <option value="article">正文栏目 (Article)</option>
+                </select>
+              </div>
+              {slotType === "cover" ? (
+                <div>
+                  <Label>外封位置</Label>
+                  <select
+                    value={coverPos}
+                    onChange={(e) => setCoverPos(e.target.value as CoverPos)}
+                    className="w-full h-9 rounded-md border border-input bg-card px-3 text-sm"
+                  >
+                    <option value="FULL_SPREAD">FULL_SPREAD（封四+书脊+封一）</option>
+                    <option value="C1">C1（封一）</option>
+                    <option value="C2">C2（封二）</option>
+                    <option value="C3">C3（封三）</option>
+                    <option value="C4">C4（封四）</option>
+                  </select>
+                </div>
+              ) : (
+                <div>
+                  <Label>预计占页数 *</Label>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={200}
+                    required
+                    value={expectedPages}
+                    onChange={(e) => setExpectedPages(e.target.value)}
+                  />
+                </div>
+              )}
+            </div>
+
+            <div>
+              <Label>栏目 / 坑位名称 *</Label>
+              <Input
+                required
+                placeholder="例如：卷首语 / 扉页 / 总目录 / 风物志"
+                value={sectionName}
+                onChange={(e) => setSectionName(e.target.value)}
+              />
+            </div>
+
+            {slotType === "article" && (
+              <div>
+                <Label>绑定上游文稿（可选）</Label>
+                <select
+                  value={submissionId}
+                  onChange={(e) => setSubmissionId(e.target.value)}
+                  className="w-full h-9 rounded-md border border-input bg-card px-3 text-sm"
+                >
+                  <option value="">暂不绑定</option>
+                  {(subsQuery.data ?? []).map((s) => (
+                    <option key={s.id} value={s.id}>
+                      [{s.status === "text_locked" ? "定稿" : s.status}] {s.title} — {s.author_name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label>指派美编</Label>
+                <select
+                  value={designerId}
+                  onChange={(e) => setDesignerId(e.target.value)}
+                  className="w-full h-9 rounded-md border border-input bg-card px-3 text-sm"
+                >
+                  <option value="">未指派</option>
+                  {(membersQuery.data ?? []).map((m) => (
+                    <option key={m.user_id} value={m.user_id}>
+                      {m.display_name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <Label>预检规则方案</Label>
+                <select
+                  value={profileId}
+                  onChange={(e) => setProfileId(e.target.value)}
+                  className="w-full h-9 rounded-md border border-input bg-card px-3 text-sm"
+                >
+                  <option value="">默认官方预置规则</option>
+                  {(profilesQuery.data ?? []).map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {slotType !== "cover" && (
+              <div className="flex items-center gap-5 pt-1 text-xs">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={suppressPg}
+                    onChange={(e) => setSuppressPg(e.target.checked)}
+                  />
+                  隐藏全局页码水印（占页不印码）
+                </label>
+                {slotType === "article" && (
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeToc}
+                      onChange={(e) => setIncludeToc(e.target.checked)}
+                    />
+                    进入全刊目录
+                  </label>
+                )}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="outline" onClick={() => setAddSlotOpen(false)}>
+                取消
+              </Button>
+              <Button type="submit" disabled={createSlotMutation.isPending}>
+                确认添加
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

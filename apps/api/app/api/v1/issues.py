@@ -252,6 +252,60 @@ async def reorder_flatplan(
     return await serialize_slots(db, ordered)
 
 
+@router.post("/{issue_id}/apply-standard-template", response_model=list[SlotResponse])
+async def apply_standard_issue_template(
+    issue_id: UUID,
+    ctx: PublicationContext = Depends(require_pub_roles("chief_editor")),
+    db: AsyncSession = Depends(get_db),
+) -> list[SlotResponse]:
+    """Instantiate standard editorial skeleton (Cover + Front Matter + TOC + 8 Article slots) on an empty issue."""
+    issue = await db.get(Issue, issue_id)
+    if not issue or issue.publication_id != ctx.publication.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="刊期不存在")
+
+    existing_count = (
+        await db.execute(select(func.count(IssueSlot.id)).where(IssueSlot.issue_id == issue_id))
+    ).scalar_one()
+    if existing_count > 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="当前刊期已存在坑位，仅空刊期支持一键套用标准骨架",
+        )
+
+    skeleton = [
+        ("外封（封四+书脊+封一）", "cover", "FULL_SPREAD", 1, False, True, False),
+        ("扉页与版权页", "front_matter", None, 2, True, True, False),
+        ("总目录", "toc", None, 2, True, True, False),
+        ("卷首语", "article", None, 2, True, False, True),
+        ("特稿 · 封面专题", "article", None, 6, True, False, True),
+        ("槐下清谈 · 深度对谈", "article", None, 4, True, False, True),
+        ("风物志 · 城市行记", "article", None, 4, True, False, True),
+        ("器物与手艺", "article", None, 4, True, False, True),
+        ("影像志 · 视觉特辑", "article", None, 6, True, False, True),
+        ("书影与随笔", "article", None, 4, True, False, True),
+        ("编后记 · 封三专栏", "article", None, 2, True, False, True),
+    ]
+    for idx, (sec, stype, cpos, pages, cnt_pg, sup_pg, in_toc) in enumerate(skeleton):
+        db.add(
+            IssueSlot(
+                issue_id=issue_id,
+                sort_order=idx,
+                section_name=sec,
+                slot_type=stype,
+                cover_position=cpos,
+                expected_pages=pages,
+                count_page_number=cnt_pg,
+                suppress_page_number=sup_pg,
+                include_in_toc=in_toc,
+                status="empty",
+            )
+        )
+
+    ordered = await recompute_issue_page_numbers(db, issue_id)
+    await db.commit()
+    return await serialize_slots(db, ordered)
+
+
 @router.get("/{issue_id}/dashboard", response_model=IssueDashboardResponse)
 async def get_issue_dashboard(
     issue_id: UUID,

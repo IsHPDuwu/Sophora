@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.storage import get_storage
 from app.models.issues import Issue, IssueSlot, ProofreadAnnotation, SlotDelivery
 from app.models.preflight import PreflightProfile
-from app.models.submissions import Submission
+from app.models.submissions import Submission, SubmissionVersion
 from app.models.users import User
 from app.schemas.issues import IssueResponse, SlotDeliveryResponse, SlotResponse
 
@@ -161,7 +161,26 @@ async def serialize_slots(db: AsyncSession, slots: list[IssueSlot]) -> list[Slot
         if delivery_ids
         else {}
     )
-    all_user_ids = designer_ids | {d.uploaded_by for d in deliveries.values()}
+    all_user_ids = (
+        designer_ids
+        | {d.uploaded_by for d in deliveries.values()}
+        | {sub.assigned_editor_id for sub in subs.values() if sub.assigned_editor_id}
+    )
+    current_ver_ids = {sub.current_version_id for sub in subs.values() if sub.current_version_id}
+    word_counts: dict[UUID, int] = (
+        {
+            vid: wc
+            for vid, wc in (
+                await db.execute(
+                    select(SubmissionVersion.id, SubmissionVersion.word_count).where(
+                        SubmissionVersion.id.in_(current_ver_ids)
+                    )
+                )
+            ).all()
+        }
+        if current_ver_ids
+        else {}
+    )
     users = (
         {
             u.id: u.display_name
@@ -218,6 +237,7 @@ async def serialize_slots(db: AsyncSession, slots: list[IssueSlot]) -> list[Slot
         err_cnt = sum(1 for f in report if f.get("level") == "ERROR")
         warn_cnt = sum(1 for f in report if f.get("level") == "WARNING")
         open_cnt = ann_counts.get((deliv.id, "open"), 0) if deliv else 0
+        fixed_cnt = ann_counts.get((deliv.id, "fixed"), 0) if deliv else 0
 
         result.append(
             SlotResponse(
@@ -235,6 +255,14 @@ async def serialize_slots(db: AsyncSession, slots: list[IssueSlot]) -> list[Slot
                 submission_title=sub.title if sub else None,
                 submission_author=sub.author_name if sub else None,
                 submission_status=sub.status if sub else None,
+                submission_word_count=word_counts.get(sub.current_version_id)
+                if (sub and sub.current_version_id)
+                else None,
+                submission_editor_id=sub.assigned_editor_id if sub else None,
+                submission_editor_name=users.get(sub.assigned_editor_id)
+                if (sub and sub.assigned_editor_id)
+                else None,
+                submission_has_bundle=bool(sub.asset_package_key) if sub else False,
                 designer_id=s.designer_id,
                 designer_name=users.get(s.designer_id) if s.designer_id else None,
                 preflight_profile_id=s.preflight_profile_id,
@@ -246,6 +274,7 @@ async def serialize_slots(db: AsyncSession, slots: list[IssueSlot]) -> list[Slot
                 current_delivery_id=s.current_delivery_id,
                 latest_delivery=deliv_resp,
                 open_annotations_count=open_cnt,
+                fixed_annotations_count=fixed_cnt,
                 preflight_error_count=err_cnt,
                 preflight_warning_count=warn_cnt,
             )

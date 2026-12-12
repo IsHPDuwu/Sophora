@@ -215,6 +215,13 @@ export function AssetsHubPage() {
             <p className="text-xs text-muted-foreground">
               主编可上传官方 .idml/.indt 母版与授权字体包，供美编统一下载使用。
             </p>
+            {isChief && (
+              <div className="pt-2">
+                <Button size="sm" onClick={() => setUploadOpen(true)}>
+                  <Plus className="h-4 w-4" /> 上传首个母版 / 字体包
+                </Button>
+              </div>
+            )}
           </div>
         )}
       </div>

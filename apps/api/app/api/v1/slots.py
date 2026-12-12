@@ -65,6 +65,8 @@ async def update_slot(
     db: AsyncSession = Depends(get_db),
 ) -> SlotResponse:
     slot, issue = await _get_slot_and_issue(db, slot_id, ctx.publication.id)
+    provided = body.model_fields_set
+    nullable_fields = {"cover_position", "submission_id", "designer_id", "preflight_profile_id"}
     for field in (
         "section_name",
         "cover_position",
@@ -77,8 +79,10 @@ async def update_slot(
         "preflight_profile_id",
         "status",
     ):
+        if field not in provided:
+            continue
         val = getattr(body, field)
-        if val is not None:
+        if val is not None or field in nullable_fields:
             setattr(slot, field, val)
     if slot.slot_type == "cover":
         slot.count_page_number = False
@@ -86,6 +90,8 @@ async def update_slot(
         slot.include_in_toc = False
     if slot.status == "empty" and (slot.designer_id or slot.submission_id):
         slot.status = "assigned"
+    elif slot.status == "assigned" and not slot.designer_id and not slot.submission_id and not slot.current_delivery_id:
+        slot.status = "empty"
 
     await recompute_issue_page_numbers(db, issue.id)
     await db.commit()

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
@@ -9,6 +10,7 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  FileText,
   FileUp,
   GitCompare,
   Image as ImageIcon,
@@ -16,6 +18,7 @@ import {
   Lock,
   MessageSquarePlus,
   Plus,
+  RotateCcw,
   Send,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -23,10 +26,8 @@ import { apiClient, apiUploadForm, extractErrorMessage, type Schemas } from "@/l
 import { cn, formatBytes, formatDateTime, SUBMISSION_STATUS_META } from "@/lib/utils";
 import { useActiveRoles, useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input, Label, Textarea } from "@/components/ui/input";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Dialog,
   DialogContent,
@@ -66,7 +67,13 @@ function htmlToCleanText(htmlStr: string): string {
   return blocks.join("\n\n");
 }
 
+function estimatePages(words: number | null | undefined): number {
+  if (!words || words <= 0) return 1;
+  return Math.max(1, Math.ceil(words / 1200));
+}
+
 export function SubmissionsPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { activePublicationId } = useAppStore();
   const roles = useActiveRoles();
@@ -74,13 +81,17 @@ export function SubmissionsPage() {
   const isEditor = roles.has("chief_editor") || roles.has("text_editor");
 
   const [statusFilter, setStatusFilter] = useState("");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(
+    () => searchParams.get("submissionId")
+  );
+  const [canvasTab, setCanvasTab] = useState<"edit" | "diff">("edit");
   const [diffBaseVerNum, setDiffBaseVerNum] = useState<number | null>(null);
   const [revisionNotes, setRevisionNotes] = useState("");
   const [commentText, setCommentText] = useState("");
   const [commentParaIdx, setCommentParaIdx] = useState("");
+  const [commentQuote, setCommentQuote] = useState("");
 
-  // New submission upload dialog
+  // Upload new submission dialog
   const [createOpen, setCreateOpen] = useState(false);
   const [cTitle, setCTitle] = useState("");
   const [cSubtitle, setCSubtitle] = useState("");
@@ -97,12 +108,26 @@ export function SubmissionsPage() {
   const [invDays, setInvDays] = useState("14");
   const [invMaxUses, setInvMaxUses] = useState("5");
 
+  // React to deep-link URL params (?submissionId=... / ?action=new-invite)
+  useEffect(() => {
+    const paramSubId = searchParams.get("submissionId");
+    const action = searchParams.get("action");
+    if (paramSubId) {
+      setSelectedId(paramSubId);
+      setStatusFilter("");
+    }
+    if (action === "new-invite" && isEditor) {
+      setInviteOpen(true);
+      searchParams.delete("action");
+      setSearchParams(searchParams, { replace: true });
+    }
+  }, [searchParams, isEditor, setSearchParams]);
+
   const subsQuery = useQuery({
-    queryKey: ["submissions", activePublicationId, statusFilter],
+    queryKey: ["submissions", activePublicationId],
+    enabled: Boolean(activePublicationId),
     queryFn: async () => {
-      const { data, error } = await apiClient.GET("/api/v1/submissions", {
-        params: { query: statusFilter ? { status: statusFilter } : {} },
-      });
+      const { data, error } = await apiClient.GET("/api/v1/submissions");
       if (error || !data) throw new Error(extractErrorMessage(error));
       return data;
     },
@@ -110,7 +135,7 @@ export function SubmissionsPage() {
 
   const invitesQuery = useQuery({
     queryKey: ["submission-invites", activePublicationId],
-    enabled: isEditor,
+    enabled: Boolean(activePublicationId && isEditor),
     queryFn: async () => {
       const { data, error } = await apiClient.GET("/api/v1/submissions/invites");
       if (error || !data) throw new Error(extractErrorMessage(error));
@@ -118,7 +143,23 @@ export function SubmissionsPage() {
     },
   });
 
-  const activeSubId = selectedId ?? (subsQuery.data ?? [])[0]?.id ?? null;
+  const allSubs = subsQuery.data ?? [];
+  const filteredSubs = useMemo(
+    () => (statusFilter ? allSubs.filter((s) => s.status === statusFilter) : allSubs),
+    [allSubs, statusFilter]
+  );
+
+  const activeSubId =
+    selectedId && allSubs.some((s) => s.id === selectedId)
+      ? selectedId
+      : filteredSubs[0]?.id ?? allSubs[0]?.id ?? null;
+
+  const selectSubmission = (id: string) => {
+    setSelectedId(id);
+    const next = new URLSearchParams(searchParams);
+    next.set("submissionId", id);
+    setSearchParams(next, { replace: true });
+  };
 
   const detailQuery = useQuery({
     queryKey: ["submission-detail", activeSubId],
@@ -152,6 +193,7 @@ export function SubmissionsPage() {
       } else {
         setDiffBaseVerNum(null);
       }
+      setCanvasTab("edit");
     }
   }, [editor, latestVersion?.id, detail?.status, isEditor]);
 
@@ -163,7 +205,7 @@ export function SubmissionsPage() {
     const diffs = dmp.diff_main(baseVer.clean_markdown, latestVersion.clean_markdown);
     dmp.diff_cleanupSemantic(diffs);
     return diffs;
-  }, [detail, latestVersion, diffBaseVerNum]);
+  }, [detail, detailVersions, latestVersion, diffBaseVerNum]);
 
   const createSubmissionMutation = useMutation({
     mutationFn: async () => {
@@ -187,7 +229,7 @@ export function SubmissionsPage() {
       setCMarkdown("");
       setCDocFile(null);
       setCImages([]);
-      setSelectedId(created.id);
+      selectSubmission(created.id);
       queryClient.invalidateQueries({ queryKey: ["submissions"] });
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
@@ -226,7 +268,7 @@ export function SubmissionsPage() {
       if (error) throw new Error(extractErrorMessage(error));
     },
     onSuccess: () => {
-      toast.success("稿件审校状态已更新");
+      toast.success("稿件三审状态已更新");
       queryClient.invalidateQueries({ queryKey: ["submission-detail", detail?.id] });
       queryClient.invalidateQueries({ queryKey: ["submissions"] });
     },
@@ -244,9 +286,11 @@ export function SubmissionsPage() {
       return data;
     },
     onSuccess: () => {
-      toast.success("已终审锁定定稿，并生成不可篡改《排版素材包》ZIP");
+      toast.success("已终审定稿锁定并生成《排版素材包》ZIP");
       queryClient.invalidateQueries({ queryKey: ["submission-detail", detail?.id] });
       queryClient.invalidateQueries({ queryKey: ["submissions"] });
+      queryClient.invalidateQueries({ queryKey: ["issue-dashboard"] });
+      queryClient.invalidateQueries({ queryKey: ["issue-slots"] });
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
@@ -260,6 +304,7 @@ export function SubmissionsPage() {
           params: { path: { submission_id: detail.id, version_id: latestVersion.id } },
           body: {
             paragraph_index: commentParaIdx ? Number(commentParaIdx) : null,
+            quote_text: commentQuote.trim() || null,
             comment: commentText.trim(),
           },
         }
@@ -267,9 +312,10 @@ export function SubmissionsPage() {
       if (error) throw new Error(extractErrorMessage(error));
     },
     onSuccess: () => {
-      toast.success("已添加审校批注");
+      toast.success("已添加段落审校批注");
       setCommentText("");
       setCommentParaIdx("");
+      setCommentQuote("");
       queryClient.invalidateQueries({ queryKey: ["submission-detail", detail?.id] });
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
@@ -302,7 +348,7 @@ export function SubmissionsPage() {
     },
     onSuccess: async (inv) => {
       await navigator.clipboard.writeText(inv.invite_url).catch(() => {});
-      toast.success("已生成免登约稿链接并复制到剪贴板");
+      toast.success("已生成外部免登约稿链接并复制到剪贴板");
       setInvName("");
       setInvSection("");
       queryClient.invalidateQueries({ queryKey: ["submission-invites"] });
@@ -321,399 +367,500 @@ export function SubmissionsPage() {
     window.open(data.download_url, "_blank", "noopener,noreferrer");
   };
 
+  const captureSelectedQuote = () => {
+    const sel = window.getSelection()?.toString().trim();
+    if (sel) {
+      setCommentQuote(sel.slice(0, 120));
+      toast.info("已引用划选原文片段");
+    }
+  };
+
+  const countByStatus = (st: string) =>
+    st ? allSubs.filter((s) => s.status === st).length : allSubs.length;
+
   return (
-    <div className="p-6 max-w-[1440px] mx-auto space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="font-editorial text-2xl font-bold">投稿池、三审三校与定稿打包台</h1>
-          <p className="text-xs text-muted-foreground mt-1">
-            支持 .docx / .md + 高清原图多源收稿、外部作者免登约稿链接、Tiptap 修订、多版本 Diff 对比与《排版素材包》锁定打包。
-          </p>
+    <div className="h-full flex flex-col">
+      {/* Top 48px Filter & Action Toolbar */}
+      <div className="h-12 shrink-0 border-b border-border bg-card/60 px-4 flex items-center justify-between gap-3 overflow-x-auto">
+        <div className="flex items-center gap-1.5 whitespace-nowrap">
+          {[
+            { k: "", label: "全部" },
+            { k: "submitted", label: "待初审" },
+            { k: "under_review", label: "审校中" },
+            { k: "revision_needed", label: "退修中" },
+            { k: "text_locked", label: "终审定稿" },
+          ].map((item) => (
+            <button
+              key={item.k}
+              type="button"
+              onClick={() => setStatusFilter(item.k)}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors cursor-pointer",
+                statusFilter === item.k
+                  ? "bg-primary text-primary-foreground"
+                  : "bg-secondary/70 text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <span>{item.label}</span>
+              <span className="font-mono text-[10px] opacity-80">{countByStatus(item.k)}</span>
+            </button>
+          ))}
         </div>
-        <div className="flex items-center gap-2">
+
+        <div className="flex items-center gap-2 shrink-0">
           {isEditor && (
-            <Button variant="outline" size="sm" onClick={() => setInviteOpen(true)}>
-              <Link2 className="h-4 w-4" /> 生成免登约稿链接
+            <Button variant="outline" size="sm" className="h-8" onClick={() => setInviteOpen(true)}>
+              <Link2 className="h-3.5 w-3.5" /> 生成免登约稿链接
             </Button>
           )}
-          <Button size="sm" onClick={() => setCreateOpen(true)}>
-            <Plus className="h-4 w-4" /> 新建 / 上传稿件
+          <Button size="sm" className="h-8" onClick={() => setCreateOpen(true)}>
+            <Plus className="h-3.5 w-3.5" /> 新建 / 上传文稿
           </Button>
         </div>
       </div>
 
-      {/* Status Filter Pills */}
-      <div className="flex flex-wrap gap-2">
-        {[
-          { k: "", label: "全部稿件" },
-          { k: "submitted", label: "待初审" },
-          { k: "under_review", label: "审校中" },
-          { k: "revision_needed", label: "退修中" },
-          { k: "text_locked", label: "终审定稿" },
-        ].map((item) => (
-          <Button
-            key={item.k}
-            size="sm"
-            variant={statusFilter === item.k ? "default" : "outline"}
-            onClick={() => setStatusFilter(item.k)}
-          >
-            {item.label}
-          </Button>
-        ))}
-      </div>
-
-      {/* Split Workspace */}
-      <div className="grid lg:grid-cols-12 gap-4 items-start">
-        {/* Left List */}
-        <Card className="lg:col-span-4 overflow-hidden">
-          <CardHeader className="py-3 px-4 border-b border-border">
-            <CardTitle className="text-sm">文稿池（{(subsQuery.data ?? []).length}）</CardTitle>
-          </CardHeader>
-          <div className="divide-y divide-border max-h-[680px] overflow-y-auto">
-            {(subsQuery.data ?? []).map((s) => {
+      {/* Zero Dead-End Empty State when no submissions */}
+      {allSubs.length === 0 && !subsQuery.isLoading ? (
+        <div className="flex-1 flex items-center justify-center p-8">
+          <div className="max-w-lg text-center rounded-2xl border border-dashed border-border bg-card p-8 space-y-4">
+            <div className="mx-auto h-12 w-12 rounded-xl bg-primary/10 text-primary flex items-center justify-center">
+              <FileText className="h-6 w-6" />
+            </div>
+            <h2 className="font-editorial text-xl font-bold">当前刊物文稿池为空</h2>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              可直接上传内部作者的 `.docx` / `.md` 文稿与高清原图，或一键生成外部作者免登约稿链接（支持收稿与退修续传）。
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+              <Button onClick={() => setCreateOpen(true)}>
+                <Plus className="h-4 w-4" /> 上传首篇文稿
+              </Button>
+              {isEditor && (
+                <Button variant="outline" onClick={() => setInviteOpen(true)}>
+                  <Link2 className="h-4 w-4" /> 生成免登约稿链接
+                </Button>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : (
+        /* Master-Detail Split Workspace */
+        <div className="flex-1 min-h-0 flex overflow-hidden">
+          {/* Left 320px Dense List */}
+          <aside className="w-[320px] shrink-0 border-r border-border bg-card/50 overflow-y-auto divide-y divide-border/70">
+            {filteredSubs.map((s) => {
               const st = SUBMISSION_STATUS_META[s.status] ?? SUBMISSION_STATUS_META.submitted;
+              const estP = estimatePages(s.latest_word_count);
               return (
                 <button
                   key={s.id}
                   type="button"
-                  onClick={() => setSelectedId(s.id)}
+                  onClick={() => selectSubmission(s.id)}
                   className={cn(
-                    "w-full text-left p-3.5 hover:bg-secondary/40 transition-colors cursor-pointer space-y-1.5",
-                    activeSubId === s.id && "bg-accent/60 border-l-2 border-primary"
+                    "w-full text-left px-3.5 py-3 hover:bg-secondary/50 transition-colors cursor-pointer space-y-1.5",
+                    activeSubId === s.id && "bg-accent/65 border-l-2 border-primary"
                   )}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <span className="font-semibold text-sm line-clamp-1">{s.title}</span>
-                    <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium shrink-0", st.className)}>
+                    <span
+                      className={cn(
+                        "rounded-full px-2 py-0.5 text-[10px] font-medium shrink-0",
+                        st.className
+                      )}
+                    >
                       {st.label}
                     </span>
                   </div>
-                  <div className="text-xs text-muted-foreground flex items-center justify-between">
-                    <span>作者：{s.author_name}</span>
-                    <span className="font-mono text-[11px]">
-                      v{s.latest_version_num ?? 1} · {s.latest_word_count ?? 0} 字
+                  <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                    <span className="truncate">{s.author_name}</span>
+                    <span className="font-mono shrink-0">
+                      {(s.latest_word_count ?? 0).toLocaleString()}字 ≈ {estP}P · v
+                      {s.latest_version_num ?? 1}
                     </span>
                   </div>
                 </button>
               );
             })}
-            {(subsQuery.data ?? []).length === 0 && (
+            {filteredSubs.length === 0 && (
               <div className="py-12 text-center text-xs text-muted-foreground">
-                暂无投稿记录，可点击右上角上传稿件或向外部作者发放免登约稿链接。
+                当前筛选状态下暂无稿件
               </div>
             )}
-          </div>
-        </Card>
+          </aside>
 
-        {/* Right Detail / Editor / Diff / Bundle */}
-        <Card className="lg:col-span-8">
+          {/* Right Immersive Review Workspace */}
           {detail && latestVersion ? (
-            <>
-              <CardHeader className="border-b border-border space-y-3">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h2 className="font-editorial text-xl font-bold">{detail.title}</h2>
-                      <span
-                        className={cn(
-                          "rounded-full px-2.5 py-0.5 text-xs font-medium",
-                          (SUBMISSION_STATUS_META[detail.status] ?? SUBMISSION_STATUS_META.submitted)
-                            .className
-                        )}
-                      >
-                        {(SUBMISSION_STATUS_META[detail.status] ?? SUBMISSION_STATUS_META.submitted).label}
-                      </span>
-                    </div>
-                    {detail.subtitle && (
-                      <div className="text-xs text-muted-foreground mt-0.5">{detail.subtitle}</div>
-                    )}
-                    <div className="text-xs text-muted-foreground mt-1 font-mono">
-                      作者：{detail.author_name}
-                      {detail.author_contact ? ` (${detail.author_contact})` : ""} · 当前 v
-                      {latestVersion.version_num} · {latestVersion.word_count} 字 · 预估约{" "}
-                      {Math.max(1, Math.ceil(latestVersion.word_count / 1200))} 页
-                    </div>
+            <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+              {/* Top Review Action Bar */}
+              <div className="px-5 py-3 border-b border-border bg-card flex flex-wrap items-center justify-between gap-3 shrink-0">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <h2 className="font-editorial text-lg font-bold truncate">{detail.title}</h2>
+                    <span
+                      className={cn(
+                        "rounded-full px-2 py-0.5 text-[11px] font-medium shrink-0",
+                        (SUBMISSION_STATUS_META[detail.status] ?? SUBMISSION_STATUS_META.submitted)
+                          .className
+                      )}
+                    >
+                      {(SUBMISSION_STATUS_META[detail.status] ?? SUBMISSION_STATUS_META.submitted).label}
+                    </span>
                   </div>
-
-                  {/* Editorial Workflow Buttons */}
-                  <div className="flex flex-wrap items-center gap-2">
-                    {detail.status === "text_locked" && detail.asset_package_key ? (
-                      <Button size="sm" onClick={() => handleDownloadBundle(detail.id)}>
-                        <Download className="h-3.5 w-3.5" /> 下载《排版素材包》ZIP
-                      </Button>
-                    ) : (
-                      <>
-                        {isEditor && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => updateStatusMutation.mutate("revision_needed")}
-                          >
-                            退修作者
-                          </Button>
-                        )}
-                        {isChief && (
-                          <Button
-                            size="sm"
-                            onClick={() => lockBundleMutation.mutate()}
-                            disabled={lockBundleMutation.isPending}
-                          >
-                            <Lock className="h-3.5 w-3.5" />{" "}
-                            {lockBundleMutation.isPending ? "打包中..." : "主编终审定稿并打包"}
-                          </Button>
-                        )}
-                      </>
-                    )}
+                  <div className="text-xs text-muted-foreground font-mono mt-0.5">
+                    作者：{detail.author_name}
+                    {detail.author_contact ? ` (${detail.author_contact})` : ""} · v
+                    {latestVersion.version_num} · {latestVersion.word_count.toLocaleString()}字 ≈{" "}
+                    {estimatePages(latestVersion.word_count)}P · 配图{" "}
+                    {latestVersion.attachments_meta.length} 张
                   </div>
                 </div>
-              </CardHeader>
 
-              <CardContent className="pt-4">
-                <Tabs defaultValue="editor">
-                  <TabsList>
-                    <TabsTrigger value="editor">Tiptap 正文修订</TabsTrigger>
-                    <TabsTrigger value="diff">
-                      <GitCompare className="h-3.5 w-3.5 mr-1" /> 版本差异对比 ({detailVersions.length})
-                    </TabsTrigger>
-                    <TabsTrigger value="attachments">
-                      <ImageIcon className="h-3.5 w-3.5 mr-1" /> 原图与文稿体检 (
-                      {latestVersion.attachments_meta.length})
-                    </TabsTrigger>
-                    <TabsTrigger value="comments">
-                      审校批注 ({latestComments.length})
-                    </TabsTrigger>
-                  </TabsList>
-
-                  {/* Tiptap Editor Tab */}
-                  <TabsContent value="editor" className="mt-4 space-y-3">
-                    <div className="rounded-xl border border-border bg-background/60 p-4">
-                      <EditorContent editor={editor} />
-                    </div>
-                    {isEditor && detail.status !== "text_locked" && (
-                      <div className="flex items-center gap-2">
-                        <Input
-                          placeholder="填写本次修订说明（可选）..."
-                          value={revisionNotes}
-                          onChange={(e) => setRevisionNotes(e.target.value)}
-                          className="flex-1"
-                        />
+                {/* Editorial Action Buttons */}
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {detail.status === "text_locked" && detail.asset_package_key ? (
+                    <Button size="sm" onClick={() => handleDownloadBundle(detail.id)}>
+                      <Download className="h-3.5 w-3.5" /> 下载《排版素材包》ZIP
+                    </Button>
+                  ) : (
+                    <>
+                      {isEditor && detail.status === "submitted" && (
                         <Button
-                          onClick={() => saveNewVersionMutation.mutate()}
-                          disabled={saveNewVersionMutation.isPending}
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => updateStatusMutation.mutate("under_review")}
                         >
-                          <Send className="h-3.5 w-3.5" /> 保存为新版本 v
-                          {latestVersion.version_num + 1}
+                          <Check className="h-3.5 w-3.5" /> 通过初审
                         </Button>
+                      )}
+                      {isEditor && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => updateStatusMutation.mutate("revision_needed")}
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" /> 退修作者
+                        </Button>
+                      )}
+                      {isChief && (
+                        <Button
+                          size="sm"
+                          onClick={() => lockBundleMutation.mutate()}
+                          disabled={lockBundleMutation.isPending}
+                        >
+                          <Lock className="h-3.5 w-3.5" />{" "}
+                          {lockBundleMutation.isPending
+                            ? "锁定打包中..."
+                            : "终审定稿并打《排版素材包》"}
+                        </Button>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* Dual-Pane Body: Manuscript/Diff + Original Images on Left, Paragraph Comments Sidebar on Right */}
+              <div className="flex-1 min-h-0 flex overflow-hidden">
+                {/* Center Manuscript + Diff + Bottom Images Gallery */}
+                <div className="flex-1 min-w-0 overflow-y-auto p-5 space-y-5">
+                  {/* Editor / Diff Mode Switcher */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="inline-flex rounded-lg border border-border bg-secondary/60 p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setCanvasTab("edit")}
+                        className={cn(
+                          "rounded-md px-3 py-1 text-xs font-medium cursor-pointer transition-colors",
+                          canvasTab === "edit"
+                            ? "bg-card text-foreground shadow-xs"
+                            : "text-muted-foreground hover:text-foreground"
+                        )}
+                      >
+                        Tiptap 正文审校
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCanvasTab("diff")}
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded-md px-3 py-1 text-xs font-medium cursor-pointer transition-colors",
+                          canvasTab === "diff"
+                            ? "bg-card text-foreground shadow-xs"
+                            : "text-muted-foreground hover:text-foreground"
+                        )}
+                      >
+                        <GitCompare className="h-3.5 w-3.5" /> 版本对比 ({detailVersions.length})
+                      </button>
+                    </div>
+
+                    {canvasTab === "diff" && detailVersions.length > 1 && (
+                      <div className="flex items-center gap-2 text-xs">
+                        <span className="text-muted-foreground">基准版本：</span>
+                        <select
+                          value={diffBaseVerNum ?? ""}
+                          onChange={(e) => setDiffBaseVerNum(Number(e.target.value))}
+                          className="h-7 rounded border border-input bg-card px-2 font-mono text-xs"
+                        >
+                          {detailVersions.slice(1).map((v) => (
+                            <option key={v.id} value={v.version_num}>
+                              v{v.version_num} ({formatDateTime(v.created_at)})
+                            </option>
+                          ))}
+                        </select>
+                        <span className="font-mono text-muted-foreground">
+                          → v{latestVersion.version_num}
+                        </span>
                       </div>
                     )}
-                  </TabsContent>
+                  </div>
 
-                  {/* Multi-Version Diff Tab */}
-                  <TabsContent value="diff" className="mt-4 space-y-3">
-                    {detailVersions.length < 2 ? (
-                      <div className="py-10 text-center text-xs text-muted-foreground">
-                        当前仅有 1 个版本（v1），保存修订版后即可在此逐字对比差异。
+                  {/* Manuscript Canvas */}
+                  {canvasTab === "edit" ? (
+                    <div className="space-y-3">
+                      <div
+                        onMouseUp={captureSelectedQuote}
+                        className="rounded-xl border border-border bg-card p-5 shadow-xs"
+                      >
+                        <EditorContent editor={editor} />
                       </div>
-                    ) : (
-                      <>
-                        <div className="flex items-center gap-2 text-xs">
-                          <span className="text-muted-foreground">对比基准版本：</span>
-                          <select
-                            value={diffBaseVerNum ?? ""}
-                            onChange={(e) => setDiffBaseVerNum(Number(e.target.value))}
-                            className="h-8 rounded border border-input bg-card px-2 font-mono"
+                      {isEditor && detail.status !== "text_locked" && (
+                        <div className="flex items-center gap-2">
+                          <Input
+                            placeholder="填写本次修改备注（可选）..."
+                            value={revisionNotes}
+                            onChange={(e) => setRevisionNotes(e.target.value)}
+                            className="flex-1 h-9"
+                          />
+                          <Button
+                            size="sm"
+                            onClick={() => saveNewVersionMutation.mutate()}
+                            disabled={saveNewVersionMutation.isPending}
                           >
-                            {detailVersions.slice(1).map((v) => (
-                              <option key={v.id} value={v.version_num}>
-                                v{v.version_num} ({formatDateTime(v.created_at)})
-                              </option>
-                            ))}
-                          </select>
-                          <span className="text-muted-foreground">→ 当前最新版 v{latestVersion.version_num}</span>
+                            <Send className="h-3.5 w-3.5" /> 保存为 v{latestVersion.version_num + 1}
+                          </Button>
                         </div>
-                        <div className="rounded-xl border border-border bg-background/70 p-4 text-sm leading-relaxed whitespace-pre-wrap font-serif">
-                          {(diffChunks ?? []).map(([op, text], i) => {
-                            if (op === 1) {
-                              return (
-                                <ins
-                                  key={i}
-                                  className="bg-emerald-200/70 dark:bg-emerald-900/60 text-emerald-950 dark:text-emerald-200 no-underline px-0.5 rounded"
-                                >
-                                  {text}
-                                </ins>
-                              );
-                            }
-                            if (op === -1) {
-                              return (
-                                <del
-                                  key={i}
-                                  className="bg-red-200/70 dark:bg-red-900/60 text-red-950 dark:text-red-200 px-0.5 rounded"
-                                >
-                                  {text}
-                                </del>
-                              );
-                            }
-                            return <span key={i}>{text}</span>;
-                          })}
-                        </div>
-                      </>
-                    )}
-                  </TabsContent>
+                      )}
+                    </div>
+                  ) : detailVersions.length < 2 ? (
+                    <div className="rounded-xl border border-dashed border-border py-12 text-center text-xs text-muted-foreground">
+                      当前仅有 1 个版本（v1），保存修订版后即可在此查看红绿逐字差异高亮。
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-border bg-card p-5 text-sm leading-relaxed whitespace-pre-wrap font-serif">
+                      {(diffChunks ?? []).map(([op, text], i) => {
+                        if (op === 1) {
+                          return (
+                            <ins
+                              key={i}
+                              className="bg-emerald-200/75 dark:bg-emerald-900/60 text-emerald-950 dark:text-emerald-200 no-underline px-0.5 rounded"
+                            >
+                              {text}
+                            </ins>
+                          );
+                        }
+                        if (op === -1) {
+                          return (
+                            <del
+                              key={i}
+                              className="bg-red-200/75 dark:bg-red-900/60 text-red-950 dark:text-red-200 px-0.5 rounded"
+                            >
+                              {text}
+                            </del>
+                          );
+                        }
+                        return <span key={i}>{text}</span>;
+                      })}
+                    </div>
+                  )}
 
-                  {/* Attachments & Doc Preflight Tab */}
-                  <TabsContent value="attachments" className="mt-4 space-y-4">
-                    {/* Doc Preflight Report */}
-                    <div className="space-y-2">
-                      <div className="text-xs font-semibold">文稿与原图沙箱体检报告</div>
+                  {/* Bottom Original Images Gallery & Doc Sandbox Preflight */}
+                  <div className="rounded-xl border border-border bg-card p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div className="text-xs font-semibold flex items-center gap-1.5">
+                        <ImageIcon className="h-3.5 w-3.5 text-primary" />
+                        原始高清配图画廊（{latestVersion.attachments_meta.length}）与文稿体检
+                      </div>
                       {(latestVersion.preflight_report ?? []).length === 0 ? (
-                        <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 dark:border-emerald-900 dark:bg-emerald-950/30 p-3 text-xs text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
-                          <CheckCircle2 className="h-4 w-4" /> 字数、原图分辨率与占位符预检全部通过
-                        </div>
+                        <Badge variant="success" className="text-[10px]">
+                          <CheckCircle2 className="h-3 w-3 mr-1" /> 文稿预检通过
+                        </Badge>
                       ) : (
-                        (latestVersion.preflight_report ?? []).map((f, idx) => (
+                        <Badge variant="warning" className="text-[10px]">
+                          <AlertTriangle className="h-3 w-3 mr-1" />{" "}
+                          {(latestVersion.preflight_report ?? []).length} 条预检提示
+                        </Badge>
+                      )}
+                    </div>
+
+                    {(latestVersion.preflight_report ?? []).length > 0 && (
+                      <div className="space-y-1.5">
+                        {(latestVersion.preflight_report ?? []).map((f, idx) => (
                           <div
                             key={idx}
                             className={cn(
-                              "rounded-lg border p-3 text-xs space-y-1",
+                              "rounded-lg border px-3 py-2 text-xs flex items-start justify-between gap-2",
                               f.level === "ERROR"
                                 ? "border-red-200 bg-red-50/70 dark:border-red-900/60 dark:bg-red-950/30"
                                 : "border-amber-200 bg-amber-50/70 dark:border-amber-900/60 dark:bg-amber-950/30"
                             )}
                           >
-                            <div className="flex items-center justify-between">
-                              <Badge variant={f.level === "ERROR" ? "destructive" : "warning"}>
-                                <AlertTriangle className="h-3 w-3 mr-1" />
-                                {String(f.level)}
-                              </Badge>
-                              <span className="font-mono text-[10px] text-muted-foreground">
-                                {String(f.location ?? "")}
-                              </span>
+                            <div>
+                              <span className="font-semibold mr-1.5">[{String(f.location ?? "体检")}]</span>
+                              <span>{String(f.message ?? "")}</span>
                             </div>
-                            <div className="font-medium">{String(f.message ?? "")}</div>
-                            {Boolean(f.suggestion) && (
-                              <div className="text-[11px] text-muted-foreground">
-                                建议：{String(f.suggestion)}
-                              </div>
-                            )}
+                            <Badge variant={f.level === "ERROR" ? "destructive" : "warning"}>
+                              {String(f.level)}
+                            </Badge>
                           </div>
-                        ))
-                      )}
-                    </div>
+                        ))}
+                      </div>
+                    )}
 
-                    {/* Attachments List */}
-                    <div className="space-y-2">
-                      <div className="text-xs font-semibold">原始高清配图清单</div>
-                      {latestVersion.attachments_meta.length === 0 ? (
-                        <div className="text-xs text-muted-foreground py-4">无配图附件</div>
-                      ) : (
-                        <div className="grid sm:grid-cols-2 gap-2.5">
-                          {latestVersion.attachments_meta.map((att, idx) => {
-                            const w = Number(att.width ?? 0);
-                            const h = Number(att.height ?? 0);
-                            const lowRes = Math.max(w, h) > 0 && Math.max(w, h) < 1200;
-                            return (
-                              <div
-                                key={idx}
-                                className="rounded-lg border border-border p-3 text-xs flex items-center justify-between gap-2"
-                              >
-                                <div className="min-w-0">
-                                  <div className="font-medium truncate">
-                                    {String(att.filename ?? "image")}
-                                  </div>
-                                  <div className="text-[11px] font-mono text-muted-foreground">
-                                    {w}×{h}px · {String(att.mode ?? "")} ·{" "}
-                                    {formatBytes(Number(att.file_size ?? 0))}
-                                  </div>
-                                </div>
-                                <Badge variant={lowRes ? "destructive" : "success"}>
-                                  {lowRes ? "低清预警" : "原图达标"}
+                    {latestVersion.attachments_meta.length > 0 ? (
+                      <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                        {latestVersion.attachments_meta.map((att, idx) => {
+                          const w = Number(att.width ?? 0);
+                          const h = Number(att.height ?? 0);
+                          const lowRes = Math.max(w, h) > 0 && Math.max(w, h) < 1200;
+                          return (
+                            <div
+                              key={idx}
+                              className="rounded-lg border border-border bg-background/60 p-2.5 text-xs space-y-1"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-medium truncate">
+                                  {String(att.filename ?? "image")}
+                                </span>
+                                <Badge variant={lowRes ? "destructive" : "success"} className="text-[10px] shrink-0">
+                                  {lowRes ? "低清" : "达标"}
                                 </Badge>
                               </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  </TabsContent>
+                              <div className="font-mono text-[10px] text-muted-foreground">
+                                {w}×{h}px · {String(att.mode ?? "RGB")} ·{" "}
+                                {formatBytes(Number(att.file_size ?? 0))}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="text-xs text-muted-foreground">本版本未附带配图文件</div>
+                    )}
+                  </div>
+                </div>
 
-                  {/* Comments Tab */}
-                  <TabsContent value="comments" className="mt-4 space-y-3">
-                    <div className="flex gap-2">
+                {/* Right Dedicated 300px Paragraph / Quote Comments Sidebar */}
+                <aside className="w-[300px] shrink-0 border-l border-border bg-card/70 flex flex-col">
+                  <div className="px-3.5 py-2.5 border-b border-border flex items-center justify-between">
+                    <span className="text-xs font-semibold">
+                      段落 / 划词审校批注 ({latestComments.length})
+                    </span>
+                    <span className="text-[10px] text-muted-foreground">划选正文自动引用</span>
+                  </div>
+
+                  <div className="p-3 border-b border-border space-y-2">
+                    {commentQuote && (
+                      <div className="rounded bg-accent/60 border-l-2 border-primary px-2 py-1 text-[11px] text-muted-foreground flex items-center justify-between gap-1">
+                        <span className="truncate">「{commentQuote}」</span>
+                        <button
+                          type="button"
+                          onClick={() => setCommentQuote("")}
+                          className="text-[10px] hover:text-foreground cursor-pointer"
+                        >
+                          清除
+                        </button>
+                      </div>
+                    )}
+                    <div className="flex gap-1.5">
                       <Input
                         type="number"
                         min={1}
-                        placeholder="段落号"
-                        className="w-24"
+                        placeholder="段号"
+                        className="w-16 h-8 text-xs"
                         value={commentParaIdx}
                         onChange={(e) => setCommentParaIdx(e.target.value)}
                       />
                       <Input
                         placeholder="输入审校修改意见..."
+                        className="flex-1 h-8 text-xs"
                         value={commentText}
                         onChange={(e) => setCommentText(e.target.value)}
-                        className="flex-1"
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && commentText.trim()) {
+                            e.preventDefault();
+                            addCommentMutation.mutate();
+                          }
+                        }}
                       />
-                      <Button
-                        size="sm"
-                        onClick={() => addCommentMutation.mutate()}
-                        disabled={!commentText.trim() || addCommentMutation.isPending}
-                      >
-                        <MessageSquarePlus className="h-4 w-4" /> 添加
-                      </Button>
                     </div>
-                    <div className="space-y-2">
-                      {latestComments.map((c) => (
-                        <div
-                          key={c.id}
-                          className={cn(
-                            "rounded-lg border border-border p-3 text-xs flex items-start justify-between gap-3",
-                            c.is_resolved && "opacity-60 bg-secondary/40"
-                          )}
-                        >
-                          <div className="space-y-1">
-                            <div className="flex items-center gap-2">
-                              {c.paragraph_index && (
-                                <Badge variant="outline" className="font-mono text-[10px]">
-                                  第 {c.paragraph_index} 段
-                                </Badge>
-                              )}
-                              <span className="font-medium">{c.author_name || "责编"}</span>
-                              <span className="text-muted-foreground">
-                                {formatDateTime(c.created_at)}
-                              </span>
-                            </div>
-                            <p className={cn(c.is_resolved && "line-through")}>{c.comment}</p>
-                          </div>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="h-7 text-[11px] shrink-0"
-                            onClick={() => toggleCommentMutation.mutate(c.id)}
-                          >
-                            <Check className="h-3 w-3" /> {c.is_resolved ? "已处理" : "标记已处理"}
-                          </Button>
-                        </div>
-                      ))}
-                    </div>
-                  </TabsContent>
-                </Tabs>
-              </CardContent>
-            </>
-          ) : (
-            <CardContent className="py-16 text-center text-sm text-muted-foreground">
-              请选择左侧稿件查看审校工作台
-            </CardContent>
-          )}
-        </Card>
-      </div>
+                    <Button
+                      size="sm"
+                      className="w-full h-7 text-xs"
+                      onClick={() => addCommentMutation.mutate()}
+                      disabled={!commentText.trim() || addCommentMutation.isPending}
+                    >
+                      <MessageSquarePlus className="h-3.5 w-3.5" /> 添加批注
+                    </Button>
+                  </div>
 
-      {/* Create / Upload Submission Dialog */}
+                  <div className="flex-1 overflow-y-auto p-3 space-y-2">
+                    {latestComments.map((c) => (
+                      <div
+                        key={c.id}
+                        className={cn(
+                          "rounded-lg border border-border p-2.5 text-xs space-y-1.5 bg-background/60",
+                          c.is_resolved && "opacity-60"
+                        )}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {c.paragraph_index && (
+                              <Badge variant="outline" className="font-mono text-[10px] px-1.5 py-0">
+                                P{c.paragraph_index}
+                              </Badge>
+                            )}
+                            <span className="font-medium truncate">{c.author_name || "责编"}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => toggleCommentMutation.mutate(c.id)}
+                            className="text-[10px] text-primary hover:underline cursor-pointer shrink-0"
+                          >
+                            {c.is_resolved ? "已销项 ✓" : "标为已处理"}
+                          </button>
+                        </div>
+                        {c.quote_text && (
+                          <div className="border-l-2 border-primary/50 pl-2 text-[11px] text-muted-foreground italic line-clamp-2">
+                            {c.quote_text}
+                          </div>
+                        )}
+                        <p className={cn("leading-relaxed", c.is_resolved && "line-through")}>
+                          {c.comment}
+                        </p>
+                      </div>
+                    ))}
+                    {latestComments.length === 0 && (
+                      <div className="py-10 text-center text-[11px] text-muted-foreground">
+                        暂无段落批注，划选左侧正文可快速引用原文。
+                      </div>
+                    )}
+                  </div>
+                </aside>
+              </div>
+            </div>
+          ) : (
+            <div className="flex-1 flex items-center justify-center text-xs text-muted-foreground">
+              请选择左侧稿件开始三审校对
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Upload New Submission Dialog */}
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent className="max-w-xl">
           <DialogHeader>
-            <DialogTitle>上传新文稿与原始配图</DialogTitle>
+            <DialogTitle>新建 / 上传文稿与高清原图</DialogTitle>
             <DialogDescription>
-              支持上传 .docx / .md 自动提取纯净文本与嵌入式图片，或直接粘贴正文。
+              支持上传 .docx / .md 自动解析纯净文本与嵌入式图片，或直接粘贴正文入池。
             </DialogDescription>
           </DialogHeader>
           <form
@@ -738,7 +885,11 @@ export function SubmissionsPage() {
               </div>
             </div>
             <div>
-              <Label>上传文稿文件（.docx / .md，可选）</Label>
+              <Label>副标题（可选）</Label>
+              <Input value={cSubtitle} onChange={(e) => setCSubtitle(e.target.value)} />
+            </div>
+            <div>
+              <Label>上传文稿文件（.docx / .md）</Label>
               <Input
                 type="file"
                 accept=".docx,.md,.txt"
@@ -755,12 +906,11 @@ export function SubmissionsPage() {
               />
             </div>
             <div>
-              <Label>在线正文（若未上传文件，可直接粘贴 Markdown / 纯文本）</Label>
+              <Label>在线正文（若未上传文件可直接粘贴）</Label>
               <Textarea
-                rows={5}
+                rows={4}
                 value={cMarkdown}
                 onChange={(e) => setCMarkdown(e.target.value)}
-                placeholder="在此粘贴正文..."
               />
             </div>
             <div className="flex justify-end gap-2 pt-2">
@@ -776,13 +926,13 @@ export function SubmissionsPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Magic Upload Invite Manager Dialog */}
+      {/* Magic Upload Invite Generator Dialog */}
       <Dialog open={inviteOpen} onOpenChange={setInviteOpen}>
         <DialogContent className="max-w-xl">
           <DialogHeader>
-            <DialogTitle>外部作者免登约稿链接（Magic Upload Token）</DialogTitle>
+            <DialogTitle>外部作者免登约稿链接（Magic Token）</DialogTitle>
             <DialogDescription>
-              外部作者无需注册账号，凭链接即可直接提交初稿与高清原图，退修时沿用同一链接上传修订版。
+              外部作者无需注册账号，凭链接直接提交文稿与高清原图；退修时沿用同一链接上传修订版。
             </DialogDescription>
           </DialogHeader>
           <form
@@ -813,8 +963,14 @@ export function SubmissionsPage() {
               <Input type="number" min={1} max={180} value={invDays} onChange={(e) => setInvDays(e.target.value)} />
             </div>
             <div>
-              <Label>最大提交/修订次数</Label>
-              <Input type="number" min={1} max={50} value={invMaxUses} onChange={(e) => setInvMaxUses(e.target.value)} />
+              <Label>最大提交 / 修订次数</Label>
+              <Input
+                type="number"
+                min={1}
+                max={50}
+                value={invMaxUses}
+                onChange={(e) => setInvMaxUses(e.target.value)}
+              />
             </div>
             <div className="col-span-2 flex justify-end">
               <Button type="submit" size="sm" disabled={createInviteMutation.isPending}>
@@ -822,7 +978,6 @@ export function SubmissionsPage() {
               </Button>
             </div>
           </form>
-
           <div className="space-y-2 max-h-60 overflow-y-auto pt-2">
             {(invitesQuery.data ?? []).map((inv) => (
               <div
@@ -845,7 +1000,7 @@ export function SubmissionsPage() {
                   variant="outline"
                   onClick={async () => {
                     await navigator.clipboard.writeText(inv.invite_url);
-                    toast.success("已复制链接");
+                    toast.success("已复制约稿链接");
                   }}
                 >
                   <Copy className="h-3.5 w-3.5" /> 复制

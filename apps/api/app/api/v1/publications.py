@@ -90,12 +90,27 @@ async def create_publication(
 async def update_publication(
     publication_id: UUID,
     body: PublicationUpdateRequest,
-    admin: User = Depends(require_super_admin),
+    user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> PublicationResponse:
     pub = await db.get(Publication, publication_id)
     if not pub:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="刊物不存在")
+
+    if not user.is_super_admin:
+        membership = (
+            await db.execute(
+                select(PublicationMember).where(
+                    PublicationMember.publication_id == publication_id,
+                    PublicationMember.user_id == user.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if not membership or "chief_editor" not in (membership.roles or []):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅超管或本刊主编可修改刊物规格")
+        if body.is_archived is not None:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅系统超管可归档或启封刊物")
+
     for field in (
         "name",
         "description",

@@ -699,6 +699,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/issues/{issue_id}/apply-standard-template": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply Standard Issue Template
+         * @description Instantiate standard editorial skeleton (Cover + Front Matter + TOC + 8 Article slots) on an empty issue.
+         */
+        post: operations["apply_standard_issue_template_api_v1_issues__issue_id__apply_standard_template_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/issues/{issue_id}/dashboard": {
         parameters: {
             query?: never;
@@ -2123,6 +2143,17 @@ export interface components {
             submission_author?: string | null;
             /** Submission Status */
             submission_status?: string | null;
+            /** Submission Word Count */
+            submission_word_count?: number | null;
+            /** Submission Editor Id */
+            submission_editor_id?: string | null;
+            /** Submission Editor Name */
+            submission_editor_name?: string | null;
+            /**
+             * Submission Has Bundle
+             * @default false
+             */
+            submission_has_bundle: boolean;
             /** Designer Id */
             designer_id: string | null;
             /** Designer Name */
@@ -2143,6 +2174,11 @@ export interface components {
              * @default 0
              */
             open_annotations_count: number;
+            /**
+             * Fixed Annotations Count
+             * @default 0
+             */
+            fixed_annotations_count: number;
             /**
              * Preflight Error Count
              * @default 0
@@ -4281,6 +4317,39 @@ export interface operations {
                 "application/json": components["schemas"]["FlatplanReorderRequest"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SlotResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    apply_standard_issue_template_api_v1_issues__issue_id__apply_standard_template_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Publication-ID"?: string | null;
+            };
+            path: {
+                issue_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
