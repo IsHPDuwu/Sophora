@@ -1,0 +1,56 @@
+from __future__ import annotations
+
+from datetime import datetime
+from decimal import Decimal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class PublicationCreateRequest(BaseModel):
+    slug: str = Field(..., min_length=2, max_length=64, pattern=r"^[a-z0-9-]+$")
+    name: str = Field(..., min_length=1, max_length=128)
+    description: str | None = None
+    default_width_mm: Decimal = Decimal("210.00")
+    default_height_mm: Decimal = Decimal("297.00")
+    default_bleed_mm: Decimal = Decimal("3.00")
+
+
+class PublicationUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    description: str | None = None
+    default_width_mm: Decimal | None = None
+    default_height_mm: Decimal | None = None
+    default_bleed_mm: Decimal | None = None
+    is_archived: bool | None = None
+
+
+class PublicationResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    slug: str
+    name: str
+    description: str | None
+    default_width_mm: Decimal
+    default_height_mm: Decimal
+    default_bleed_mm: Decimal
+    is_archived: bool
+    created_by: UUID
+    created_at: datetime
+
+
+class MemberUpsertRequest(BaseModel):
+    user_id: UUID
+    roles: list[str] = Field(..., min_length=1)
+
+
+class MemberResponse(BaseModel):
+    id: UUID
+    publication_id: UUID
+    user_id: UUID
+    username: str
+    display_name: str
+    email: str | None
+    roles: list[str]
+    joined_at: datetime
