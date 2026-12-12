@@ -1,0 +1,784 @@
+import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import Editor from "@monaco-editor/react";
+import {
+  CheckCircle2,
+  ClipboardCopy,
+  Copy,
+  FileCode2,
+  Lock,
+  Play,
+  Plus,
+  Save,
+  ShieldAlert,
+  Trash2,
+} from "lucide-react";
+import { toast } from "sonner";
+import { apiClient, extractErrorMessage, type Schemas } from "@/lib/api";
+import { cn } from "@/lib/utils";
+import { useActiveRoles, useAppStore } from "@/stores/appStore";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Input, Label } from "@/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+
+type RuleItem = Schemas["PreflightRuleResponse"];
+type DryRunResult = Schemas["DryRunResponse"];
+
+const NEW_RULE_TEMPLATE = `"""自定义沙箱预检脚本示例"""
+
+
+def validate(target, context):
+    findings = []
+    # 编写纯计算逻辑（仅允许白名单库 re/math/datetime/json/statistics/collections/itertools）
+    return findings
+`;
+
+export function PreflightStudioPage() {
+  const queryClient = useQueryClient();
+  const { activePublicationId, theme } = useAppStore();
+  const roles = useActiveRoles();
+  const isChief = roles.has("chief_editor");
+
+  const [selectedRuleId, setSelectedRuleId] = useState<string | null>(null);
+  const [editorCode, setEditorCode] = useState("");
+  const [ruleName, setRuleName] = useState("");
+  const [ruleDesc, setRuleDesc] = useState("");
+  const [ruleSeverity, setRuleSeverity] = useState<"ERROR" | "WARNING">("ERROR");
+  const [dryRunResult, setDryRunResult] = useState<DryRunResult | null>(null);
+
+  // New rule modal
+  const [newRuleOpen, setNewRuleOpen] = useState(false);
+  const [nrCode, setNrCode] = useState("");
+  const [nrName, setNrName] = useState("");
+  const [nrType, setNrType] = useState<"pdf" | "doc">("pdf");
+
+  // New profile modal
+  const [newProfileOpen, setNewProfileOpen] = useState(false);
+  const [pfName, setPfName] = useState("");
+  const [pfType, setPfType] = useState<"pdf" | "doc">("pdf");
+  const [pfBindings, setPfBindings] = useState<
+    Array<{ rule_id: string; severity: "ERROR" | "WARNING"; paramsText: string }>
+  >([]);
+
+  const rulesQuery = useQuery({
+    queryKey: ["preflight-rules", activePublicationId],
+    queryFn: async () => {
+      const { data, error } = await apiClient.GET("/api/v1/preflight/rules");
+      if (error || !data) throw new Error(extractErrorMessage(error));
+      return data;
+    },
+  });
+
+  const profilesQuery = useQuery({
+    queryKey: ["preflight-profiles", activePublicationId],
+    queryFn: async () => {
+      const { data, error } = await apiClient.GET("/api/v1/preflight/profiles");
+      if (error || !data) throw new Error(extractErrorMessage(error));
+      return data;
+    },
+  });
+
+  const selectedRule: RuleItem | null =
+    (rulesQuery.data ?? []).find((r) => r.id === selectedRuleId) ??
+    (rulesQuery.data ?? [])[0] ??
+    null;
+
+  useEffect(() => {
+    if (selectedRule) {
+      setSelectedRuleId(selectedRule.id);
+      setEditorCode(selectedRule.script_code);
+      setRuleName(selectedRule.name);
+      setRuleDesc(selectedRule.description ?? "");
+      setRuleSeverity(selectedRule.default_severity === "WARNING" ? "WARNING" : "ERROR");
+      setDryRunResult(null);
+    }
+  }, [selectedRule?.id]);
+
+  const saveRuleMutation = useMutation({
+    mutationFn: async () => {
+      if (!selectedRule) throw new Error("未选择规则");
+      const { data, error } = await apiClient.PATCH("/api/v1/preflight/rules/{rule_id}", {
+        params: { path: { rule_id: selectedRule.id } },
+        body: {
+          name: ruleName.trim(),
+          description: ruleDesc.trim() || null,
+          script_code: editorCode,
+          default_severity: ruleSeverity,
+        },
+      });
+      if (error || !data) throw new Error(extractErrorMessage(error));
+      return data;
+    },
+    onSuccess: () => {
+      toast.success("规则已通过 AST 安全审计并保存");
+      queryClient.invalidateQueries({ queryKey: ["preflight-rules"] });
+    },
+    onError: (err) => toast.error(extractErrorMessage(err)),
+  });
+
+  const cloneRuleMutation = useMutation({
+    mutationFn: async (ruleId: string) => {
+      const { data, error } = await apiClient.POST("/api/v1/preflight/rules/{rule_id}/clone", {
+        params: { path: { rule_id: ruleId } },
+        body: {},
+      });
+      if (error || !data) throw new Error(extractErrorMessage(error));
+      return data;
+    },
+    onSuccess: (cloned) => {
+      toast.success(`已克隆可编辑副本「${cloned.name}」`);
+      queryClient.invalidateQueries({ queryKey: ["preflight-rules"] });
+      setSelectedRuleId(cloned.id);
+    },
+    onError: (err) => toast.error(extractErrorMessage(err)),
+  });
+
+  const createRuleMutation = useMutation({
+    mutationFn: async () => {
+      const { data, error } = await apiClient.POST("/api/v1/preflight/rules", {
+        body: {
+          code: nrCode.trim(),
+          name: nrName.trim(),
+          target_type: nrType,
+          script_code: NEW_RULE_TEMPLATE,
+          default_severity: "ERROR",
+        },
+      });
+      if (error || !data) throw new Error(extractErrorMessage(error));
+      return data;
+    },
+    onSuccess: (created) => {
+      toast.success(`已新建规则「${created.name}」`);
+      setNewRuleOpen(false);
+      setNrCode("");
+      setNrName("");
+      queryClient.invalidateQueries({ queryKey: ["preflight-rules"] });
+      setSelectedRuleId(created.id);
+    },
+    onError: (err) => toast.error(extractErrorMessage(err)),
+  });
+
+  const deleteRuleMutation = useMutation({
+    mutationFn: async (ruleId: string) => {
+      const { error } = await apiClient.DELETE("/api/v1/preflight/rules/{rule_id}", {
+        params: { path: { rule_id: ruleId } },
+      });
+      if (error) throw new Error(extractErrorMessage(error));
+    },
+    onSuccess: () => {
+      toast.success("自定义规则已删除");
+      setSelectedRuleId(null);
+      queryClient.invalidateQueries({ queryKey: ["preflight-rules"] });
+    },
+    onError: (err) => toast.error(extractErrorMessage(err)),
+  });
+
+  const dryRunMutation = useMutation({
+    mutationFn: async () => {
+      const targetType = selectedRule?.target_type === "doc" ? "doc" : "pdf";
+      const { data, error } = await apiClient.POST("/api/v1/preflight/dry-run", {
+        body: {
+          script_code: editorCode,
+          target_type: targetType,
+          params: {},
+        },
+      });
+      if (error || !data) throw new Error(extractErrorMessage(error));
+      return data;
+    },
+    onSuccess: (res) => {
+      setDryRunResult(res);
+      if (res.ok) {
+        toast.success(
+          `无网沙箱试跑完成（${res.elapsed_ms ?? 0}ms），共检出 ${(res.findings ?? []).length} 条记录`
+        );
+      } else {
+        toast.error("试跑拦截或报错，请查看右侧输出");
+      }
+    },
+    onError: (err) => toast.error(extractErrorMessage(err)),
+  });
+
+  const handleCopyLLMPrompt = async (targetType: "pdf" | "doc") => {
+    const { data, error } = await apiClient.GET("/api/v1/preflight/llm-prompt", {
+      params: { query: { target_type: targetType } },
+    });
+    if (error || !data) {
+      toast.error(extractErrorMessage(error));
+      return;
+    }
+    const fullText =
+      selectedRule && selectedRule.target_type === targetType
+        ? `${data.prompt_text}\n\n## 参考现有模板源码 (${selectedRule.code})\n\`\`\`python\n${selectedRule.script_code}\n\`\`\`\n`
+        : data.prompt_text;
+    await navigator.clipboard.writeText(fullText);
+    toast.success("已复制《沙箱 API 契约与 LLM 编写提示词》到剪贴板，可直接发给外部 AI 生成规则");
+  };
+
+  const createProfileMutation = useMutation({
+    mutationFn: async () => {
+      const parsedBindings = pfBindings.map((b) => {
+        let params: Record<string, unknown> = {};
+        if (b.paramsText.trim()) {
+          params = JSON.parse(b.paramsText) as Record<string, unknown>;
+        }
+        return { rule_id: b.rule_id, severity: b.severity, params };
+      });
+      const { data, error } = await apiClient.POST("/api/v1/preflight/profiles", {
+        body: {
+          name: pfName.trim(),
+          target_type: pfType,
+          rules_binding: parsedBindings,
+        },
+      });
+      if (error || !data) throw new Error(extractErrorMessage(error));
+      return data;
+    },
+    onSuccess: () => {
+      toast.success("预检规则方案已创建");
+      setNewProfileOpen(false);
+      setPfName("");
+      setPfBindings([]);
+      queryClient.invalidateQueries({ queryKey: ["preflight-profiles"] });
+    },
+    onError: (err) => toast.error(extractErrorMessage(err)),
+  });
+
+  const deleteProfileMutation = useMutation({
+    mutationFn: async (profileId: string) => {
+      const { error } = await apiClient.DELETE("/api/v1/preflight/profiles/{profile_id}", {
+        params: { path: { profile_id: profileId } },
+      });
+      if (error) throw new Error(extractErrorMessage(error));
+    },
+    onSuccess: () => {
+      toast.success("方案已删除");
+      queryClient.invalidateQueries({ queryKey: ["preflight-profiles"] });
+    },
+    onError: (err) => toast.error(extractErrorMessage(err)),
+  });
+
+  const toggleRuleInProfile = (ruleId: string) => {
+    setPfBindings((prev) =>
+      prev.some((b) => b.rule_id === ruleId)
+        ? prev.filter((b) => b.rule_id !== ruleId)
+        : [...prev, { rule_id: ruleId, severity: "ERROR", paramsText: "{}" }]
+    );
+  };
+
+  return (
+    <div className="p-6 max-w-[1440px] mx-auto space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="font-editorial text-2xl font-bold">全沙箱自动化体检引擎</h1>
+          <p className="text-xs text-muted-foreground mt-1">
+            所有校验 100% 运行在 AST 白名单审查 + 无网只读 Docker 容器（256MB / 5s 熔断）中；系统不内嵌大模型，支持一键复制外部 LLM 提示词。
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() =>
+              handleCopyLLMPrompt(selectedRule?.target_type === "doc" ? "doc" : "pdf")
+            }
+          >
+            <ClipboardCopy className="h-4 w-4" /> 复制 LLM 编写提示词
+          </Button>
+          {isChief && (
+            <Button size="sm" onClick={() => setNewRuleOpen(true)}>
+              <Plus className="h-4 w-4" /> 新建自定义规则
+            </Button>
+          )}
+        </div>
+      </div>
+
+      <Tabs defaultValue="rules">
+        <TabsList>
+          <TabsTrigger value="rules">
+            <FileCode2 className="h-3.5 w-3.5 mr-1.5" /> Python 校验脚本库（
+            {(rulesQuery.data ?? []).length}）
+          </TabsTrigger>
+          <TabsTrigger value="profiles">
+            预检规则方案包（{(profilesQuery.data ?? []).length}）
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="rules" className="mt-4">
+          <div className="grid lg:grid-cols-12 gap-4 items-start">
+            {/* Left Rule List */}
+            <Card className="lg:col-span-3 overflow-hidden">
+              <CardHeader className="py-3 px-4 border-b border-border">
+                <CardTitle className="text-sm">规则脚本清单</CardTitle>
+                <CardDescription className="text-[11px]">
+                  官方预置只读 · 点击克隆即可自定义
+                </CardDescription>
+              </CardHeader>
+              <div className="divide-y divide-border max-h-[640px] overflow-y-auto">
+                {(rulesQuery.data ?? []).map((rule) => (
+                  <button
+                    key={rule.id}
+                    type="button"
+                    onClick={() => setSelectedRuleId(rule.id)}
+                    className={cn(
+                      "w-full text-left p-3 hover:bg-secondary/50 transition-colors cursor-pointer space-y-1",
+                      selectedRule?.id === rule.id && "bg-accent/70 border-l-2 border-primary"
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs font-semibold truncate">{rule.name}</span>
+                      {rule.is_builtin ? (
+                        <Lock className="h-3 w-3 text-muted-foreground shrink-0" />
+                      ) : (
+                        <Badge variant="default" className="text-[9px] px-1.5 py-0">
+                          自定义
+                        </Badge>
+                      )}
+                    </div>
+                    <div className="flex items-center justify-between text-[10px] font-mono text-muted-foreground">
+                      <span className="truncate">{rule.code}</span>
+                      <span className="uppercase">{rule.target_type}</span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </Card>
+
+            {/* Center Monaco Editor */}
+            <Card className="lg:col-span-6 overflow-hidden">
+              {selectedRule ? (
+                <>
+                  <div className="p-4 border-b border-border space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Badge variant={selectedRule.is_builtin ? "secondary" : "default"}>
+                          {selectedRule.is_builtin ? "官方只读基准模板" : "本刊自定义脚本"}
+                        </Badge>
+                        <Badge variant="outline" className="font-mono text-[10px]">
+                          {selectedRule.target_type.toUpperCase()}
+                        </Badge>
+                        <span className="text-xs font-mono text-muted-foreground truncate">
+                          {selectedRule.code}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {isChief && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => cloneRuleMutation.mutate(selectedRule.id)}
+                            disabled={cloneRuleMutation.isPending}
+                          >
+                            <Copy className="h-3.5 w-3.5" /> 复制并自定义
+                          </Button>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => dryRunMutation.mutate()}
+                          disabled={dryRunMutation.isPending}
+                        >
+                          <Play className="h-3.5 w-3.5" />{" "}
+                          {dryRunMutation.isPending ? "沙箱试跑中..." : "沙箱试跑"}
+                        </Button>
+                        {isChief && !selectedRule.is_builtin && (
+                          <>
+                            <Button
+                              size="sm"
+                              onClick={() => saveRuleMutation.mutate()}
+                              disabled={saveRuleMutation.isPending}
+                            >
+                              <Save className="h-3.5 w-3.5" /> 保存
+                            </Button>
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              className="h-8 w-8 text-destructive"
+                              onClick={() => deleteRuleMutation.mutate(selectedRule.id)}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {!selectedRule.is_builtin && isChief ? (
+                      <div className="grid grid-cols-3 gap-2">
+                        <Input
+                          className="col-span-2 h-8 text-xs"
+                          value={ruleName}
+                          onChange={(e) => setRuleName(e.target.value)}
+                          placeholder="规则名称"
+                        />
+                        <select
+                          value={ruleSeverity}
+                          onChange={(e) => setRuleSeverity(e.target.value as "ERROR" | "WARNING")}
+                          className="h-8 rounded-md border border-input bg-card px-2 text-xs"
+                        >
+                          <option value="ERROR">默认阻断 (ERROR)</option>
+                          <option value="WARNING">默认警告 (WARNING)</option>
+                        </select>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-muted-foreground">{selectedRule.description}</p>
+                    )}
+                  </div>
+
+                  <div className="h-[520px]">
+                    <Editor
+                      height="100%"
+                      defaultLanguage="python"
+                      theme={theme === "dark" ? "vs-dark" : "vs"}
+                      value={editorCode}
+                      onChange={(val) => setEditorCode(val ?? "")}
+                      options={{
+                        readOnly: selectedRule.is_builtin || !isChief,
+                        minimap: { enabled: false },
+                        fontSize: 13,
+                        fontFamily: "'JetBrains Mono', monospace",
+                        scrollBeyondLastLine: false,
+                        wordWrap: "on",
+                        padding: { top: 12 },
+                      }}
+                    />
+                  </div>
+                </>
+              ) : (
+                <CardContent className="py-16 text-center text-sm text-muted-foreground">
+                  请选择左侧规则查看源码
+                </CardContent>
+              )}
+            </Card>
+
+            {/* Right Dry-Run Output Panel */}
+            <Card className="lg:col-span-3">
+              <CardHeader className="py-3 px-4 border-b border-border">
+                <CardTitle className="text-sm">无网沙箱试跑输出</CardTitle>
+                <CardDescription className="text-[11px]">
+                  使用内置含缺陷样本（跨图跳读 / RGB低清 / 缺出血 / 空白页）即时验证规则
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="p-4 space-y-3 max-h-[580px] overflow-y-auto">
+                {!dryRunResult ? (
+                  <div className="py-10 text-center text-xs text-muted-foreground space-y-2">
+                    <Play className="h-6 w-6 mx-auto opacity-40" />
+                    <div>点击「沙箱试跑」在隔离 Docker 容器中实测当前代码</div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex items-center justify-between text-xs">
+                      <Badge variant={dryRunResult.ok ? "success" : "destructive"}>
+                        {dryRunResult.ok ? "执行成功" : "拦截 / 报错"}
+                      </Badge>
+                      <span className="font-mono text-muted-foreground">
+                        耗时 {dryRunResult.elapsed_ms} ms
+                      </span>
+                    </div>
+
+                    {(dryRunResult.ast_errors ?? []).length > 0 && (
+                      <div className="rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 p-3 space-y-1">
+                        <div className="text-xs font-semibold text-red-700 dark:text-red-300 flex items-center gap-1">
+                          <ShieldAlert className="h-3.5 w-3.5" /> AST 安全拦截
+                        </div>
+                        {(dryRunResult.ast_errors ?? []).map((e, i) => (
+                          <div key={i} className="text-[11px] text-red-700 dark:text-red-300">
+                            • {e}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {dryRunResult.runtime_error && (
+                      <div className="rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 p-3 text-[11px] font-mono text-red-700 dark:text-red-300 break-all">
+                        {dryRunResult.runtime_error}
+                      </div>
+                    )}
+
+                    {dryRunResult.ok && (dryRunResult.findings ?? []).length === 0 && (
+                      <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 p-3 text-xs text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+                        <CheckCircle2 className="h-4 w-4" /> 试跑零告警通过
+                      </div>
+                    )}
+
+                    <div className="space-y-2">
+                      {(dryRunResult.findings ?? []).map((f, idx) => (
+                        <div
+                          key={idx}
+                          className={cn(
+                            "rounded-lg border p-2.5 text-xs space-y-1",
+                            f.level === "ERROR"
+                              ? "border-red-200 bg-red-50/70 dark:border-red-900/60 dark:bg-red-950/30"
+                              : "border-amber-200 bg-amber-50/70 dark:border-amber-900/60 dark:bg-amber-950/30"
+                          )}
+                        >
+                          <div className="flex items-center justify-between">
+                            <Badge variant={f.level === "ERROR" ? "destructive" : "warning"}>
+                              {f.level}
+                            </Badge>
+                            <span className="font-mono text-[10px] text-muted-foreground">
+                              {f.location || (f.page ? `P${f.page}` : "")}
+                            </span>
+                          </div>
+                          <div className="font-medium leading-snug">{f.message}</div>
+                          {f.suggestion && (
+                            <div className="text-[11px] text-muted-foreground">
+                              建议：{f.suggestion}
+                            </div>
+                          )}
+                          {f.bbox && (
+                            <div className="text-[10px] font-mono text-muted-foreground">
+                              bbox: [{f.bbox.map((v) => v.toFixed(2)).join(", ")}]
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        </TabsContent>
+
+        {/* Profiles Tab */}
+        <TabsContent value="profiles" className="mt-4">
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between">
+              <div>
+                <CardTitle>预检规则方案包（Preflight Profiles）</CardTitle>
+                <CardDescription>
+                  自由组合多条官方/自定义脚本并覆写阈值参数，分别绑定至外封、前置页、目录或正文坑位。
+                </CardDescription>
+              </div>
+              {isChief && (
+                <Button size="sm" onClick={() => setNewProfileOpen(true)}>
+                  <Plus className="h-4 w-4" /> 新建预检方案
+                </Button>
+              )}
+            </CardHeader>
+            <CardContent>
+              <div className="grid md:grid-cols-2 gap-4">
+                {(profilesQuery.data ?? []).map((pf) => (
+                  <div
+                    key={pf.id}
+                    className="rounded-xl border border-border p-4 space-y-3 bg-background/50"
+                  >
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="font-semibold text-sm">{pf.name}</div>
+                        <div className="text-[11px] text-muted-foreground font-mono">
+                          适用对象：{pf.target_type.toUpperCase()} · 包含 {pf.rules_binding.length}{" "}
+                          条规则
+                        </div>
+                      </div>
+                      {isChief && (
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-8 w-8 text-destructive"
+                          onClick={() => deleteProfileMutation.mutate(pf.id)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {pf.rules_binding.map((b, idx) => {
+                        const r = (rulesQuery.data ?? []).find((x) => x.id === b.rule_id);
+                        return (
+                          <Badge key={idx} variant="secondary" className="text-[10px]">
+                            {r?.name ?? String(b.rule_id).slice(0, 8)} ({String(b.severity)})
+                          </Badge>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+                {(profilesQuery.data ?? []).length === 0 && (
+                  <div className="col-span-2 py-10 text-center text-xs text-muted-foreground">
+                    尚未创建自定义方案（未绑定方案的坑位将自动运行全部适用的官方预置脚本）。
+                  </div>
+                )}
+              </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
+      </Tabs>
+
+      {/* New Custom Rule Dialog */}
+      <Dialog open={newRuleOpen} onOpenChange={setNewRuleOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>新建自定义沙箱规则</DialogTitle>
+            <DialogDescription>创建后将在 Monaco 编辑器中打开，支持即时试跑与 AST 审计。</DialogDescription>
+          </DialogHeader>
+          <form
+            className="space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              createRuleMutation.mutate();
+            }}
+          >
+            <div>
+              <Label>规则标识码 (Code) *</Label>
+              <Input
+                required
+                placeholder="例如：custom_safe_margin_12mm"
+                value={nrCode}
+                onChange={(e) => setNrCode(e.target.value)}
+              />
+            </div>
+            <div>
+              <Label>规则显示名称 *</Label>
+              <Input
+                required
+                placeholder="例如：正文安全边距 12mm 检查"
+                value={nrName}
+                onChange={(e) => setNrName(e.target.value)}
+              />
+            </div>
+            <div>
+              <Label>适用对象</Label>
+              <select
+                value={nrType}
+                onChange={(e) => setNrType(e.target.value as "pdf" | "doc")}
+                className="w-full h-9 rounded-md border border-input bg-card px-3 text-sm"
+              >
+                <option value="pdf">PDF 版面交付物</option>
+                <option value="doc">上游文稿与原图</option>
+              </select>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="outline" onClick={() => setNewRuleOpen(false)}>
+                取消
+              </Button>
+              <Button type="submit" disabled={createRuleMutation.isPending}>
+                创建并编辑
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* New Profile Dialog */}
+      <Dialog open={newProfileOpen} onOpenChange={setNewProfileOpen}>
+        <DialogContent className="max-w-xl">
+          <DialogHeader>
+            <DialogTitle>新建预检规则方案包</DialogTitle>
+            <DialogDescription>勾选需要挂载的规则，可覆写每条规则的 JSON 参数（如 min_dpi）。</DialogDescription>
+          </DialogHeader>
+          <form
+            className="space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              createProfileMutation.mutate();
+            }}
+          >
+            <div className="grid grid-cols-3 gap-3">
+              <div className="col-span-2">
+                <Label>方案名称 *</Label>
+                <Input
+                  required
+                  placeholder="例如：标准内芯 A4 印刷方案 / 跨页外封专检"
+                  value={pfName}
+                  onChange={(e) => setPfName(e.target.value)}
+                />
+              </div>
+              <div>
+                <Label>对象类型</Label>
+                <select
+                  value={pfType}
+                  onChange={(e) => {
+                    setPfType(e.target.value as "pdf" | "doc");
+                    setPfBindings([]);
+                  }}
+                  className="w-full h-9 rounded-md border border-input bg-card px-3 text-sm"
+                >
+                  <option value="pdf">PDF 版面</option>
+                  <option value="doc">上游文稿</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+              <Label>选择规则脚本</Label>
+              {(rulesQuery.data ?? [])
+                .filter((r) => r.target_type === pfType)
+                .map((r) => {
+                  const binding = pfBindings.find((b) => b.rule_id === r.id);
+                  return (
+                    <div key={r.id} className="rounded-lg border border-border p-2.5 space-y-2">
+                      <label className="flex items-center justify-between text-xs cursor-pointer">
+                        <span className="flex items-center gap-2 font-medium">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(binding)}
+                            onChange={() => toggleRuleInProfile(r.id)}
+                          />
+                          {r.name}
+                        </span>
+                        <span className="font-mono text-[10px] text-muted-foreground">
+                          {r.code}
+                        </span>
+                      </label>
+                      {binding && (
+                        <div className="grid grid-cols-3 gap-2 pl-5">
+                          <select
+                            value={binding.severity}
+                            onChange={(e) =>
+                              setPfBindings((prev) =>
+                                prev.map((x) =>
+                                  x.rule_id === r.id
+                                    ? { ...x, severity: e.target.value as "ERROR" | "WARNING" }
+                                    : x
+                                )
+                              )
+                            }
+                            className="h-7 rounded border border-input bg-card px-2 text-xs"
+                          >
+                            <option value="ERROR">ERROR</option>
+                            <option value="WARNING">WARNING</option>
+                          </select>
+                          <Input
+                            className="col-span-2 h-7 text-xs font-mono"
+                            placeholder='覆写参数 JSON，例如 {"min_dpi": 300}'
+                            value={binding.paramsText}
+                            onChange={(e) =>
+                              setPfBindings((prev) =>
+                                prev.map((x) =>
+                                  x.rule_id === r.id ? { ...x, paramsText: e.target.value } : x
+                                )
+                              )
+                            }
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="outline" onClick={() => setNewProfileOpen(false)}>
+                取消
+              </Button>
+              <Button type="submit" disabled={createProfileMutation.isPending}>
+                保存方案
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
