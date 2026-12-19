@@ -48,10 +48,21 @@ class PublicInviteInfoResponse(BaseModel):
     target_section: str | None
     existing_submission_id: UUID | None
     existing_title: str | None = None
+    existing_subtitle: str | None = None
     existing_author_name: str | None = None
+    existing_author_contact: str | None = None
     existing_status: str | None = None
+    existing_latest_version_num: int | None = None
+    existing_revision_notes: list[str] = Field(default_factory=list)
     remaining_uses: int
     expires_at: datetime
+
+
+class StageDocxResponse(BaseModel):
+    staged_file_key: str
+    preview_url: str
+    filename: str
+    file_size: int
 
 
 class AttachmentMeta(BaseModel):

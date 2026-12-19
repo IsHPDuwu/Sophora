@@ -438,6 +438,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/public/submit/{token}/stage-docx": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stage Public Docx */
+        post: operations["stage_public_docx_api_v1_public_submit__token__stage_docx_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/public/invites/{token}/submit": {
         parameters: {
             query?: never;
@@ -1226,13 +1243,12 @@ export interface components {
             subtitle?: string | null;
             /** Author Contact */
             author_contact?: string | null;
-            /**
-             * Clean Markdown
-             * @default
-             */
-            clean_markdown: string | null;
             /** Editor Notes */
             editor_notes?: string | null;
+            /** Staged File Key */
+            staged_file_key?: string | null;
+            /** Staged Filename */
+            staged_filename?: string | null;
             /** Manuscript File */
             manuscript_file?: string | null;
             /**
@@ -1240,6 +1256,14 @@ export interface components {
              * @default []
              */
             images: string[];
+        };
+        /** Body_stage_public_docx_api_v1_public_submit__token__stage_docx_post */
+        Body_stage_public_docx_api_v1_public_submit__token__stage_docx_post: {
+            /**
+             * File
+             * Format: binary
+             */
+            file: string;
         };
         /** Body_upload_submission_attachment_api_v1_submissions__submission_id__versions__version_id__attachments_post */
         Body_upload_submission_attachment_api_v1_submissions__submission_id__versions__version_id__attachments_post: {
@@ -1916,10 +1940,18 @@ export interface components {
             existing_submission_id: string | null;
             /** Existing Title */
             existing_title?: string | null;
+            /** Existing Subtitle */
+            existing_subtitle?: string | null;
             /** Existing Author Name */
             existing_author_name?: string | null;
+            /** Existing Author Contact */
+            existing_author_contact?: string | null;
             /** Existing Status */
             existing_status?: string | null;
+            /** Existing Latest Version Num */
+            existing_latest_version_num?: number | null;
+            /** Existing Revision Notes */
+            existing_revision_notes?: string[];
             /** Remaining Uses */
             remaining_uses: number;
             /**
@@ -2245,6 +2277,17 @@ export interface components {
             preflight_profile_id?: string | null;
             /** Status */
             status?: ("empty" | "assigned" | "preflight_running" | "preflight_failed" | "in_proofreading" | "layout_revision" | "approved") | null;
+        };
+        /** StageDocxResponse */
+        StageDocxResponse: {
+            /** Staged File Key */
+            staged_file_key: string;
+            /** Preview Url */
+            preview_url: string;
+            /** Filename */
+            filename: string;
+            /** File Size */
+            file_size: number;
         };
         /** SubmissionCommentCreateRequest */
         SubmissionCommentCreateRequest: {
@@ -3626,6 +3669,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PublicInviteInfoResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stage_public_docx_api_v1_public_submit__token__stage_docx_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_stage_public_docx_api_v1_public_submit__token__stage_docx_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StageDocxResponse"];
                 };
             };
             /** @description Validation Error */

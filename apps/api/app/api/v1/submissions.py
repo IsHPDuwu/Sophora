@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import io
 import mimetypes
+import zipfile
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from sqlalchemy import select
@@ -28,6 +30,7 @@ from app.schemas.submissions import (
     InviteResponse,
     LockSubmissionRequest,
     PublicInviteInfoResponse,
+    StageDocxResponse,
     SubmissionCommentCreateRequest,
     SubmissionCommentResponse,
     SubmissionCreateRequest,
@@ -270,11 +273,63 @@ async def revoke_invite(
 # === Public Unauthenticated External Author Magic Upload Portal ===
 
 
-@router.get("/public/invites/{token}", response_model=PublicInviteInfoResponse)
-async def get_public_invite_info(
-    token: str,
-    db: AsyncSession = Depends(get_db),
-) -> PublicInviteInfoResponse:
+DOCX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+ALLOWED_DOCX_UPLOAD_MIMES = {
+    "",
+    DOCX_CONTENT_TYPE,
+    "application/octet-stream",
+    "application/zip",
+    "application/x-zip-compressed",
+}
+MAX_DOCX_BYTES = 50 * 1024 * 1024
+
+
+def _validate_docx_bytes(data: bytes) -> None:
+    if not data:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="上传的 .docx 文件内容为空",
+        )
+    if len(data) > MAX_DOCX_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="单个 .docx 文稿文件不可超过 50MB",
+        )
+    try:
+        with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
+            names = set(zf.namelist())
+            if "word/document.xml" not in names:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="文件内容不是有效的 Word (.docx) 文档，请使用 Microsoft Word / WPS 另存为 .docx 后重试",
+                )
+    except HTTPException:
+        raise
+    except Exception:  # noqa: BLE001
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="无法解析该 .docx 文件，请确认上传的是标准 .docx 格式文档（不支持旧版 .doc 或重命名文件）",
+        ) from None
+
+
+def _validate_docx_upload(filename: str | None, content_type: str | None, data: bytes) -> str:
+    fname = (filename or "").strip()
+    if not fname.lower().endswith(".docx"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="仅允许上传 .docx 格式的 Word 原稿（不支持 .doc / .md / 纯文本）",
+        )
+    norm_ct = (content_type or "").split(";", 1)[0].strip().lower()
+    if norm_ct not in ALLOWED_DOCX_UPLOAD_MIMES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"不支持的文件类型（{norm_ct}），请上传标准 .docx 文档",
+        )
+    _validate_docx_bytes(data)
+    return safe_filename(fname)
+
+
+async def _load_active_public_invite(db: AsyncSession, token: str) -> SubmissionInvite:
     invite = (
         await db.execute(select(SubmissionInvite).where(SubmissionInvite.token == token))
     ).scalar_one_or_none()
@@ -284,11 +339,39 @@ async def get_public_invite_info(
         raise HTTPException(status_code=status.HTTP_410_GONE, detail="该约稿链接已过期")
     if invite.used_count >= invite.max_uses:
         raise HTTPException(status_code=status.HTTP_410_GONE, detail="该约稿链接已达提交次数上限")
+    return invite
+
+
+@router.get("/public/invites/{token}", response_model=PublicInviteInfoResponse)
+async def get_public_invite_info(
+    token: str,
+    db: AsyncSession = Depends(get_db),
+) -> PublicInviteInfoResponse:
+    invite = await _load_active_public_invite(db, token)
 
     pub = await db.get(Publication, invite.publication_id)
     existing_sub = (
         await db.get(Submission, invite.submission_id) if invite.submission_id else None
     )
+    latest_ver_num: int | None = None
+    revision_notes: list[str] = []
+    if existing_sub:
+        latest_ver = (
+            await db.execute(
+                select(SubmissionVersion)
+                .options(selectinload(SubmissionVersion.comments))
+                .where(SubmissionVersion.submission_id == existing_sub.id)
+                .order_by(SubmissionVersion.version_num.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if latest_ver:
+            latest_ver_num = latest_ver.version_num
+            for c in latest_ver.comments:
+                if not c.is_resolved:
+                    prefix = f"第 {c.paragraph_index} 段：" if c.paragraph_index else ""
+                    revision_notes.append(f"{prefix}{c.comment}")
+
     return PublicInviteInfoResponse(
         publication_name=pub.name if pub else "",
         publication_slug=pub.slug if pub else "",
@@ -296,10 +379,56 @@ async def get_public_invite_info(
         target_section=invite.target_section,
         existing_submission_id=existing_sub.id if existing_sub else None,
         existing_title=existing_sub.title if existing_sub else None,
+        existing_subtitle=existing_sub.subtitle if existing_sub else None,
         existing_author_name=existing_sub.author_name if existing_sub else None,
+        existing_author_contact=existing_sub.author_contact if existing_sub else None,
         existing_status=existing_sub.status if existing_sub else None,
+        existing_latest_version_num=latest_ver_num,
+        existing_revision_notes=revision_notes,
         remaining_uses=max(0, invite.max_uses - invite.used_count),
         expires_at=invite.expires_at,
+    )
+
+
+@router.post("/public/submit/{token}/stage-docx", response_model=StageDocxResponse)
+async def stage_public_docx(
+    token: str,
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+) -> StageDocxResponse:
+    invite = await _load_active_public_invite(db, token)
+    if invite.submission_id:
+        existing_sub = await db.get(Submission, invite.submission_id)
+        if existing_sub and existing_sub.status == "text_locked":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="该稿件已终审锁定定稿，无法再上传新版本",
+            )
+
+    raw_bytes = await file.read()
+    clean_name = _validate_docx_upload(file.filename, file.content_type, raw_bytes)
+
+    storage = get_storage()
+    staged_key = f"staged/{token}/{uuid4().hex}.docx"
+    storage.put_bytes(
+        bucket=storage.bucket_cache,
+        key=staged_key,
+        data=raw_bytes,
+        content_type=DOCX_CONTENT_TYPE,
+    )
+    preview_url = storage.presign_get(
+        bucket=storage.bucket_cache,
+        key=staged_key,
+        expires_in=1800,
+        download_filename="manuscript.docx",
+        response_content_type=DOCX_CONTENT_TYPE,
+        inline=True,
+    )
+    return StageDocxResponse(
+        staged_file_key=staged_key,
+        preview_url=preview_url,
+        filename=clean_name,
+        file_size=len(raw_bytes),
     )
 
 
@@ -310,24 +439,65 @@ async def public_magic_submit(
     author_name: str = Form(...),
     subtitle: str | None = Form(default=None),
     author_contact: str | None = Form(default=None),
-    clean_markdown: str | None = Form(default=""),
     editor_notes: str | None = Form(default=None),
+    staged_file_key: str | None = Form(default=None),
+    staged_filename: str | None = Form(default=None),
     manuscript_file: UploadFile | None = File(default=None),
     images: list[UploadFile] = File(default=[]),
     db: AsyncSession = Depends(get_db),
 ) -> SubmissionResponse:
-    invite = (
-        await db.execute(select(SubmissionInvite).where(SubmissionInvite.token == token))
-    ).scalar_one_or_none()
-    if not invite:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="约稿链接无效")
-    if invite.expires_at < datetime.now(UTC):
-        raise HTTPException(status_code=status.HTTP_410_GONE, detail="约稿链接已过期")
-    if invite.used_count >= invite.max_uses:
-        raise HTTPException(status_code=status.HTTP_410_GONE, detail="约稿链接提交次数已用完")
+    invite = await _load_active_public_invite(db, token)
+    storage = get_storage()
 
-    manuscript_bytes = await manuscript_file.read() if manuscript_file else None
-    manuscript_fname = manuscript_file.filename if manuscript_file else None
+    clean_title = title.strip()
+    clean_author = author_name.strip()
+    if not clean_title:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请填写文章标题")
+    if not clean_author:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请填写作者署名")
+
+    manuscript_bytes: bytes | None = None
+    manuscript_fname: str | None = None
+    verified_staged_key: str | None = None
+
+    if staged_file_key and staged_file_key.strip():
+        candidate_key = staged_file_key.strip()
+        expected_prefix = f"staged/{token}/"
+        if (
+            not candidate_key.startswith(expected_prefix)
+            or not candidate_key.lower().endswith(".docx")
+            or ".." in candidate_key
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="暂存原稿标识无效，请重新上传 .docx 文件",
+            )
+        if not storage.object_exists(storage.bucket_cache, candidate_key):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="暂存的 .docx 原稿已过期或不存在，请重新选择上传",
+            )
+        manuscript_bytes = storage.get_bytes(storage.bucket_cache, candidate_key)
+        _validate_docx_bytes(manuscript_bytes)
+        if staged_filename and staged_filename.strip().lower().endswith(".docx"):
+            manuscript_fname = safe_filename(staged_filename)
+        else:
+            base = safe_filename(clean_title)
+            manuscript_fname = base if base.lower().endswith(".docx") else f"{base}.docx"
+        verified_staged_key = candidate_key
+    elif manuscript_file and manuscript_file.filename:
+        manuscript_bytes = await manuscript_file.read()
+        manuscript_fname = _validate_docx_upload(
+            manuscript_file.filename,
+            manuscript_file.content_type,
+            manuscript_bytes,
+        )
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="请上传 .docx 格式的 Word 原稿后再提交（不再支持纯文本或 Markdown 提交）",
+        )
+
     img_tuples: list[tuple[str, bytes, str]] = []
     for img in images:
         if img.filename:
@@ -353,20 +523,20 @@ async def public_magic_submit(
             )
         ).scalar_one_or_none() or 0
         next_ver = max_ver + 1
-        sub.title = title
+        sub.title = clean_title
         if subtitle is not None:
-            sub.subtitle = subtitle
-        sub.author_name = author_name
+            sub.subtitle = subtitle.strip() or None
+        sub.author_name = clean_author
         if author_contact is not None:
-            sub.author_contact = author_contact
+            sub.author_contact = author_contact.strip() or None
         sub.status = "submitted"
     else:
         sub = Submission(
             publication_id=invite.publication_id,
-            title=title,
-            subtitle=subtitle,
-            author_name=author_name,
-            author_contact=author_contact,
+            title=clean_title,
+            subtitle=(subtitle.strip() or None) if subtitle is not None else None,
+            author_name=clean_author,
+            author_contact=(author_contact.strip() or None) if author_contact is not None else None,
             author_user_id=None,
             assigned_editor_id=invite.created_by,
             status="submitted",
@@ -381,7 +551,7 @@ async def public_magic_submit(
         version_num=next_ver,
         manuscript_bytes=manuscript_bytes,
         manuscript_filename=manuscript_fname,
-        raw_markdown=clean_markdown,
+        raw_markdown=None,
         image_files=img_tuples,
     )
 
@@ -392,7 +562,7 @@ async def public_magic_submit(
         clean_markdown=md_text,
         word_count=wc,
         attachments_meta=att_meta,
-        editor_notes=editor_notes,
+        editor_notes=(editor_notes.strip() or None) if editor_notes else None,
         created_by=None,
     )
     db.add(version)
@@ -401,6 +571,9 @@ async def public_magic_submit(
     invite.used_count += 1
     await db.commit()
     await db.refresh(sub)
+
+    if verified_staged_key:
+        storage.delete_object(storage.bucket_cache, verified_staged_key)
 
     run_submission_preflight.delay(str(version.id))
 
