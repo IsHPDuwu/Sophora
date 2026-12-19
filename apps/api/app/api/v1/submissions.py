@@ -30,6 +30,7 @@ from app.schemas.submissions import (
     InviteResponse,
     LockSubmissionRequest,
     PublicInviteInfoResponse,
+    PublicSubmittedVersionInfo,
     StageDocxResponse,
     SubmissionCommentCreateRequest,
     SubmissionCommentResponse,
@@ -329,7 +330,12 @@ def _validate_docx_upload(filename: str | None, content_type: str | None, data: 
     return safe_filename(fname)
 
 
-async def _load_active_public_invite(db: AsyncSession, token: str) -> SubmissionInvite:
+async def _load_active_public_invite(
+    db: AsyncSession,
+    token: str,
+    *,
+    allow_exhausted_if_submitted: bool = False,
+) -> SubmissionInvite:
     invite = (
         await db.execute(select(SubmissionInvite).where(SubmissionInvite.token == token))
     ).scalar_one_or_none()
@@ -337,17 +343,15 @@ async def _load_active_public_invite(db: AsyncSession, token: str) -> Submission
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="约稿链接无效或已被撤销")
     if invite.expires_at < datetime.now(UTC):
         raise HTTPException(status_code=status.HTTP_410_GONE, detail="该约稿链接已过期")
-    if invite.used_count >= invite.max_uses:
+    if invite.used_count >= invite.max_uses and not (
+        allow_exhausted_if_submitted and invite.submission_id is not None
+    ):
         raise HTTPException(status_code=status.HTTP_410_GONE, detail="该约稿链接已达提交次数上限")
     return invite
 
 
-@router.get("/public/invites/{token}", response_model=PublicInviteInfoResponse)
-async def get_public_invite_info(
-    token: str,
-    db: AsyncSession = Depends(get_db),
-) -> PublicInviteInfoResponse:
-    invite = await _load_active_public_invite(db, token)
+async def _build_public_invite_info(db: AsyncSession, token: str) -> PublicInviteInfoResponse:
+    invite = await _load_active_public_invite(db, token, allow_exhausted_if_submitted=True)
 
     pub = await db.get(Publication, invite.publication_id)
     existing_sub = (
@@ -355,22 +359,40 @@ async def get_public_invite_info(
     )
     latest_ver_num: int | None = None
     revision_notes: list[str] = []
+    latest_version_info: PublicSubmittedVersionInfo | None = None
+    version_history: list[int] = []
+
     if existing_sub:
-        latest_ver = (
+        versions = (
             await db.execute(
                 select(SubmissionVersion)
                 .options(selectinload(SubmissionVersion.comments))
                 .where(SubmissionVersion.submission_id == existing_sub.id)
                 .order_by(SubmissionVersion.version_num.desc())
-                .limit(1)
             )
-        ).scalar_one_or_none()
+        ).scalars().all()
+        version_history = [v.version_num for v in versions]
+        latest_ver = versions[0] if versions else None
         if latest_ver:
             latest_ver_num = latest_ver.version_num
             for c in latest_ver.comments:
                 if not c.is_resolved:
                     prefix = f"第 {c.paragraph_index} 段：" if c.paragraph_index else ""
                     revision_notes.append(f"{prefix}{c.comment}")
+            latest_filename = (
+                latest_ver.source_file_key.rsplit("/", 1)[-1]
+                if latest_ver.source_file_key
+                else None
+            )
+            latest_version_info = PublicSubmittedVersionInfo(
+                version_num=latest_ver.version_num,
+                filename=latest_filename,
+                source_file_url=_build_source_word_url(latest_ver.source_file_key),
+                word_count=latest_ver.word_count,
+                editor_notes=latest_ver.editor_notes,
+                created_at=latest_ver.created_at,
+                attachments_meta=_enrich_attachments_with_urls(latest_ver.attachments_meta),
+            )
 
     return PublicInviteInfoResponse(
         publication_name=pub.name if pub else "",
@@ -385,9 +407,27 @@ async def get_public_invite_info(
         existing_status=existing_sub.status if existing_sub else None,
         existing_latest_version_num=latest_ver_num,
         existing_revision_notes=revision_notes,
+        latest_version=latest_version_info,
+        version_history=version_history,
         remaining_uses=max(0, invite.max_uses - invite.used_count),
         expires_at=invite.expires_at,
     )
+
+
+@router.get("/public/submit/{token}", response_model=PublicInviteInfoResponse)
+async def get_public_submit_info(
+    token: str,
+    db: AsyncSession = Depends(get_db),
+) -> PublicInviteInfoResponse:
+    return await _build_public_invite_info(db, token)
+
+
+@router.get("/public/invites/{token}", response_model=PublicInviteInfoResponse)
+async def get_public_invite_info(
+    token: str,
+    db: AsyncSession = Depends(get_db),
+) -> PublicInviteInfoResponse:
+    return await _build_public_invite_info(db, token)
 
 
 @router.post("/public/submit/{token}/stage-docx", response_model=StageDocxResponse)

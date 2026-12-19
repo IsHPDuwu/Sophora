@@ -7,14 +7,17 @@ import {
   CalendarClock,
   CheckCircle2,
   Circle,
+  ExternalLink,
   FileCheck2,
   FileText,
   FileUp,
+  History,
   Image as ImageIcon,
   ImagePlus,
   Loader2,
   Lock,
   RefreshCw,
+  RotateCcw,
   Send,
   Sparkles,
   Trash2,
@@ -59,25 +62,19 @@ export function PublicMagicSubmitPage() {
   const [authorName, setAuthorName] = useState("");
   const [authorContact, setAuthorContact] = useState("");
   const [notes, setNotes] = useState("");
-  const prefilledRef = useRef(false);
+  const syncedVersionKeyRef = useRef<string>("");
 
-  // Staged .docx state + Microsoft Office Online preview
+  // Staged replacement / new .docx state + Microsoft Office Online preview
   const docxInputRef = useRef<HTMLInputElement | null>(null);
   const [docxDragging, setDocxDragging] = useState(false);
   const [stagedDocx, setStagedDocx] = useState<Schemas["StageDocxResponse"] | null>(null);
   const [iframeLoading, setIframeLoading] = useState(false);
 
-  // Original HD images gallery
+  // Newly picked local HD images gallery
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const [imageDragging, setImageDragging] = useState(false);
   const [galleryImages, setGalleryImages] = useState<LocalImageItem[]>([]);
   const activeUrlsRef = useRef<Set<string>>(new Set());
-
-  // Final submitted result receipt
-  const [submittedResult, setSubmittedResult] = useState<Schemas["SubmissionResponse"] | null>(
-    null
-  );
-  const [submittedImageCount, setSubmittedImageCount] = useState(0);
 
   // Cleanup all object URLs on unmount
   useEffect(() => {
@@ -89,11 +86,11 @@ export function PublicMagicSubmitPage() {
   }, []);
 
   const inviteQuery = useQuery({
-    queryKey: ["public-invite", token],
+    queryKey: ["public-submit", token],
     enabled: Boolean(token),
     retry: false,
     queryFn: async () => {
-      const { data, error } = await apiClient.GET("/api/v1/public/invites/{token}", {
+      const { data, error } = await apiClient.GET("/api/v1/public/submit/{token}", {
         params: { path: { token: token! } },
       });
       if (error || !data) throw new Error(extractErrorMessage(error, "约稿链接无效或已过期"));
@@ -102,16 +99,46 @@ export function PublicMagicSubmitPage() {
   });
 
   const invite = inviteQuery.data ?? null;
+  const latestVersion = invite?.latest_version ?? null;
+  const hasSubmitted = Boolean(invite?.existing_submission_id && latestVersion);
+  const currentVerNum = latestVersion?.version_num ?? invite?.existing_latest_version_num ?? 0;
+  const nextVersionNum = hasSubmitted ? currentVerNum + 1 : 1;
+  const versionHistory = invite?.version_history ?? [];
+  const revisionNotes = invite?.existing_revision_notes ?? [];
+  const submittedAttachments = latestVersion?.attachments_meta ?? [];
+  const isLocked = invite?.existing_status === "text_locked";
+  const isExhausted = Boolean(invite && invite.remaining_uses <= 0);
+  const isReadOnly = isLocked || isExhausted;
 
-  // Prefill fields once from existing submission when in revision mode
+  // Prefill & re-sync basic metadata on initial mount or after a new version is persisted
   useEffect(() => {
-    if (!invite || prefilledRef.current) return;
-    prefilledRef.current = true;
+    if (!invite) return;
+    const syncKey = `${invite.existing_submission_id ?? "new"}-v${currentVerNum}`;
+    if (syncedVersionKeyRef.current === syncKey) return;
+    syncedVersionKeyRef.current = syncKey;
     if (invite.existing_title) setTitle(invite.existing_title);
-    if (invite.existing_subtitle) setSubtitle(invite.existing_subtitle);
+    setSubtitle(invite.existing_subtitle ?? "");
     if (invite.existing_author_name) setAuthorName(invite.existing_author_name);
-    if (invite.existing_author_contact) setAuthorContact(invite.existing_author_contact);
-  }, [invite]);
+    setAuthorContact(invite.existing_author_contact ?? "");
+  }, [invite, currentVerNum]);
+
+  // Active .docx URL displayed in Microsoft Office Online viewer (newly staged takes priority)
+  const activeDocxPreviewUrl = stagedDocx
+    ? stagedDocx.preview_url
+    : latestVersion?.source_file_url ?? null;
+
+  const officePreviewUrl = activeDocxPreviewUrl
+    ? `https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(activeDocxPreviewUrl)}`
+    : null;
+
+  // Reset iframe loading overlay whenever the target preview document URL changes
+  useEffect(() => {
+    if (officePreviewUrl) {
+      setIframeLoading(true);
+    } else {
+      setIframeLoading(false);
+    }
+  }, [officePreviewUrl]);
 
   const stageDocxMutation = useMutation({
     mutationFn: async (file: File) => {
@@ -126,8 +153,11 @@ export function PublicMagicSubmitPage() {
     },
     onSuccess: (res) => {
       setStagedDocx(res);
-      setIframeLoading(true);
-      toast.success(`已暂存原稿「${res.filename}」，正在加载微软原稿预览`);
+      toast.success(
+        hasSubmitted
+          ? `已暂存新版本原稿「${res.filename}」，核对预览后可提交为 v${nextVersionNum}`
+          : `已暂存原稿「${res.filename}」，正在加载微软原稿预览`
+      );
     },
     onError: (err) => {
       toast.error(extractErrorMessage(err, "上传 .docx 原稿失败"));
@@ -136,6 +166,10 @@ export function PublicMagicSubmitPage() {
 
   const handleSelectDocx = (file: File | null | undefined) => {
     if (!file) return;
+    if (isReadOnly) {
+      toast.error(isLocked ? "稿件已终审锁定，无法替换原稿" : "该约稿链接提交次数已用完");
+      return;
+    }
     if (!file.name.toLowerCase().endsWith(".docx")) {
       toast.error("仅允许上传 .docx 格式的 Word 文档（不支持 .doc / .md / 纯文本）");
       return;
@@ -151,16 +185,15 @@ export function PublicMagicSubmitPage() {
     stageDocxMutation.mutate(file);
   };
 
-  const handleRemoveDocx = () => {
+  const handleClearStagedDocx = () => {
     setStagedDocx(null);
-    setIframeLoading(false);
     if (docxInputRef.current) {
       docxInputRef.current.value = "";
     }
   };
 
   const handleAddImages = (files: FileList | File[] | null | undefined) => {
-    if (!files || files.length === 0) return;
+    if (!files || files.length === 0 || isReadOnly) return;
     const incoming = Array.from(files);
     const validImages = incoming.filter((f) => f.type.startsWith("image/"));
     if (validImages.length < incoming.length) {
@@ -244,22 +277,17 @@ export function PublicMagicSubmitPage() {
         false
       );
     },
-    onSuccess: (res) => {
-      setSubmittedImageCount(galleryImages.length);
-      setSubmittedResult(res);
-      handleRemoveDocx();
+    onSuccess: async (res) => {
+      handleClearStagedDocx();
       handleClearImages();
       setNotes("");
-      inviteQuery.refetch();
-      toast.success("投稿提交成功！编辑部将尽快开展审校。");
+      await inviteQuery.refetch();
+      toast.success(
+        `提交成功！稿件已收录为 v${res.latest_version_num ?? nextVersionNum}（共 ${(res.latest_word_count ?? 0).toLocaleString()} 字），预览已原地刷新。`
+      );
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
-
-  const isRevision = Boolean(invite?.existing_submission_id);
-  const isLocked = invite?.existing_status === "text_locked";
-  const nextVersionNum = (invite?.existing_latest_version_num ?? 1) + 1;
-  const revisionNotes = invite?.existing_revision_notes ?? [];
 
   const lowResCount = useMemo(
     () =>
@@ -271,12 +299,11 @@ export function PublicMagicSubmitPage() {
 
   const hasTitle = Boolean(title.trim());
   const hasAuthor = Boolean(authorName.trim());
-  const hasDocxReady = Boolean(stagedDocx) && !stageDocxMutation.isPending;
-  const canSubmit = hasTitle && hasAuthor && hasDocxReady && !isLocked && !submitMutation.isPending;
+  const hasNewDocxReady = Boolean(stagedDocx) && !stageDocxMutation.isPending;
+  const canSubmit =
+    hasTitle && hasAuthor && hasNewDocxReady && !isReadOnly && !submitMutation.isPending;
 
-  const officePreviewUrl = stagedDocx
-    ? `https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(stagedDocx.preview_url)}`
-    : null;
+  const isPreviewingSubmitted = !stagedDocx && Boolean(latestVersion?.source_file_url);
 
   return (
     <div className="min-h-screen flex flex-col bg-background text-foreground">
@@ -295,7 +322,7 @@ export function PublicMagicSubmitPage() {
           </div>
         </div>
 
-        {/* Center: Publication / Section + Channel Status Pill */}
+        {/* Center: Publication / Section + Persistent Channel/Version Status Pill */}
         {invite ? (
           <div className="flex items-center justify-center gap-2 min-w-0 flex-1">
             <div className="flex items-center gap-1.5 min-w-0 text-sm">
@@ -313,11 +340,15 @@ export function PublicMagicSubmitPage() {
             </div>
             {isLocked ? (
               <Badge variant="secondary" className="shrink-0 text-xs">
-                <Lock className="h-3 w-3 mr-1" /> 已终审定稿
+                <Lock className="h-3 w-3 mr-1" /> 已定稿 v{currentVerNum}
               </Badge>
-            ) : isRevision ? (
+            ) : invite.existing_status === "revision_needed" ? (
               <Badge variant="warning" className="shrink-0 text-xs">
-                退修重传 v{nextVersionNum}
+                退修重传 · 已提交 v{currentVerNum}
+              </Badge>
+            ) : hasSubmitted ? (
+              <Badge variant="success" className="shrink-0 text-xs">
+                已提交 v{currentVerNum}
               </Badge>
             ) : (
               <Badge variant="success" className="shrink-0 text-xs">
@@ -349,7 +380,7 @@ export function PublicMagicSubmitPage() {
       {inviteQuery.isLoading ? (
         <div className="flex-1 flex flex-col items-center justify-center gap-3 p-8 text-muted-foreground">
           <Loader2 className="h-7 w-7 animate-spin text-primary" />
-          <div className="text-sm">正在校验约稿凭证与栏目信息...</div>
+          <div className="text-sm">正在校验约稿凭证与已提交记录...</div>
         </div>
       ) : inviteQuery.isError ? (
         <div className="flex-1 flex items-center justify-center p-6">
@@ -366,49 +397,9 @@ export function PublicMagicSubmitPage() {
             </p>
           </div>
         </div>
-      ) : submittedResult ? (
-        <div className="flex-1 flex items-center justify-center p-6">
-          <div className="max-w-lg w-full rounded-2xl border border-border bg-card p-7 sm:p-9 text-center space-y-4 shadow-xs">
-            <div className="mx-auto h-14 w-14 rounded-2xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
-              <CheckCircle2 className="h-8 w-8" />
-            </div>
-            <div className="space-y-1.5">
-              <h1 className="font-editorial text-2xl font-bold">稿件已成功送达编辑部</h1>
-              <p className="text-sm text-muted-foreground">
-                感谢您的赐稿！系统已保留原始 Word 文档并自动触发正文与配图体检。
-              </p>
-            </div>
-            <div className="rounded-xl border border-border bg-secondary/40 p-4 text-left text-sm space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted-foreground">稿件标题</span>
-                <span className="font-semibold truncate">《{submittedResult.title}》</span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted-foreground">收录版本</span>
-                <span className="font-mono font-semibold text-primary">
-                  v{submittedResult.latest_version_num ?? 1}
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted-foreground">提取字数 / 配图</span>
-                <span className="tabular-nums">
-                  {(submittedResult.latest_word_count ?? 0).toLocaleString()} 字 ·{" "}
-                  {submittedImageCount} 张原图
-                </span>
-              </div>
-            </div>
-            <div className="pt-2 flex flex-wrap items-center justify-center gap-2.5">
-              {invite && invite.remaining_uses > 0 && (
-                <Button variant="outline" onClick={() => setSubmittedResult(null)}>
-                  <RefreshCw className="h-4 w-4" /> 继续提交新修订版
-                </Button>
-              )}
-            </div>
-          </div>
-        </div>
       ) : invite ? (
         <div className="flex-1 grid grid-cols-1 lg:grid-cols-[minmax(300px,30%)_1fr] min-h-[calc(100vh-3rem)]">
-          {/* Left Column (~30%): Invitation Brief, Checklist, Live Delivery Readiness */}
+          {/* Left Column (~30%): Invitation Brief, Submitted Status/History, Checklist, Readiness */}
           <aside className="bg-card/55 border-b lg:border-b-0 lg:border-r border-border p-4 sm:p-5 lg:p-6 space-y-4 lg:sticky lg:top-12 lg:self-start lg:h-[calc(100vh-3rem)] lg:overflow-y-auto">
             {/* Mobile Compact Quota Bar */}
             <div className="flex md:hidden items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs text-muted-foreground tabular-nums">
@@ -416,7 +407,7 @@ export function PublicMagicSubmitPage() {
               <span>有效期至 {formatDateTime(invite.expires_at)}</span>
             </div>
 
-            {/* Card 1: Invitation Greeting / Revision Callout */}
+            {/* Card 1: Invitation Greeting + Persistent Submission Record / Revision Callout */}
             <section className="rounded-xl border border-border bg-card p-4 space-y-3 shadow-xs">
               <div className="flex items-start gap-2.5">
                 <div className="h-8 w-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0 mt-0.5">
@@ -429,27 +420,61 @@ export function PublicMagicSubmitPage() {
                   <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
                     诚邀向《{invite.publication_name}》
                     {invite.target_section ? `「${invite.target_section}」栏目` : ""}赐稿。
-                    本链接免注册直传，支持随时预览与后续退修续传。
+                    保存本链接即可随时回看已提交稿件或上传新修订版。
                   </p>
                 </div>
               </div>
 
-              {isRevision && (
-                <div
-                  className={cn(
-                    "rounded-lg border p-3 space-y-2 text-xs leading-relaxed",
-                    invite.existing_status === "revision_needed"
-                      ? "border-amber-300 bg-amber-50/90 text-amber-950 dark:border-amber-800/80 dark:bg-amber-950/40 dark:text-amber-200"
-                      : "border-primary/30 bg-primary/5 text-foreground"
+              {/* Persistent Submitted Version Summary */}
+              {hasSubmitted && latestVersion && (
+                <div className="rounded-lg border border-emerald-300/70 bg-emerald-50/75 dark:border-emerald-900/70 dark:bg-emerald-950/30 p-3 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-900 dark:text-emerald-200">
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      当前已提交 v{currentVerNum}
+                    </span>
+                    <span className="font-mono text-emerald-800/80 dark:text-emerald-300/80">
+                      {latestVersion.word_count.toLocaleString()} 字
+                    </span>
+                  </div>
+                  <div className="text-emerald-900/80 dark:text-emerald-200/80 space-y-0.5">
+                    <div className="truncate" title={latestVersion.filename ?? undefined}>
+                      原稿：{latestVersion.filename || "Word 原稿 (.docx)"}
+                    </div>
+                    <div>
+                      提交时间：{formatDateTime(latestVersion.created_at)} · 配图{" "}
+                      {submittedAttachments.length} 张
+                    </div>
+                  </div>
+                  {versionHistory.length > 0 && (
+                    <div className="flex items-center gap-1.5 flex-wrap pt-1 border-t border-emerald-200/70 dark:border-emerald-800/50">
+                      <span className="inline-flex items-center gap-1 text-emerald-900/75 dark:text-emerald-300/80">
+                        <History className="h-3 w-3" /> 历史版本：
+                      </span>
+                      {versionHistory.map((vn) => (
+                        <span
+                          key={vn}
+                          className={cn(
+                            "rounded px-1.5 py-0.5 font-mono text-[11px] leading-none",
+                            vn === currentVerNum
+                              ? "bg-emerald-600 text-white font-semibold"
+                              : "bg-emerald-200/70 text-emerald-900 dark:bg-emerald-900/60 dark:text-emerald-200"
+                          )}
+                        >
+                          v{vn}
+                        </span>
+                      ))}
+                    </div>
                   )}
-                >
+                </div>
+              )}
+
+              {/* Revision Feedback Highlight */}
+              {invite.existing_status === "revision_needed" && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50/90 text-amber-950 dark:border-amber-800/80 dark:bg-amber-950/40 dark:text-amber-200 p-3 space-y-2 text-xs leading-relaxed">
                   <div className="flex items-center gap-1.5 font-semibold">
                     <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                    <span>
-                      {invite.existing_status === "revision_needed"
-                        ? `编辑部退修提示（将更新为 v${nextVersionNum}）`
-                        : `修订续传模式（当前已有 v${invite.existing_latest_version_num ?? 1}）`}
-                    </span>
+                    <span>编辑部退修说明（上传后将更新为 v{nextVersionNum}）</span>
                   </div>
                   {revisionNotes.length > 0 ? (
                     <ul className="space-y-1 pl-4 list-disc">
@@ -459,12 +484,19 @@ export function PublicMagicSubmitPage() {
                     </ul>
                   ) : (
                     <p className="opacity-90">
-                      请上传修改后的最新 <code className="font-mono">.docx</code>{" "}
-                      原稿，提交后将自动作为{" "}
-                      <span className="font-mono font-semibold">v{nextVersionNum}</span>{" "}
-                      收录并保留历史版本对比。
+                      请根据编辑部反馈修订 <code className="font-mono">.docx</code>{" "}
+                      原稿，点击右侧「上传新版本 / 替换 .docx」并提交为{" "}
+                      <span className="font-mono font-semibold">v{nextVersionNum}</span>。
                     </p>
                   )}
+                </div>
+              )}
+
+              {/* Locked Read-only Banner */}
+              {isLocked && (
+                <div className="rounded-lg border border-border bg-secondary/60 p-3 text-xs text-muted-foreground flex items-start gap-2">
+                  <Lock className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                  <span>该稿件已终审锁定定稿并进入排版流程，当前页面仅供查阅已提交版本。</span>
                 </div>
               )}
             </section>
@@ -486,7 +518,7 @@ export function PublicMagicSubmitPage() {
                 <li className="flex items-start gap-2">
                   <span className="mt-1 h-1.5 w-1.5 rounded-full bg-primary shrink-0" />
                   <span>
-                    上传原稿后请核对右侧微软在线预览，确认段落、标题与标点无误后再提交。
+                    上传原稿后请核对右侧微软在线预览；提交后可随时重开本链接回看或替换提交新版本。
                   </span>
                 </li>
                 <li className="flex items-start gap-2">
@@ -496,12 +528,6 @@ export function PublicMagicSubmitPage() {
                     <strong className="text-foreground">≥ 1200px</strong>。
                   </span>
                 </li>
-                <li className="flex items-start gap-2">
-                  <span className="mt-1 h-1.5 w-1.5 rounded-full bg-primary shrink-0" />
-                  <span>
-                    配图说明或排版特殊要求，请填写在「给编辑的备注 / 修改说明」中。
-                  </span>
-                </li>
               </ul>
             </section>
 
@@ -509,9 +535,19 @@ export function PublicMagicSubmitPage() {
             <section className="rounded-xl border border-border bg-card p-4 space-y-3 shadow-xs">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-sm font-semibold">实时交付就绪清单</span>
-                <Badge variant={canSubmit ? "success" : "secondary"} className="text-xs">
-                  {canSubmit ? "已就绪" : "待完善"}
-                </Badge>
+                {hasNewDocxReady && hasTitle && hasAuthor ? (
+                  <Badge variant="success" className="text-xs">
+                    {hasSubmitted ? `v${nextVersionNum} 已就绪` : "已就绪"}
+                  </Badge>
+                ) : hasSubmitted ? (
+                  <Badge variant="secondary" className="text-xs">
+                    已提交 v{currentVerNum}
+                  </Badge>
+                ) : (
+                  <Badge variant="secondary" className="text-xs">
+                    待完善
+                  </Badge>
+                )}
               </div>
 
               <div className="space-y-2.5 text-sm">
@@ -540,7 +576,7 @@ export function PublicMagicSubmitPage() {
                 <div className="flex items-start gap-2.5">
                   {stageDocxMutation.isPending ? (
                     <Loader2 className="h-4 w-4 animate-spin text-primary shrink-0 mt-0.5" />
-                  ) : hasDocxReady ? (
+                  ) : stagedDocx || latestVersion?.source_file_url ? (
                     <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                   ) : (
                     <Circle className="h-4 w-4 text-muted-foreground/50 shrink-0 mt-0.5" />
@@ -551,15 +587,17 @@ export function PublicMagicSubmitPage() {
                       {stageDocxMutation.isPending
                         ? "正在上传暂存并生成在线预览..."
                         : stagedDocx
-                          ? `${stagedDocx.filename} · ${formatBytes(stagedDocx.file_size)}`
-                          : "尚未上传 .docx 原稿（必填）"}
+                          ? `新版本待提交：${stagedDocx.filename} (${formatBytes(stagedDocx.file_size)})`
+                          : latestVersion?.source_file_url
+                            ? `已提交 v${currentVerNum}：${latestVersion.filename || "原稿.docx"}`
+                            : "尚未上传 .docx 原稿（必填）"}
                     </div>
                   </div>
                 </div>
 
                 {/* Item 3: HD Images */}
                 <div className="flex items-start gap-2.5">
-                  {galleryImages.length > 0 ? (
+                  {galleryImages.length > 0 || submittedAttachments.length > 0 ? (
                     lowResCount > 0 ? (
                       <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
                     ) : (
@@ -571,11 +609,13 @@ export function PublicMagicSubmitPage() {
                   <div className="min-w-0 flex-1">
                     <div className="font-medium leading-snug">原始高清配图</div>
                     <div className="text-xs text-muted-foreground mt-0.5">
-                      {galleryImages.length === 0
-                        ? "当前 0 张（纯文字稿件可不传）"
-                        : lowResCount > 0
-                          ? `已选 ${galleryImages.length} 张，其中 ${lowResCount} 张分辨率偏小`
-                          : `已选 ${galleryImages.length} 张，分辨率全部达标`}
+                      {galleryImages.length > 0
+                        ? lowResCount > 0
+                          ? `本次新选 ${galleryImages.length} 张（${lowResCount} 张偏小）`
+                          : `本次新选 ${galleryImages.length} 张，清晰度全部达标`
+                        : submittedAttachments.length > 0
+                          ? `v${currentVerNum} 已存档 ${submittedAttachments.length} 张配图`
+                          : "当前 0 张（纯文字稿件可不传）"}
                     </div>
                   </div>
                 </div>
@@ -583,130 +623,193 @@ export function PublicMagicSubmitPage() {
             </section>
           </aside>
 
-          {/* Right Column (~70%): Form + Instant MS Word Preview + HD Gallery + Sticky Footer */}
+          {/* Right Column (~70%): Form + Persistent MS Word Preview + HD Gallery + Sticky Footer */}
           <main className="flex flex-col min-w-0 bg-background">
-            {isLocked ? (
-              <div className="flex-1 flex items-center justify-center p-8">
-                <div className="max-w-md text-center rounded-2xl border border-border bg-card p-8 space-y-3">
-                  <Lock className="h-10 w-10 mx-auto text-muted-foreground" />
-                  <h2 className="font-editorial text-xl font-bold">该稿件已终审锁定定稿</h2>
-                  <p className="text-sm text-muted-foreground">
-                    《{invite.existing_title}》已进入排版制作流程，如需勘误请联系责任编辑。
-                  </p>
-                </div>
-              </div>
-            ) : (
-              <form
-                className="flex-1 flex flex-col min-w-0"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (canSubmit) submitMutation.mutate();
-                }}
-              >
-                <div className="flex-1 p-4 sm:p-6 lg:p-7 max-w-5xl w-full mx-auto space-y-5">
-                  {/* Section 1: Compact 2-Column Basic Info Grid */}
-                  <section className="rounded-xl border border-border bg-card p-4 sm:p-5 space-y-3.5 shadow-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="text-sm font-semibold flex items-center gap-1.5">
-                        <FileText className="h-4 w-4 text-primary shrink-0" />
-                        稿件基础信息
-                      </h3>
-                      <span className="text-xs text-muted-foreground">带 * 为必填项</span>
-                    </div>
+            <form
+              className="flex-1 flex flex-col min-w-0"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (canSubmit) submitMutation.mutate();
+              }}
+            >
+              <div className="flex-1 p-4 sm:p-6 lg:p-7 max-w-5xl w-full mx-auto space-y-5">
+                {/* Section 1: Compact 2-Column Basic Info Grid */}
+                <section className="rounded-xl border border-border bg-card p-4 sm:p-5 space-y-3.5 shadow-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold flex items-center gap-1.5">
+                      <FileText className="h-4 w-4 text-primary shrink-0" />
+                      稿件基础信息
+                    </h3>
+                    <span className="text-xs text-muted-foreground">
+                      {isReadOnly ? "只读查看模式" : "带 * 为必填项"}
+                    </span>
+                  </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div className="space-y-1">
-                        <Label htmlFor="submit-title">文章标题 *</Label>
-                        <Input
-                          id="submit-title"
-                          required
-                          placeholder="请输入正式主标题"
-                          value={title}
-                          onChange={(e) => setTitle(e.target.value)}
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <Label htmlFor="submit-subtitle">副标题</Label>
-                        <Input
-                          id="submit-subtitle"
-                          placeholder="选填"
-                          value={subtitle}
-                          onChange={(e) => setSubtitle(e.target.value)}
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <Label htmlFor="submit-author">作者署名 *</Label>
-                        <Input
-                          id="submit-author"
-                          required
-                          placeholder="刊印署名 / 笔名"
-                          value={authorName}
-                          onChange={(e) => setAuthorName(e.target.value)}
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <Label htmlFor="submit-contact">联系方式</Label>
-                        <Input
-                          id="submit-contact"
-                          placeholder="邮箱 / 微信 / 手机号（选填）"
-                          value={authorContact}
-                          onChange={(e) => setAuthorContact(e.target.value)}
-                        />
-                      </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label htmlFor="submit-title">文章标题 *</Label>
+                      <Input
+                        id="submit-title"
+                        required
+                        disabled={isReadOnly}
+                        placeholder="请输入正式主标题"
+                        value={title}
+                        onChange={(e) => setTitle(e.target.value)}
+                      />
                     </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="submit-subtitle">副标题</Label>
+                      <Input
+                        id="submit-subtitle"
+                        disabled={isReadOnly}
+                        placeholder="选填"
+                        value={subtitle}
+                        onChange={(e) => setSubtitle(e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="submit-author">作者署名 *</Label>
+                      <Input
+                        id="submit-author"
+                        required
+                        disabled={isReadOnly}
+                        placeholder="刊印署名 / 笔名"
+                        value={authorName}
+                        onChange={(e) => setAuthorName(e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="submit-contact">联系方式</Label>
+                      <Input
+                        id="submit-contact"
+                        disabled={isReadOnly}
+                        placeholder="邮箱 / 微信 / 手机号（选填）"
+                        value={authorContact}
+                        onChange={(e) => setAuthorContact(e.target.value)}
+                      />
+                    </div>
+                  </div>
 
+                  {!isReadOnly && (
                     <div className="space-y-1">
                       <Label htmlFor="submit-notes">给编辑的备注 / 修改说明</Label>
                       <Input
                         id="submit-notes"
                         placeholder={
-                          isRevision
-                            ? "例如：已按审校意见补充第三段史料引文并替换图2原图"
+                          hasSubmitted
+                            ? `选填：说明本次 v${nextVersionNum} 修订要点（如调整段落、替换插图等）`
                             : "选填：配图顺序说明、引用出处备注或版面建议"
                         }
                         value={notes}
                         onChange={(e) => setNotes(e.target.value)}
                       />
                     </div>
-                  </section>
+                  )}
+                </section>
 
-                  {/* Section 2: .docx Upload & Instant Microsoft Office Online Preview */}
-                  <section className="rounded-xl border border-border bg-card p-4 sm:p-5 space-y-3.5 shadow-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-sm font-semibold flex items-center gap-1.5">
-                        <FileCheck2 className="h-4 w-4 text-primary shrink-0" />
-                        Word 原稿上传与实时预览（仅限 .docx）*
-                      </h3>
-                      <span className="text-xs text-muted-foreground">
-                        选中后自动直传暂存并生成微软在线预览
-                      </span>
-                    </div>
+                {/* Section 2: .docx Upload & Persistent Microsoft Office Online Preview */}
+                <section className="rounded-xl border border-border bg-card p-4 sm:p-5 space-y-3.5 shadow-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold flex items-center gap-1.5">
+                      <FileCheck2 className="h-4 w-4 text-primary shrink-0" />
+                      Word 原稿与微软在线预览（仅限 .docx）*
+                    </h3>
+                    <span className="text-xs text-muted-foreground">
+                      {stagedDocx
+                        ? `正在预览待提交的 v${nextVersionNum} 原稿`
+                        : isPreviewingSubmitted
+                          ? `正在预览已提交的 v${currentVerNum} 原稿`
+                          : "选中后自动暂存并生成微软在线预览"}
+                    </span>
+                  </div>
 
-                    <input
-                      ref={docxInputRef}
-                      type="file"
-                      accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                      className="hidden"
-                      onChange={(e) => {
-                        handleSelectDocx(e.target.files?.[0]);
-                        e.target.value = "";
+                  <input
+                    ref={docxInputRef}
+                    type="file"
+                    accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                    className="hidden"
+                    onChange={(e) => {
+                      handleSelectDocx(e.target.files?.[0]);
+                      e.target.value = "";
+                    }}
+                  />
+
+                  {!stagedDocx && !isPreviewingSubmitted ? (
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => {
+                        if (!stageDocxMutation.isPending && !isReadOnly) {
+                          docxInputRef.current?.click();
+                        }
                       }}
-                    />
-
-                    {!stagedDocx ? (
+                      onKeyDown={(e) => {
+                        if (
+                          (e.key === "Enter" || e.key === " ") &&
+                          !stageDocxMutation.isPending &&
+                          !isReadOnly
+                        ) {
+                          e.preventDefault();
+                          docxInputRef.current?.click();
+                        }
+                      }}
+                      onDragOver={(e) => {
+                        if (isReadOnly) return;
+                        e.preventDefault();
+                        setDocxDragging(true);
+                      }}
+                      onDragLeave={() => setDocxDragging(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setDocxDragging(false);
+                        if (!stageDocxMutation.isPending && !isReadOnly) {
+                          handleSelectDocx(e.dataTransfer.files?.[0]);
+                        }
+                      }}
+                      className={cn(
+                        "rounded-xl border-2 border-dashed px-6 py-10 text-center transition-colors cursor-pointer select-none",
+                        docxDragging
+                          ? "border-primary bg-primary/6"
+                          : "border-border bg-secondary/25 hover:border-primary/55 hover:bg-secondary/45",
+                        (stageDocxMutation.isPending || isReadOnly) &&
+                          "pointer-events-none opacity-80"
+                      )}
+                    >
+                      {stageDocxMutation.isPending ? (
+                        <div className="flex flex-col items-center justify-center gap-2.5">
+                          <Loader2 className="h-8 w-8 animate-spin text-primary" />
+                          <div className="text-sm font-medium">
+                            正在上传 .docx 原稿并生成微软在线预览...
+                          </div>
+                          <div className="text-xs text-muted-foreground">
+                            请稍候，完成后将在下方直接呈现原稿排版效果
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex flex-col items-center justify-center gap-2.5">
+                          <div className="h-12 w-12 rounded-xl bg-primary/10 text-primary flex items-center justify-center">
+                            <UploadCloud className="h-6 w-6" />
+                          </div>
+                          <div className="space-y-1">
+                            <div className="text-sm font-semibold text-foreground">
+                              拖拽 <code className="font-mono text-primary">.docx</code>{" "}
+                              原稿到此处，或点击选择文件
+                            </div>
+                            <p className="text-xs text-muted-foreground">
+                              严格仅支持标准 Microsoft Word / WPS{" "}
+                              <code className="font-mono">.docx</code>{" "}
+                              文档（≤ 50MB）；提交时直接转存此文件，无需二次上传
+                            </p>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {/* Top Word File Info Strip (also supports dropping replacement .docx) */}
                       <div
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => {
-                          if (!stageDocxMutation.isPending) docxInputRef.current?.click();
-                        }}
-                        onKeyDown={(e) => {
-                          if ((e.key === "Enter" || e.key === " ") && !stageDocxMutation.isPending) {
-                            e.preventDefault();
-                            docxInputRef.current?.click();
-                          }
-                        }}
                         onDragOver={(e) => {
+                          if (isReadOnly) return;
                           e.preventDefault();
                           setDocxDragging(true);
                         }}
@@ -714,78 +817,70 @@ export function PublicMagicSubmitPage() {
                         onDrop={(e) => {
                           e.preventDefault();
                           setDocxDragging(false);
-                          if (!stageDocxMutation.isPending) {
+                          if (!stageDocxMutation.isPending && !isReadOnly) {
                             handleSelectDocx(e.dataTransfer.files?.[0]);
                           }
                         }}
                         className={cn(
-                          "rounded-xl border-2 border-dashed px-6 py-10 text-center transition-colors cursor-pointer select-none",
+                          "rounded-lg border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 transition-colors",
                           docxDragging
-                            ? "border-primary bg-primary/6"
-                            : "border-border bg-secondary/25 hover:border-primary/55 hover:bg-secondary/45",
-                          stageDocxMutation.isPending && "pointer-events-none opacity-80"
+                            ? "border-primary bg-primary/10"
+                            : stagedDocx
+                              ? "border-primary/40 bg-primary/5"
+                              : "border-emerald-300/70 bg-emerald-50/50 dark:border-emerald-900/70 dark:bg-emerald-950/25"
                         )}
                       >
-                        {stageDocxMutation.isPending ? (
-                          <div className="flex flex-col items-center justify-center gap-2.5">
-                            <Loader2 className="h-8 w-8 animate-spin text-primary" />
-                            <div className="text-sm font-medium">
-                              正在上传 .docx 原稿并生成微软在线预览...
-                            </div>
-                            <div className="text-xs text-muted-foreground">
-                              请稍候，完成后将在下方直接呈现原稿排版效果
-                            </div>
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          <div
+                            className={cn(
+                              "h-9 w-9 rounded-lg flex items-center justify-center shrink-0",
+                              stagedDocx
+                                ? "bg-blue-600/12 text-blue-700 dark:text-blue-300"
+                                : "bg-emerald-600/12 text-emerald-700 dark:text-emerald-300"
+                            )}
+                          >
+                            <FileText className="h-4.5 w-4.5" />
                           </div>
-                        ) : (
-                          <div className="flex flex-col items-center justify-center gap-2.5">
-                            <div className="h-12 w-12 rounded-xl bg-primary/10 text-primary flex items-center justify-center">
-                              <UploadCloud className="h-6 w-6" />
-                            </div>
-                            <div className="space-y-1">
-                              <div className="text-sm font-semibold text-foreground">
-                                拖拽 <code className="font-mono text-primary">.docx</code>{" "}
-                                原稿到此处，或点击选择文件
-                              </div>
-                              <p className="text-xs text-muted-foreground">
-                                严格仅支持标准 Microsoft Word / WPS{" "}
-                                <code className="font-mono">.docx</code>{" "}
-                                文档（≤ 50MB）；提交时直接转存此文件，无需二次上传
-                              </p>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    ) : (
-                      <div className="space-y-3">
-                        {/* Uploaded Word File Info Strip */}
-                        <div className="rounded-lg border border-border bg-secondary/45 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
-                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                            <div className="h-9 w-9 rounded-lg bg-blue-600/12 text-blue-700 dark:text-blue-300 flex items-center justify-center shrink-0">
-                              <FileText className="h-4.5 w-4.5" />
-                            </div>
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2">
-                                <span
-                                  className="text-sm font-semibold truncate"
-                                  title={stagedDocx.filename}
-                                >
-                                  {stagedDocx.filename}
-                                </span>
-                                <Badge variant="success" className="text-xs shrink-0">
-                                  已就绪
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span
+                                className="text-sm font-semibold truncate max-w-[260px] sm:max-w-[420px]"
+                                title={
+                                  stagedDocx
+                                    ? stagedDocx.filename
+                                    : latestVersion?.filename ?? undefined
+                                }
+                              >
+                                {stagedDocx
+                                  ? stagedDocx.filename
+                                  : latestVersion?.filename || "已提交原稿.docx"}
+                              </span>
+                              {stagedDocx ? (
+                                <Badge variant="warning" className="text-xs shrink-0">
+                                  {hasSubmitted
+                                    ? `新版本待提交 v${nextVersionNum}`
+                                    : "已暂存待提交"}
                                 </Badge>
-                              </div>
-                              <div className="text-xs text-muted-foreground font-mono mt-0.5">
-                                {formatBytes(stagedDocx.file_size)} · 微软预览直链有效期 30 分钟
-                              </div>
+                              ) : (
+                                <Badge variant="success" className="text-xs shrink-0">
+                                  已提交 v{currentVerNum}
+                                </Badge>
+                              )}
+                            </div>
+                            <div className="text-xs text-muted-foreground font-mono mt-0.5">
+                              {stagedDocx
+                                ? `${formatBytes(stagedDocx.file_size)} · 核对无误后点击底部提交`
+                                : `${(latestVersion?.word_count ?? 0).toLocaleString()} 字 · 提交于 ${latestVersion ? formatDateTime(latestVersion.created_at) : ""}`}
                             </div>
                           </div>
+                        </div>
 
+                        {!isReadOnly && (
                           <div className="flex items-center gap-1.5 shrink-0">
                             <Button
                               type="button"
                               size="sm"
-                              variant="outline"
+                              variant={stagedDocx ? "outline" : "default"}
                               disabled={stageDocxMutation.isPending}
                               onClick={() => docxInputRef.current?.click()}
                             >
@@ -794,233 +889,366 @@ export function PublicMagicSubmitPage() {
                               ) : (
                                 <RefreshCw className="h-3.5 w-3.5" />
                               )}{" "}
-                              替换
+                              {stagedDocx ? "重新选择" : "上传新版本 / 替换 .docx"}
                             </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              className="text-muted-foreground hover:text-destructive"
-                              disabled={stageDocxMutation.isPending}
-                              onClick={handleRemoveDocx}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" /> 移除
-                            </Button>
-                          </div>
-                        </div>
 
-                        {/* Embedded Microsoft Office Online Viewer */}
-                        {officePreviewUrl && (
-                          <div className="relative flex flex-col rounded-xl border border-border bg-card overflow-hidden min-h-[520px] h-[60vh]">
-                            {(iframeLoading || stageDocxMutation.isPending) && (
-                              <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 bg-card/95 backdrop-blur-xs p-6 text-center">
-                                <Loader2 className="h-7 w-7 animate-spin text-primary" />
-                                <div className="text-sm font-medium">
-                                  {stageDocxMutation.isPending
-                                    ? "正在替换为新的 .docx 原稿..."
-                                    : "正在通过 Microsoft Office Online 加载原稿预览..."}
-                                </div>
-                                <div className="text-xs text-muted-foreground">
-                                  首次解析可能需要数秒，预览完成后可直接核对排版并提交
-                                </div>
-                              </div>
+                            {stagedDocx && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                className="text-muted-foreground hover:text-destructive"
+                                disabled={stageDocxMutation.isPending}
+                                onClick={handleClearStagedDocx}
+                              >
+                                {hasSubmitted ? (
+                                  <>
+                                    <RotateCcw className="h-3.5 w-3.5" /> 恢复 v{currentVerNum}
+                                  </>
+                                ) : (
+                                  <>
+                                    <Trash2 className="h-3.5 w-3.5" /> 移除
+                                  </>
+                                )}
+                              </Button>
                             )}
-                            <iframe
-                              key={officePreviewUrl}
-                              src={officePreviewUrl}
-                              title={`${stagedDocx.filename} 原稿预览`}
-                              className="w-full flex-1 border-0 bg-white"
-                              onLoad={() => setIframeLoading(false)}
-                            />
                           </div>
                         )}
                       </div>
-                    )}
-                  </section>
 
-                  {/* Section 3: Original High-Res Image Gallery */}
-                  <section className="rounded-xl border border-border bg-card p-4 sm:p-5 space-y-3.5 shadow-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-sm font-semibold flex items-center gap-1.5">
-                          <ImageIcon className="h-4 w-4 text-primary shrink-0" />
-                          原始高清配图画廊（选填）
-                        </h3>
-                        {galleryImages.length > 0 && (
-                          <Badge variant="secondary" className="text-xs tabular-nums">
-                            {galleryImages.length} 张
-                          </Badge>
-                        )}
-                      </div>
+                      {/* Embedded Microsoft Office Online Viewer */}
+                      {officePreviewUrl && (
+                        <div className="relative flex flex-col rounded-xl border border-border bg-card overflow-hidden min-h-[540px] h-[62vh]">
+                          {(iframeLoading || stageDocxMutation.isPending) && (
+                            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 bg-card/95 backdrop-blur-xs p-6 text-center">
+                              <Loader2 className="h-7 w-7 animate-spin text-primary" />
+                              <div className="text-sm font-medium">
+                                {stageDocxMutation.isPending
+                                  ? "正在上传并生成新版本 .docx 预览..."
+                                  : stagedDocx
+                                    ? `正在通过 Microsoft Office Online 加载待提交原稿预览...`
+                                    : `正在通过 Microsoft Office Online 加载已提交 v${currentVerNum} 原稿预览...`}
+                              </div>
+                              <div className="text-xs text-muted-foreground">
+                                首次解析可能需要数秒，加载完成后可直接浏览原稿排版效果
+                              </div>
+                            </div>
+                          )}
+                          <iframe
+                            key={officePreviewUrl}
+                            src={officePreviewUrl}
+                            title={
+                              stagedDocx
+                                ? `${stagedDocx.filename} 原稿预览`
+                                : `${latestVersion?.filename || title} v${currentVerNum} 原稿预览`
+                            }
+                            className="w-full flex-1 border-0 bg-white"
+                            onLoad={() => setIframeLoading(false)}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </section>
+
+                {/* Section 3: Original High-Res Image Gallery (Existing + New Upload) */}
+                <section className="rounded-xl border border-border bg-card p-4 sm:p-5 space-y-4 shadow-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-sm font-semibold flex items-center gap-1.5">
+                        <ImageIcon className="h-4 w-4 text-primary shrink-0" />
+                        原始高清配图画廊（选填）
+                      </h3>
+                      {submittedAttachments.length > 0 && (
+                        <Badge variant="secondary" className="text-xs tabular-nums">
+                          已提交 {submittedAttachments.length} 张
+                        </Badge>
+                      )}
                       {galleryImages.length > 0 && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          className="h-7 text-xs text-muted-foreground hover:text-destructive"
-                          onClick={handleClearImages}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" /> 清空配图
-                        </Button>
+                        <Badge variant="warning" className="text-xs tabular-nums">
+                          新选 {galleryImages.length} 张
+                        </Badge>
                       )}
                     </div>
-
-                    <input
-                      ref={imageInputRef}
-                      type="file"
-                      multiple
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) => handleAddImages(e.target.files)}
-                    />
-
-                    {/* Multi-select Drag & Drop Zone */}
-                    <div
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => imageInputRef.current?.click()}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          imageInputRef.current?.click();
-                        }
-                      }}
-                      onDragOver={(e) => {
-                        e.preventDefault();
-                        setImageDragging(true);
-                      }}
-                      onDragLeave={() => setImageDragging(false)}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        setImageDragging(false);
-                        handleAddImages(e.dataTransfer.files);
-                      }}
-                      className={cn(
-                        "rounded-xl border-2 border-dashed text-center transition-colors cursor-pointer select-none",
-                        galleryImages.length > 0 ? "px-4 py-4" : "px-6 py-7",
-                        imageDragging
-                          ? "border-primary bg-primary/6"
-                          : "border-border bg-secondary/20 hover:border-primary/50 hover:bg-secondary/40"
-                      )}
-                    >
-                      <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 text-sm">
-                        <ImagePlus className="h-5 w-5 text-primary shrink-0" />
-                        <span className="font-medium">
-                          拖拽多张原始高清图到此处，或点击多选添加
-                        </span>
-                        <span className="text-xs text-muted-foreground">
-                          自动检测像素尺寸（建议长边 ≥ 1200px）
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Live Thumbnail Grid with Natural Dimensions & Resolution Badges */}
                     {galleryImages.length > 0 && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
-                        {galleryImages.map((img) => {
-                          const maxEdge = Math.max(img.width, img.height);
-                          const isReady = img.status === "ready";
-                          const isHighRes = isReady && maxEdge >= MIN_RECOMMENDED_EDGE_PX;
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 text-xs text-muted-foreground hover:text-destructive"
+                        onClick={handleClearImages}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" /> 清空新选配图
+                      </Button>
+                    )}
+                  </div>
 
+                  {/* Previously Submitted Version's Images */}
+                  {submittedAttachments.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="text-xs font-medium text-muted-foreground">
+                        已提交 v{currentVerNum} 存档配图（{submittedAttachments.length} 张）
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+                        {submittedAttachments.map((att, idx) => {
+                          const w = Number(att.width ?? 0);
+                          const h = Number(att.height ?? 0);
+                          const isHighRes = Math.max(w, h) >= MIN_RECOMMENDED_EDGE_PX;
+                          const fname = String(att.filename ?? `image-${idx + 1}`);
+                          const previewUrl =
+                            typeof att.preview_url === "string" ? att.preview_url : "";
                           return (
                             <div
-                              key={img.id}
-                              className="group rounded-xl border border-border bg-background/70 overflow-hidden flex flex-col"
+                              key={`sub-att-${idx}-${fname}`}
+                              className="rounded-xl border border-border bg-background/60 overflow-hidden flex flex-col"
                             >
-                              <div className="relative aspect-[16/10] w-full bg-muted/45 border-b border-border/70 overflow-hidden flex items-center justify-center">
-                                <img
-                                  src={img.objectUrl}
-                                  alt={img.file.name}
-                                  className="w-full h-full object-cover"
-                                />
-                                {isReady ? (
-                                  <Badge
-                                    variant={isHighRes ? "success" : "destructive"}
-                                    className="absolute top-2 left-2 text-xs shadow-xs"
-                                  >
-                                    {isHighRes ? "达标" : "偏小"}
-                                  </Badge>
-                                ) : img.status === "loading" ? (
-                                  <Badge variant="secondary" className="absolute top-2 left-2 text-xs">
-                                    检测中
-                                  </Badge>
-                                ) : null}
-
-                                <button
-                                  type="button"
-                                  onClick={() => handleRemoveImage(img.id)}
-                                  className="absolute top-2 right-2 h-6 w-6 rounded-full bg-black/65 text-white hover:bg-destructive flex items-center justify-center transition-colors cursor-pointer"
-                                  title="移除该图片"
-                                  aria-label={`移除 ${img.file.name}`}
+                              <div className="relative aspect-[16/10] w-full bg-muted/40 border-b border-border/70 overflow-hidden flex items-center justify-center">
+                                {previewUrl ? (
+                                  <img
+                                    src={previewUrl}
+                                    alt={fname}
+                                    loading="lazy"
+                                    className="w-full h-full object-cover"
+                                  />
+                                ) : (
+                                  <ImageIcon className="h-6 w-6 text-muted-foreground/50" />
+                                )}
+                                <Badge
+                                  variant={isHighRes ? "success" : "destructive"}
+                                  className="absolute top-2 left-2 text-xs shadow-xs"
                                 >
-                                  <X className="h-3.5 w-3.5" />
-                                </button>
+                                  {isHighRes ? "达标" : "偏小"}
+                                </Badge>
+                                {previewUrl && (
+                                  <a
+                                    href={previewUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="absolute top-2 right-2 h-6 w-6 rounded-full bg-black/60 text-white hover:bg-primary flex items-center justify-center transition-colors"
+                                    title="新窗口查看原图"
+                                  >
+                                    <ExternalLink className="h-3.5 w-3.5" />
+                                  </a>
+                                )}
                               </div>
-
                               <div className="p-2.5 text-sm space-y-0.5">
-                                <div className="font-medium truncate" title={img.file.name}>
-                                  {img.file.name}
+                                <div className="font-medium truncate" title={fname}>
+                                  {fname}
                                 </div>
                                 <div className="font-mono text-xs text-muted-foreground">
-                                  {isReady
-                                    ? `${img.width}×${img.height}px`
-                                    : img.status === "error"
-                                      ? "尺寸待服务端检测"
-                                      : "读取尺寸中..."}{" "}
-                                  · {formatBytes(img.file.size)}
+                                  {w}×{h}px · {formatBytes(Number(att.file_size ?? 0))}
                                 </div>
                               </div>
                             </div>
                           );
                         })}
                       </div>
-                    )}
-                  </section>
-                </div>
-
-                {/* Sticky Bottom Submit Bar */}
-                <div className="sticky bottom-0 z-20 border-t border-border bg-card/95 backdrop-blur-xs px-4 sm:px-6 lg:px-7 py-3">
-                  <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3">
-                    <div className="text-xs sm:text-sm text-muted-foreground">
-                      {!hasTitle ? (
-                        <span>请填写「文章标题」后提交</span>
-                      ) : !hasAuthor ? (
-                        <span>请填写「作者署名」后提交</span>
-                      ) : !hasDocxReady ? (
-                        <span>请先上传 .docx 格式的 Word 原稿</span>
-                      ) : (
-                        <span className="text-foreground font-medium">
-                          交付材料已就绪：1 份 .docx 原稿
-                          {galleryImages.length > 0 ? ` + ${galleryImages.length} 张配图` : ""}
-                        </span>
-                      )}
                     </div>
+                  )}
 
-                    <Button
-                      type="submit"
-                      size="lg"
-                      className="min-w-40"
-                      disabled={!canSubmit}
-                    >
-                      {submitMutation.isPending ? (
-                        <>
-                          <Loader2 className="h-4 w-4 animate-spin" /> 正在提交并体检...
-                        </>
-                      ) : (
-                        <>
-                          {isRevision ? (
-                            <FileUp className="h-4 w-4" />
-                          ) : (
-                            <Send className="h-4 w-4" />
-                          )}{" "}
-                          提交文稿与原图
-                        </>
+                  {/* New Images Multi-Select Drag & Drop Uploader */}
+                  {!isReadOnly && (
+                    <>
+                      <input
+                        ref={imageInputRef}
+                        type="file"
+                        multiple
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => handleAddImages(e.target.files)}
+                      />
+
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => imageInputRef.current?.click()}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            imageInputRef.current?.click();
+                          }
+                        }}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          setImageDragging(true);
+                        }}
+                        onDragLeave={() => setImageDragging(false)}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          setImageDragging(false);
+                          handleAddImages(e.dataTransfer.files);
+                        }}
+                        className={cn(
+                          "rounded-xl border-2 border-dashed text-center transition-colors cursor-pointer select-none",
+                          galleryImages.length > 0 || submittedAttachments.length > 0
+                            ? "px-4 py-4"
+                            : "px-6 py-7",
+                          imageDragging
+                            ? "border-primary bg-primary/6"
+                            : "border-border bg-secondary/20 hover:border-primary/50 hover:bg-secondary/40"
+                        )}
+                      >
+                        <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 text-sm">
+                          <ImagePlus className="h-5 w-5 text-primary shrink-0" />
+                          <span className="font-medium">
+                            {hasSubmitted
+                              ? `为新版本 v${nextVersionNum} 添加原始高清配图（拖拽或点击多选）`
+                              : "拖拽多张原始高清图到此处，或点击多选添加"}
+                          </span>
+                          <span className="text-xs text-muted-foreground">
+                            自动检测像素尺寸（建议长边 ≥ 1200px）
+                          </span>
+                        </div>
+                      </div>
+
+                      {galleryImages.length > 0 && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+                          {galleryImages.map((img) => {
+                            const maxEdge = Math.max(img.width, img.height);
+                            const isReady = img.status === "ready";
+                            const isHighRes = isReady && maxEdge >= MIN_RECOMMENDED_EDGE_PX;
+
+                            return (
+                              <div
+                                key={img.id}
+                                className="group rounded-xl border border-border bg-background/70 overflow-hidden flex flex-col"
+                              >
+                                <div className="relative aspect-[16/10] w-full bg-muted/45 border-b border-border/70 overflow-hidden flex items-center justify-center">
+                                  <img
+                                    src={img.objectUrl}
+                                    alt={img.file.name}
+                                    className="w-full h-full object-cover"
+                                  />
+                                  {isReady ? (
+                                    <Badge
+                                      variant={isHighRes ? "success" : "destructive"}
+                                      className="absolute top-2 left-2 text-xs shadow-xs"
+                                    >
+                                      {isHighRes ? "达标" : "偏小"}
+                                    </Badge>
+                                  ) : img.status === "loading" ? (
+                                    <Badge
+                                      variant="secondary"
+                                      className="absolute top-2 left-2 text-xs"
+                                    >
+                                      检测中
+                                    </Badge>
+                                  ) : null}
+
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveImage(img.id)}
+                                    className="absolute top-2 right-2 h-6 w-6 rounded-full bg-black/65 text-white hover:bg-destructive flex items-center justify-center transition-colors cursor-pointer"
+                                    title="移除该图片"
+                                    aria-label={`移除 ${img.file.name}`}
+                                  >
+                                    <X className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+
+                                <div className="p-2.5 text-sm space-y-0.5">
+                                  <div className="font-medium truncate" title={img.file.name}>
+                                    {img.file.name}
+                                  </div>
+                                  <div className="font-mono text-xs text-muted-foreground">
+                                    {isReady
+                                      ? `${img.width}×${img.height}px`
+                                      : img.status === "error"
+                                        ? "尺寸待服务端检测"
+                                        : "读取尺寸中..."}{" "}
+                                    · {formatBytes(img.file.size)}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
                       )}
-                    </Button>
+                    </>
+                  )}
+                </section>
+              </div>
+
+              {/* Sticky Bottom Action Bar */}
+              <div className="sticky bottom-0 z-20 border-t border-border bg-card/95 backdrop-blur-xs px-4 sm:px-6 lg:px-7 py-3">
+                <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 flex-wrap text-xs sm:text-sm text-muted-foreground">
+                    {isLocked ? (
+                      <>
+                        <Badge variant="secondary" className="text-xs">
+                          已提交 v{currentVerNum}
+                        </Badge>
+                        <span>该稿件已终审锁定定稿，当前仅供查看已提交原稿</span>
+                      </>
+                    ) : isExhausted ? (
+                      <>
+                        <Badge variant="secondary" className="text-xs">
+                          已提交 v{currentVerNum}
+                        </Badge>
+                        <span>本链接提交次数已用完，当前仅供回看已提交原稿</span>
+                      </>
+                    ) : hasSubmitted && !stagedDocx ? (
+                      <>
+                        <Badge variant="success" className="text-xs">
+                          已提交 v{currentVerNum}
+                        </Badge>
+                        <span>
+                          可随时点击「上传新版本 / 替换 .docx」提交为 v{nextVersionNum}
+                        </span>
+                      </>
+                    ) : !hasTitle ? (
+                      <span>请填写「文章标题」后提交</span>
+                    ) : !hasAuthor ? (
+                      <span>请填写「作者署名」后提交</span>
+                    ) : !hasNewDocxReady ? (
+                      <span>请先上传 .docx 格式的 Word 原稿</span>
+                    ) : (
+                      <span className="text-foreground font-medium">
+                        {hasSubmitted
+                          ? `已就绪：将以新原稿「${stagedDocx?.filename}」提交为 v${nextVersionNum}${galleryImages.length > 0 ? ` + ${galleryImages.length} 张配图` : ""}`
+                          : `交付材料已就绪：1 份 .docx 原稿${galleryImages.length > 0 ? ` + ${galleryImages.length} 张配图` : ""}`}
+                      </span>
+                    )}
                   </div>
+
+                  {!isReadOnly && (
+                    <div className="flex items-center gap-2 shrink-0">
+                      {hasSubmitted && !stagedDocx && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="lg"
+                          disabled={stageDocxMutation.isPending}
+                          onClick={() => docxInputRef.current?.click()}
+                        >
+                          <RefreshCw className="h-4 w-4" /> 上传新版本 / 替换 .docx
+                        </Button>
+                      )}
+                      <Button
+                        type="submit"
+                        size="lg"
+                        className="min-w-40"
+                        disabled={!canSubmit}
+                      >
+                        {submitMutation.isPending ? (
+                          <>
+                            <Loader2 className="h-4 w-4 animate-spin" /> 正在提交并体检...
+                          </>
+                        ) : hasSubmitted ? (
+                          <>
+                            <FileUp className="h-4 w-4" /> 提交为 v{nextVersionNum}
+                          </>
+                        ) : (
+                          <>
+                            <Send className="h-4 w-4" /> 提交文稿与原图
+                          </>
+                        )}
+                      </Button>
+                    </div>
+                  )}
                 </div>
-              </form>
-            )}
+              </div>
+            </form>
           </main>
         </div>
       ) : null}

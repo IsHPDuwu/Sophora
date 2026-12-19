@@ -421,6 +421,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/public/submit/{token}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Public Submit Info */
+        get: operations["get_public_submit_info_api_v1_public_submit__token__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/public/invites/{token}": {
         parameters: {
             query?: never;
@@ -1952,6 +1969,9 @@ export interface components {
             existing_latest_version_num?: number | null;
             /** Existing Revision Notes */
             existing_revision_notes?: string[];
+            latest_version?: components["schemas"]["PublicSubmittedVersionInfo"] | null;
+            /** Version History */
+            version_history?: number[];
             /** Remaining Uses */
             remaining_uses: number;
             /**
@@ -1959,6 +1979,31 @@ export interface components {
              * Format: date-time
              */
             expires_at: string;
+        };
+        /** PublicSubmittedVersionInfo */
+        PublicSubmittedVersionInfo: {
+            /** Version Num */
+            version_num: number;
+            /** Filename */
+            filename?: string | null;
+            /** Source File Url */
+            source_file_url?: string | null;
+            /**
+             * Word Count
+             * @default 0
+             */
+            word_count: number;
+            /** Editor Notes */
+            editor_notes?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Attachments Meta */
+            attachments_meta?: {
+                [key: string]: unknown;
+            }[];
         };
         /** PublicationCreateRequest */
         PublicationCreateRequest: {
@@ -3638,6 +3683,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MessageResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_public_submit_info_api_v1_public_submit__token__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicInviteInfoResponse"];
                 };
             };
             /** @description Validation Error */

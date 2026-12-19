@@ -41,6 +41,16 @@ class InviteResponse(BaseModel):
     created_at: datetime
 
 
+class PublicSubmittedVersionInfo(BaseModel):
+    version_num: int
+    filename: str | None = None
+    source_file_url: str | None = None
+    word_count: int = 0
+    editor_notes: str | None = None
+    created_at: datetime
+    attachments_meta: list[dict[str, Any]] = Field(default_factory=list)
+
+
 class PublicInviteInfoResponse(BaseModel):
     publication_name: str
     publication_slug: str
@@ -54,6 +64,8 @@ class PublicInviteInfoResponse(BaseModel):
     existing_status: str | None = None
     existing_latest_version_num: int | None = None
     existing_revision_notes: list[str] = Field(default_factory=list)
+    latest_version: PublicSubmittedVersionInfo | None = None
+    version_history: list[int] = Field(default_factory=list)
     remaining_uses: int
     expires_at: datetime
 
