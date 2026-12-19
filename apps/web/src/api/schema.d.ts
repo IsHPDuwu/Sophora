@@ -627,6 +627,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/submissions/{submission_id}/versions/{version_id}/source-download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download Submission Source File */
+        get: operations["download_submission_source_file_api_v1_submissions__submission_id__versions__version_id__source_download_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/issues": {
         parameters: {
             query?: never;
@@ -2415,6 +2432,8 @@ export interface components {
             version_num: number;
             /** Source File Key */
             source_file_key: string | null;
+            /** Source File Url */
+            source_file_url?: string | null;
             /** Clean Markdown */
             clean_markdown: string;
             /** Word Count */
@@ -4053,6 +4072,40 @@ export interface operations {
             };
             path: {
                 submission_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PresignedDownloadResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_submission_source_file_api_v1_submissions__submission_id__versions__version_id__source_download_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Publication-ID"?: string | null;
+            };
+            path: {
+                submission_id: string;
+                version_id: string;
             };
             cookie?: never;
         };

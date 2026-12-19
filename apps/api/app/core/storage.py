@@ -3,8 +3,10 @@ from __future__ import annotations
 import io
 import json
 import logging
+import re
 from functools import lru_cache
 from typing import Any
+from urllib.parse import quote
 
 import boto3
 from botocore.client import Config
@@ -219,10 +221,26 @@ class S3StorageService:
         expires_in: int = 3600,
         download_filename: str | None = None,
         response_content_type: str | None = None,
+        inline: bool = False,
     ) -> str:
         params: dict[str, Any] = {"Bucket": bucket, "Key": key}
         if download_filename:
-            params["ResponseContentDisposition"] = f'attachment; filename="{download_filename}"'
+            ascii_fallback = (
+                re.sub(r"[^\x20-\x7e]+", "_", download_filename)
+                .replace('"', "")
+                .replace("\\", "")
+                .strip("_")
+            )
+            if not ascii_fallback or ascii_fallback.startswith("."):
+                ext = f".{download_filename.rsplit('.', 1)[-1]}" if "." in download_filename else ""
+                ascii_fallback = f"download{ext}"
+            encoded = quote(download_filename, safe="")
+            disp = "inline" if inline else "attachment"
+            params["ResponseContentDisposition"] = (
+                f"{disp}; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded}"
+            )
+        elif inline:
+            params["ResponseContentDisposition"] = "inline"
         if response_content_type:
             params["ResponseContentType"] = response_content_type
         return self.public_client.generate_presigned_url(

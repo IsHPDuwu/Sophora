@@ -76,6 +76,33 @@ async def _user_name_map(db: AsyncSession, user_ids: set[UUID]) -> dict[UUID, st
     return {uid: name for uid, name in rows}
 
 
+def _word_content_type(file_key: str | None) -> str | None:
+    if not file_key:
+        return None
+    lower = file_key.lower()
+    if lower.endswith(".docx"):
+        return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    if lower.endswith(".doc"):
+        return "application/msword"
+    return None
+
+
+def _build_source_word_url(source_file_key: str | None) -> str | None:
+    ctype = _word_content_type(source_file_key)
+    if not source_file_key or not ctype:
+        return None
+    storage = get_storage()
+    ext = ".docx" if source_file_key.lower().endswith(".docx") else ".doc"
+    return storage.presign_get(
+        bucket=storage.bucket_drafts,
+        key=source_file_key,
+        expires_in=3600,
+        download_filename=f"manuscript{ext}",
+        response_content_type=ctype,
+        inline=True,
+    )
+
+
 def _enrich_attachments_with_urls(
     raw_attachments: list[dict[str, Any]] | None,
 ) -> list[dict[str, Any]]:
@@ -133,6 +160,7 @@ async def _serialize_submission_detail(
             submission_id=v.submission_id,
             version_num=v.version_num,
             source_file_key=v.source_file_key,
+            source_file_url=_build_source_word_url(v.source_file_key),
             clean_markdown=v.clean_markdown,
             word_count=v.word_count,
             attachments_meta=_enrich_attachments_with_urls(v.attachments_meta),
@@ -816,5 +844,50 @@ async def download_submission_bundle(
         bucket=storage.bucket_archive,
         key=sub.asset_package_key,
         download_filename=fname,
+    )
+    return PresignedDownloadResponse(download_url=url)
+
+
+@router.get(
+    "/submissions/{submission_id}/versions/{version_id}/source-download",
+    response_model=PresignedDownloadResponse,
+)
+async def download_submission_source_file(
+    submission_id: UUID,
+    version_id: UUID,
+    ctx: PublicationContext = Depends(get_publication_context),
+    db: AsyncSession = Depends(get_db),
+) -> PresignedDownloadResponse:
+    sub = await db.get(Submission, submission_id)
+    if not sub or sub.publication_id != ctx.publication.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="稿件不存在")
+    version = await db.get(SubmissionVersion, version_id)
+    if not version or version.submission_id != sub.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本不存在")
+    if not version.source_file_key:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="当前版本无原始文稿文件")
+
+    storage = get_storage()
+    if not storage.object_exists(storage.bucket_drafts, version.source_file_key):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="原始文稿文件已不存在")
+
+    lower_key = version.source_file_key.lower()
+    if lower_key.endswith(".docx"):
+        ext = ".docx"
+        ctype = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    elif lower_key.endswith(".doc"):
+        ext = ".doc"
+        ctype = "application/msword"
+    else:
+        ext = f".{version.source_file_key.rsplit('.', 1)[-1]}" if "." in version.source_file_key else ""
+        ctype = mimetypes.guess_type(version.source_file_key)[0] or "application/octet-stream"
+
+    fname = f"{safe_filename(sub.title)}_v{version.version_num}{ext}"
+    url = storage.presign_get(
+        bucket=storage.bucket_drafts,
+        key=version.source_file_key,
+        expires_in=3600,
+        download_filename=fname,
+        response_content_type=ctype,
     )
     return PresignedDownloadResponse(download_url=url)

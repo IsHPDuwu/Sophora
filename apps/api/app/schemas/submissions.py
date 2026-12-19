@@ -115,6 +115,7 @@ class SubmissionVersionResponse(BaseModel):
     submission_id: UUID
     version_num: int
     source_file_key: str | None
+    source_file_url: str | None = None
     clean_markdown: str
     word_count: int
     attachments_meta: list[dict[str, Any]]

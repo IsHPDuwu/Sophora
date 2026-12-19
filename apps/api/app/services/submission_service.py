@@ -40,15 +40,17 @@ def ingest_submission_files(
 
     if manuscript_bytes and manuscript_filename:
         sname = safe_filename(manuscript_filename)
+        lower_sname = sname.lower()
         source_file_key = f"submissions/{submission_id}/v{version_num}/{sname}"
-        ctype = (
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-            if sname.lower().endswith(".docx")
-            else "text/markdown; charset=utf-8"
-        )
+        if lower_sname.endswith(".docx"):
+            ctype = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        elif lower_sname.endswith(".doc"):
+            ctype = "application/msword"
+        else:
+            ctype = "text/markdown; charset=utf-8"
         storage.put_bytes(storage.bucket_drafts, source_file_key, manuscript_bytes, ctype)
 
-        if sname.lower().endswith(".docx"):
+        if lower_sname.endswith(".docx"):
             parsed_md, embedded_images = parse_docx_bytes(manuscript_bytes)
             if not clean_markdown:
                 clean_markdown = parsed_md
@@ -70,7 +72,7 @@ def ingest_submission_files(
                             "caption": "",
                         }
                     )
-        else:
+        elif not lower_sname.endswith(".doc"):
             if not clean_markdown:
                 clean_markdown = manuscript_bytes.decode("utf-8", errors="replace").strip()
 

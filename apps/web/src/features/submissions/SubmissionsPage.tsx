@@ -14,11 +14,14 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
+  FileDown,
   FileText,
   FileUp,
   GitCompare,
   Image as ImageIcon,
   Link2,
+  Loader2,
   Lock,
   MessageSquarePlus,
   Plus,
@@ -100,7 +103,9 @@ export function SubmissionsPage() {
     searchParams.get("submissionId") ? "detail" : "list"
   );
   const [mobileDetailTab, setMobileDetailTab] = useState<"content" | "comments">("content");
-  const [canvasTab, setCanvasTab] = useState<"edit" | "diff">("edit");
+  const [canvasTab, setCanvasTab] = useState<"edit" | "preview" | "diff">("edit");
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [downloadingSource, setDownloadingSource] = useState(false);
   const [diffBaseVerNum, setDiffBaseVerNum] = useState<number | null>(null);
   const [revisionNotes, setRevisionNotes] = useState("");
   const [commentText, setCommentText] = useState("");
@@ -199,6 +204,11 @@ export function SubmissionsPage() {
   const detailVersions = detail?.versions ?? [];
   const latestVersion = detailVersions[0] ?? null;
   const latestComments = latestVersion?.comments ?? [];
+  const sourceFileUrl = latestVersion?.source_file_url ?? null;
+  const hasWordSource = Boolean(sourceFileUrl);
+  const officePreviewUrl = sourceFileUrl
+    ? `https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(sourceFileUrl)}`
+    : null;
 
   const editor = useEditor({
     extensions: [StarterKit],
@@ -216,6 +226,7 @@ export function SubmissionsPage() {
         setDiffBaseVerNum(null);
       }
       setCanvasTab("edit");
+      setPreviewLoading(false);
       setLightboxIdx(null);
       setBrokenPreviewKeys({});
     }
@@ -412,6 +423,25 @@ export function SubmissionsPage() {
     window.open(data.download_url, "_blank", "noopener,noreferrer");
   };
 
+  const handleDownloadSourceDocx = async (subId: string, versionId: string) => {
+    setDownloadingSource(true);
+    try {
+      const { data, error } = await apiClient.GET(
+        "/api/v1/submissions/{submission_id}/versions/{version_id}/source-download",
+        {
+          params: { path: { submission_id: subId, version_id: versionId } },
+        }
+      );
+      if (error || !data) {
+        toast.error(extractErrorMessage(error));
+        return;
+      }
+      window.open(data.download_url, "_blank", "noopener,noreferrer");
+    } finally {
+      setDownloadingSource(false);
+    }
+  };
+
   const captureSelectedQuote = () => {
     const sel = window.getSelection()?.toString().trim();
     if (sel) {
@@ -496,11 +526,41 @@ export function SubmissionsPage() {
         {/* Editorial Action Buttons */}
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {detail.status === "text_locked" && detail.asset_package_key ? (
-            <Button size="sm" onClick={() => handleDownloadBundle(detail.id)}>
-              <Download className="h-3.5 w-3.5" /> 下载《排版素材包》ZIP
-            </Button>
+            <>
+              <Button size="sm" onClick={() => handleDownloadBundle(detail.id)}>
+                <Download className="h-3.5 w-3.5" /> 下载《排版素材包》ZIP
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!hasWordSource || downloadingSource}
+                onClick={() => handleDownloadSourceDocx(detail.id, latestVersion.id)}
+                title={hasWordSource ? "下载原始 Word 文稿" : "当前版本无 Word 原稿"}
+              >
+                {downloadingSource ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <FileDown className="h-3.5 w-3.5" />
+                )}{" "}
+                下载 DOCX
+              </Button>
+            </>
           ) : (
             <>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!hasWordSource || downloadingSource}
+                onClick={() => handleDownloadSourceDocx(detail.id, latestVersion.id)}
+                title={hasWordSource ? "下载原始 Word 文稿" : "当前版本无 Word 原稿"}
+              >
+                {downloadingSource ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <FileDown className="h-3.5 w-3.5" />
+                )}{" "}
+                下载 DOCX
+              </Button>
               {isEditor && detail.status === "submitted" && (
                 <Button
                   size="sm"
@@ -540,7 +600,7 @@ export function SubmissionsPage() {
   const editorPanelBody =
     detail && latestVersion ? (
       <>
-        {/* Editor / Diff Mode Switcher */}
+        {/* Editor / Original Preview / Diff Mode Switcher */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="inline-flex rounded-lg border border-border bg-secondary/60 p-0.5">
             <button
@@ -557,6 +617,23 @@ export function SubmissionsPage() {
             </button>
             <button
               type="button"
+              onClick={() => {
+                if (officePreviewUrl && canvasTab !== "preview") {
+                  setPreviewLoading(true);
+                }
+                setCanvasTab("preview");
+              }}
+              className={cn(
+                "inline-flex items-center gap-1 rounded-md px-3 py-1 text-sm font-medium cursor-pointer transition-colors",
+                canvasTab === "preview"
+                  ? "bg-card text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <Eye className="h-3.5 w-3.5" /> 原稿预览
+            </button>
+            <button
+              type="button"
               onClick={() => setCanvasTab("diff")}
               className={cn(
                 "inline-flex items-center gap-1 rounded-md px-3 py-1 text-sm font-medium cursor-pointer transition-colors",
@@ -568,6 +645,12 @@ export function SubmissionsPage() {
               <GitCompare className="h-3.5 w-3.5" /> 版本对比 ({detailVersions.length})
             </button>
           </div>
+
+          {canvasTab === "preview" && officePreviewUrl && (
+            <span className="text-xs text-muted-foreground">
+              Microsoft Office Online 原稿只读预览
+            </span>
+          )}
 
           {canvasTab === "diff" && detailVersions.length > 1 && (
             <div className="flex items-center gap-2 text-sm flex-wrap">
@@ -618,6 +701,43 @@ export function SubmissionsPage() {
               </div>
             )}
           </div>
+        ) : canvasTab === "preview" ? (
+          officePreviewUrl ? (
+            <div className="relative flex flex-col rounded-xl border border-border bg-card overflow-hidden shadow-xs min-h-[68vh] h-[calc(100vh-15.5rem)]">
+              {previewLoading && (
+                <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-card/95 backdrop-blur-xs p-6 text-center">
+                  <Loader2 className="h-7 w-7 animate-spin text-primary" />
+                  <div className="space-y-1">
+                    <div className="text-sm font-medium text-foreground">
+                      正在通过 Microsoft Office Online 加载 Word 原稿预览...
+                    </div>
+                    <div className="text-xs text-muted-foreground">
+                      首次加载可能需要数秒；如网络受限，可点击右上角「下载 DOCX」本地查看
+                    </div>
+                  </div>
+                </div>
+              )}
+              <iframe
+                key={officePreviewUrl}
+                src={officePreviewUrl}
+                title={`${detail.title} 原稿预览`}
+                className="w-full flex-1 border-0 bg-white"
+                onLoad={() => setPreviewLoading(false)}
+              />
+            </div>
+          ) : (
+            <div className="rounded-xl border border-dashed border-border bg-card/50 py-16 px-6 text-center space-y-2.5">
+              <div className="mx-auto h-11 w-11 rounded-xl bg-secondary text-muted-foreground flex items-center justify-center">
+                <FileText className="h-5 w-5" />
+              </div>
+              <div className="text-base font-medium text-foreground">
+                当前版本无 Word 原稿可预览
+              </div>
+              <p className="text-sm text-muted-foreground max-w-md mx-auto">
+                仅通过 .doc / .docx 上传的稿件支持嵌入微软原稿预览器；纯 Markdown 或在线粘贴的文稿请在「Tiptap 正文审校」中查看。
+              </p>
+            </div>
+          )
         ) : detailVersions.length < 2 ? (
           <div className="rounded-xl border border-dashed border-border py-12 text-center text-sm text-muted-foreground">
             当前仅有 1 个版本（v1），保存修订版后即可在此查看红绿逐字差异高亮。
@@ -1248,10 +1368,10 @@ export function SubmissionsPage() {
               <Input value={cSubtitle} onChange={(e) => setCSubtitle(e.target.value)} />
             </div>
             <div>
-              <Label>上传文稿文件（.docx / .md）</Label>
+              <Label>上传文稿文件（.doc / .docx / .md）</Label>
               <Input
                 type="file"
-                accept=".docx,.md,.txt"
+                accept=".doc,.docx,.md,.txt"
                 onChange={(e) => setCDocFile(e.target.files?.[0] ?? null)}
               />
             </div>
