@@ -22,6 +22,7 @@ import {
   Link2,
   Loader2,
   Lock,
+  LockOpen,
   MessageSquarePlus,
   Pencil,
   Plus,
@@ -134,6 +135,12 @@ export function SubmissionsPage() {
   const [slotIncludeToc, setSlotIncludeToc] = useState(true);
   const [alsoCreateInvite, setAlsoCreateInvite] = useState(true);
   const [slotInviteeName, setSlotInviteeName] = useState("");
+
+  // Unlock finalized submission confirmation dialog (Chief Editor only)
+  const [unlockOpen, setUnlockOpen] = useState(false);
+  const [unlockTargetStatus, setUnlockTargetStatus] = useState<"under_review" | "revision_needed">(
+    "under_review"
+  );
 
   // Invite Generator dialog (global or scoped to a single submission)
   const [inviteOpen, setInviteOpen] = useState(false);
@@ -534,6 +541,28 @@ export function SubmissionsPage() {
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
 
+  const unlockSubmissionMutation = useMutation({
+    mutationFn: async () => {
+      if (!detail) return;
+      const { data, error } = await apiClient.POST("/api/v1/submissions/{submission_id}/unlock", {
+        params: { path: { submission_id: detail.id } },
+        body: { target_status: unlockTargetStatus },
+      });
+      if (error || !data) throw new Error(extractErrorMessage(error));
+      return data;
+    },
+    onSuccess: (updated) => {
+      const label = updated?.status === "revision_needed" ? "退修中" : "审校中";
+      toast.success(`已撤回终审定稿锁定，稿件已退回「${label}」`);
+      setUnlockOpen(false);
+      queryClient.invalidateQueries({ queryKey: ["submission-detail", detail?.id] });
+      queryClient.invalidateQueries({ queryKey: ["submissions"] });
+      queryClient.invalidateQueries({ queryKey: ["issue-dashboard"] });
+      queryClient.invalidateQueries({ queryKey: ["issue-slots"] });
+    },
+    onError: (err) => toast.error(extractErrorMessage(err)),
+  });
+
   const addCommentMutation = useMutation({
     mutationFn: async () => {
       if (!detail || !latestVersion || !commentText.trim()) return;
@@ -755,11 +784,13 @@ export function SubmissionsPage() {
               <Link2 className="h-3.5 w-3.5" /> 约稿/退修链接
             </Button>
           )
-        ) : detail.status === "text_locked" && detail.asset_package_key ? (
+        ) : detail.status === "text_locked" ? (
           <>
-            <Button size="sm" onClick={() => handleDownloadBundle(detail.id)}>
-              <Download className="h-3.5 w-3.5" /> 下载《排版素材包》ZIP
-            </Button>
+            {detail.asset_package_key && (
+              <Button size="sm" onClick={() => handleDownloadBundle(detail.id)}>
+                <Download className="h-3.5 w-3.5" /> 下载《排版素材包》ZIP
+              </Button>
+            )}
             <Button
               size="sm"
               variant="outline"
@@ -782,6 +813,20 @@ export function SubmissionsPage() {
                 title="查看或生成仅绑定本稿件的专属约稿/退修链接"
               >
                 <Link2 className="h-3.5 w-3.5" /> 约稿/退修链接
+              </Button>
+            )}
+            {isChief && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="border-amber-300 text-amber-800 hover:bg-amber-50 hover:text-amber-900 dark:border-amber-800 dark:text-amber-300 dark:hover:bg-amber-950/50"
+                onClick={() => {
+                  setUnlockTargetStatus("under_review");
+                  setUnlockOpen(true);
+                }}
+                title="主编权限：撤回终审定稿锁定并重新开放编辑或作者退修"
+              >
+                <LockOpen className="h-3.5 w-3.5" /> 解锁定稿
               </Button>
             )}
           </>
@@ -2190,6 +2235,102 @@ export function SubmissionsPage() {
                   );
                 })
               )}
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Chief Editor Unlock Finalized Submission Confirmation Dialog */}
+      <Dialog open={unlockOpen} onOpenChange={setUnlockOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <LockOpen className="h-4.5 w-4.5 text-amber-600 dark:text-amber-400" />
+              确认解锁终审定稿？
+            </DialogTitle>
+            <DialogDescription>
+              解锁后《{detail?.title}》将恢复正文编辑与外部作者重传权限，旧版《排版素材包》将失效，修订完成后需重新终审定稿打包。
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3">
+            <div className="rounded-lg border border-amber-300/75 bg-amber-50/75 dark:border-amber-800/70 dark:bg-amber-950/35 p-3 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2 leading-relaxed">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+              <span>
+                如美编已下载旧《排版素材包》开始排版，请在重新定稿后通知美编同步最新文稿。
+              </span>
+            </div>
+
+            <div className="space-y-2">
+              <Label>解锁后流转状态</Label>
+              <div className="grid grid-cols-1 gap-2">
+                <label
+                  className={cn(
+                    "flex items-start gap-2.5 rounded-lg border p-3 cursor-pointer transition-colors",
+                    unlockTargetStatus === "under_review"
+                      ? "border-primary bg-primary/5"
+                      : "border-border hover:bg-secondary/40"
+                  )}
+                >
+                  <input
+                    type="radio"
+                    name="unlock-target"
+                    checked={unlockTargetStatus === "under_review"}
+                    onChange={() => setUnlockTargetStatus("under_review")}
+                    className="mt-0.5 accent-primary"
+                  />
+                  <div className="text-sm">
+                    <div className="font-medium">退回「审校中」</div>
+                    <div className="text-xs text-muted-foreground">
+                      编辑部内部直接在 Tiptap 修订正文并保存新版本，随后重新定稿
+                    </div>
+                  </div>
+                </label>
+
+                <label
+                  className={cn(
+                    "flex items-start gap-2.5 rounded-lg border p-3 cursor-pointer transition-colors",
+                    unlockTargetStatus === "revision_needed"
+                      ? "border-primary bg-primary/5"
+                      : "border-border hover:bg-secondary/40"
+                  )}
+                >
+                  <input
+                    type="radio"
+                    name="unlock-target"
+                    checked={unlockTargetStatus === "revision_needed"}
+                    onChange={() => setUnlockTargetStatus("revision_needed")}
+                    className="mt-0.5 accent-primary"
+                  />
+                  <div className="text-sm">
+                    <div className="font-medium">退回「退修中」</div>
+                    <div className="text-xs text-muted-foreground">
+                      允许外部作者凭本稿专属退修链接重新上传修订版 .docx 原稿
+                    </div>
+                  </div>
+                </label>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="outline" onClick={() => setUnlockOpen(false)}>
+                取消
+              </Button>
+              <Button
+                type="button"
+                disabled={unlockSubmissionMutation.isPending}
+                onClick={() => unlockSubmissionMutation.mutate()}
+              >
+                {unlockSubmissionMutation.isPending ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" /> 解锁中...
+                  </>
+                ) : (
+                  <>
+                    <LockOpen className="h-4 w-4" /> 确认解锁定稿
+                  </>
+                )}
+              </Button>
             </div>
           </div>
         </DialogContent>

@@ -41,6 +41,7 @@ from app.schemas.submissions import (
     SubmissionUpdateRequest,
     SubmissionVersionCreateRequest,
     SubmissionVersionResponse,
+    UnlockSubmissionRequest,
 )
 from app.services.doc_extractor import count_editorial_words, inspect_image_bytes
 from app.services.submission_service import (
@@ -1180,6 +1181,28 @@ async def lock_submission_and_bundle(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="当前文稿版本不存在")
 
     await build_locked_asset_bundle(db, sub, version, issue_code=body.issue_code)
+    return await _serialize_submission_detail(db, sub)
+
+
+@router.post("/submissions/{submission_id}/unlock", response_model=SubmissionDetailResponse)
+async def unlock_submission(
+    submission_id: UUID,
+    body: UnlockSubmissionRequest,
+    ctx: PublicationContext = Depends(require_pub_roles("chief_editor")),
+    db: AsyncSession = Depends(get_db),
+) -> SubmissionDetailResponse:
+    sub = await db.get(Submission, submission_id)
+    if not sub or sub.publication_id != ctx.publication.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="稿件不存在")
+    if sub.status != "text_locked":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该稿件当前未处于终审定稿锁定状态",
+        )
+
+    sub.status = body.target_status
+    sub.asset_package_key = None
+    await db.commit()
     return await _serialize_submission_detail(db, sub)
 
 

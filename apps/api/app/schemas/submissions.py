@@ -185,3 +185,7 @@ class SubmissionDetailResponse(SubmissionResponse):
 
 class LockSubmissionRequest(BaseModel):
     issue_code: str = Field(default="POOL", max_length=32)
+
+
+class UnlockSubmissionRequest(BaseModel):
+    target_status: Literal["under_review", "revision_needed"] = "under_review"
