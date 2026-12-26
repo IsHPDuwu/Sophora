@@ -17,7 +17,6 @@ import {
   Eye,
   FileDown,
   FileText,
-  FileUp,
   GitCompare,
   Image as ImageIcon,
   Link2,
@@ -33,13 +32,13 @@ import {
   ZoomIn,
 } from "lucide-react";
 import { toast } from "sonner";
-import { apiClient, apiUploadForm, extractErrorMessage, type Schemas } from "@/lib/api";
+import { apiClient, extractErrorMessage } from "@/lib/api";
 import { cn, formatBytes, formatDateTime, SUBMISSION_STATUS_META } from "@/lib/utils";
 import { useIsMobile } from "@/lib/useIsMobile";
 import { useActiveRoles, useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Input, Label, Textarea } from "@/components/ui/input";
+import { Input, Label } from "@/components/ui/input";
 import {
   Dialog,
   DialogContent,
@@ -89,11 +88,15 @@ function estimatePages(words: number | null | undefined): number {
   return Math.max(1, Math.ceil(words / 1200));
 }
 
+type SlotType = "cover" | "front_matter" | "toc" | "article";
+type CoverPos = "FULL_SPREAD" | "C1" | "C2" | "C3" | "C4";
+type DeliveryStructureMode = "standard" | "p1_blank_p2_cond_cover";
+
 export function SubmissionsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const isMobile = useIsMobile();
-  const { activePublicationId } = useAppStore();
+  const { activePublicationId, activeIssueId } = useAppStore();
   const roles = useActiveRoles();
   const isChief = roles.has("chief_editor");
   const isEditor = roles.has("chief_editor") || roles.has("text_editor");
@@ -119,15 +122,18 @@ export function SubmissionsPage() {
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
   const [brokenPreviewKeys, setBrokenPreviewKeys] = useState<Record<string, boolean>>({});
 
-  // Upload new submission dialog
-  const [createOpen, setCreateOpen] = useState(false);
-  const [cTitle, setCTitle] = useState("");
-  const [cSubtitle, setCSubtitle] = useState("");
-  const [cAuthor, setCAuthor] = useState("");
-  const [cContact, setCContact] = useState("");
-  const [cMarkdown, setCMarkdown] = useState("");
-  const [cDocFile, setCDocFile] = useState<File | null>(null);
-  const [cImages, setCImages] = useState<File[]>([]);
+  // Create Issue Slot (+ optional invite) dialog
+  const [createSlotOpen, setCreateSlotOpen] = useState(false);
+  const [slotSectionName, setSlotSectionName] = useState("");
+  const [slotType, setSlotType] = useState<SlotType>("article");
+  const [slotCoverPos, setSlotCoverPos] = useState<CoverPos>("FULL_SPREAD");
+  const [slotExpectedPages, setSlotExpectedPages] = useState("2");
+  const [slotStructureMode, setSlotStructureMode] = useState<DeliveryStructureMode>("standard");
+  const [slotDesignerId, setSlotDesignerId] = useState("");
+  const [slotSuppressPg, setSlotSuppressPg] = useState(false);
+  const [slotIncludeToc, setSlotIncludeToc] = useState(true);
+  const [alsoCreateInvite, setAlsoCreateInvite] = useState(true);
+  const [slotInviteeName, setSlotInviteeName] = useState("");
 
   // Invite Generator dialog
   const [inviteOpen, setInviteOpen] = useState(false);
@@ -174,6 +180,56 @@ export function SubmissionsPage() {
       return data;
     },
   });
+
+  const membersQuery = useQuery({
+    queryKey: ["pub-members", activePublicationId],
+    enabled: Boolean(activePublicationId && isEditor),
+    queryFn: async () => {
+      const { data, error } = await apiClient.GET("/api/v1/publications/current/members");
+      if (error || !data) throw new Error(extractErrorMessage(error));
+      return data;
+    },
+  });
+
+  const issuesQuery = useQuery({
+    queryKey: ["issues", activePublicationId],
+    enabled: Boolean(activePublicationId),
+    queryFn: async () => {
+      const { data, error } = await apiClient.GET("/api/v1/issues");
+      if (error || !data) throw new Error(extractErrorMessage(error));
+      return data;
+    },
+  });
+
+  const activeIssue = useMemo(
+    () => (issuesQuery.data ?? []).find((iss) => iss.id === activeIssueId) ?? null,
+    [issuesQuery.data, activeIssueId]
+  );
+
+  const applySlotTypeDefaults = (nextType: SlotType) => {
+    setSlotType(nextType);
+    if (nextType !== "article") setSlotStructureMode("standard");
+    if (nextType === "cover") {
+      setSlotExpectedPages("1");
+      setSlotSuppressPg(true);
+      setSlotIncludeToc(false);
+      if (!slotSectionName) setSlotSectionName("跨页外封");
+    } else if (nextType === "front_matter") {
+      setSlotExpectedPages("2");
+      setSlotSuppressPg(true);
+      setSlotIncludeToc(false);
+      if (!slotSectionName) setSlotSectionName("扉页与版权页");
+    } else if (nextType === "toc") {
+      setSlotExpectedPages("2");
+      setSlotSuppressPg(true);
+      setSlotIncludeToc(false);
+      if (!slotSectionName) setSlotSectionName("总目录");
+    } else {
+      setSlotExpectedPages("2");
+      setSlotSuppressPg(false);
+      setSlotIncludeToc(true);
+    }
+  };
 
   const allSubs = subsQuery.data ?? [];
   const filteredSubs = useMemo(
@@ -269,30 +325,70 @@ export function SubmissionsPage() {
     return diffs;
   }, [detail, detailVersions, latestVersion, diffBaseVerNum]);
 
-  const createSubmissionMutation = useMutation({
+  const createSlotMutation = useMutation({
     mutationFn: async () => {
-      const fd = new FormData();
-      fd.append("title", cTitle.trim());
-      fd.append("author_name", cAuthor.trim());
-      if (cSubtitle.trim()) fd.append("subtitle", cSubtitle.trim());
-      if (cContact.trim()) fd.append("author_contact", cContact.trim());
-      if (cMarkdown.trim()) fd.append("clean_markdown", cMarkdown.trim());
-      if (cDocFile) fd.append("manuscript_file", cDocFile);
-      cImages.forEach((img) => fd.append("images", img));
-      return apiUploadForm<Schemas["SubmissionDetailResponse"]>("/api/v1/submissions/upload", fd);
+      if (!activeIssueId) throw new Error("请先在顶部栏新建或选择当前在编刊期");
+      const trimmedSection = slotSectionName.trim();
+      if (!trimmedSection) throw new Error("请填写所属栏目名");
+
+      const { data: createdSlot, error } = await apiClient.POST("/api/v1/issues/{issue_id}/slots", {
+        params: { path: { issue_id: activeIssueId } },
+        body: {
+          section_name: trimmedSection,
+          slot_type: slotType,
+          cover_position: slotType === "cover" ? slotCoverPos : null,
+          delivery_structure_mode: slotType === "article" ? slotStructureMode : "standard",
+          expected_pages: Number(slotExpectedPages) || 1,
+          suppress_page_number: slotType === "cover" ? true : slotSuppressPg,
+          include_in_toc: slotType === "article" ? slotIncludeToc : false,
+          designer_id: slotDesignerId || null,
+        },
+      });
+      if (error || !createdSlot) throw new Error(extractErrorMessage(error));
+
+      let inviteUrl: string | null = null;
+      if (alsoCreateInvite) {
+        const { data: createdInvite, error: invError } = await apiClient.POST(
+          "/api/v1/submissions/invites",
+          {
+            body: {
+              invitee_name: slotInviteeName.trim() || null,
+              target_section: createdSlot.section_name,
+              expires_in_days: 14,
+              max_uses: 5,
+            },
+          }
+        );
+        if (invError || !createdInvite) {
+          throw new Error(`坑位已创建，但生成约稿链接失败：${extractErrorMessage(invError)}`);
+        }
+        inviteUrl = createdInvite.invite_url;
+      }
+
+      return { createdSlot, inviteUrl };
     },
-    onSuccess: (created) => {
-      toast.success(`投稿「${created.title}」已入池并触发文稿沙箱预检`);
-      setCreateOpen(false);
-      setCTitle("");
-      setCSubtitle("");
-      setCAuthor("");
-      setCContact("");
-      setCMarkdown("");
-      setCDocFile(null);
-      setCImages([]);
-      selectSubmission(created.id);
+    onSuccess: async ({ createdSlot, inviteUrl }) => {
+      if (inviteUrl) {
+        await navigator.clipboard.writeText(inviteUrl).catch(() => {});
+        toast.success(`已创建坑位「${createdSlot.section_name}」，免登约稿链接已生成并复制`);
+      } else {
+        toast.success(`已创建坑位「${createdSlot.section_name}」`);
+      }
+      setCreateSlotOpen(false);
+      setSlotSectionName("");
+      setSlotType("article");
+      setSlotCoverPos("FULL_SPREAD");
+      setSlotExpectedPages("2");
+      setSlotStructureMode("standard");
+      setSlotDesignerId("");
+      setSlotSuppressPg(false);
+      setSlotIncludeToc(true);
+      setSlotInviteeName("");
+      queryClient.invalidateQueries({ queryKey: ["issue-dashboard"] });
+      queryClient.invalidateQueries({ queryKey: ["issue-slots"] });
+      queryClient.invalidateQueries({ queryKey: ["issues"] });
       queryClient.invalidateQueries({ queryKey: ["submissions"] });
+      queryClient.invalidateQueries({ queryKey: ["submission-invites"] });
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
@@ -1088,9 +1184,11 @@ export function SubmissionsPage() {
               <Link2 className="h-3.5 w-3.5" /> 约稿链接
             </Button>
           )}
-          <Button size="sm" className="h-8 text-sm" onClick={() => setCreateOpen(true)}>
-            <Plus className="h-3.5 w-3.5" /> 上传文稿
-          </Button>
+          {isEditor && (
+            <Button size="sm" className="h-8 text-sm" onClick={() => setCreateSlotOpen(true)}>
+              <Plus className="h-3.5 w-3.5" /> 新建坑位
+            </Button>
+          )}
         </div>
       </div>
 
@@ -1103,15 +1201,17 @@ export function SubmissionsPage() {
             </div>
             <h2 className="font-editorial text-2xl font-bold">当前刊物文稿池为空</h2>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              可直接上传内部作者的 `.docx` / `.md` 文稿与高清原图，或一键生成外部作者免登约稿链接（支持收稿与退修续传）。
+              可在当前刊期新建栏目坑位并顺带生成外部作者免登约稿链接，作者提交的 .docx 原稿与高清配图将自动汇入此处审校。
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-              <Button onClick={() => setCreateOpen(true)}>
-                <Plus className="h-4 w-4" /> 上传首篇文稿
-              </Button>
+              {isEditor && (
+                <Button onClick={() => setCreateSlotOpen(true)}>
+                  <Plus className="h-4 w-4" /> 新建坑位 / 约稿
+                </Button>
+              )}
               {isEditor && (
                 <Button variant="outline" onClick={() => setInviteOpen(true)}>
-                  <Link2 className="h-4 w-4" /> 生成免登约稿链接
+                  <Link2 className="h-4 w-4" /> 管理约稿链接
                 </Button>
               )}
             </div>
@@ -1373,75 +1473,187 @@ export function SubmissionsPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Upload New Submission Dialog */}
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+      {/* Create Issue Slot (+ Optional Commission Invite) Dialog */}
+      <Dialog open={createSlotOpen} onOpenChange={setCreateSlotOpen}>
         <DialogContent className="max-w-xl">
           <DialogHeader>
-            <DialogTitle>新建 / 上传文稿与高清原图</DialogTitle>
+            <DialogTitle>新建刊期坑位 / 约稿</DialogTitle>
             <DialogDescription>
-              支持上传 .docx / .md 自动解析纯净文本与嵌入式图片，或直接粘贴正文入池。
+              {activeIssue
+                ? `将在当前在编刊期「${activeIssue.name} (${activeIssue.issue_code})」中新增坑位并自动重算全刊页码。`
+                : "请先在顶部上下文栏新建或选择一个在编刊期。"}
             </DialogDescription>
           </DialogHeader>
-          <form
-            className="space-y-3"
-            onSubmit={(e) => {
-              e.preventDefault();
-              createSubmissionMutation.mutate();
-            }}
-          >
-            <div>
-              <Label>主标题 *</Label>
-              <Input required value={cTitle} onChange={(e) => setCTitle(e.target.value)} />
+
+          {!activeIssueId ? (
+            <div className="rounded-xl border border-amber-300/70 bg-amber-50/75 dark:border-amber-800/70 dark:bg-amber-950/30 p-4 text-sm text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+              <span>当前未选中任何刊期，请先在顶部栏切换或新建刊期后再创建坑位。</span>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          ) : (
+            <form
+              className="space-y-3.5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                createSlotMutation.mutate();
+              }}
+            >
               <div>
-                <Label>作者署名 *</Label>
-                <Input required value={cAuthor} onChange={(e) => setCAuthor(e.target.value)} />
+                <Label>所属栏目名 *</Label>
+                <Input
+                  required
+                  placeholder="例如：风物志 / 卷首语 / 封面故事 / 总目录"
+                  value={slotSectionName}
+                  onChange={(e) => setSlotSectionName(e.target.value)}
+                />
               </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <Label>坑位类型 *</Label>
+                  <select
+                    value={slotType}
+                    onChange={(e) => applySlotTypeDefaults(e.target.value as SlotType)}
+                    className="w-full h-9 rounded-md border border-input bg-card px-3 text-sm"
+                  >
+                    <option value="article">正文栏目 (Article)</option>
+                    <option value="cover">外封坑位 (Cover)</option>
+                    <option value="front_matter">前置功能页 (占页不印码)</option>
+                    <option value="toc">目录坑位 (TOC)</option>
+                  </select>
+                </div>
+
+                {slotType === "cover" ? (
+                  <div>
+                    <Label>外封位置</Label>
+                    <select
+                      value={slotCoverPos}
+                      onChange={(e) => setSlotCoverPos(e.target.value as CoverPos)}
+                      className="w-full h-9 rounded-md border border-input bg-card px-3 text-sm"
+                    >
+                      <option value="FULL_SPREAD">FULL_SPREAD（封四+书脊+封一）</option>
+                      <option value="C1">C1（封一）</option>
+                      <option value="C2">C2（封二）</option>
+                      <option value="C3">C3（封三）</option>
+                      <option value="C4">C4（封四）</option>
+                    </select>
+                  </div>
+                ) : (
+                  <div>
+                    <Label>
+                      {slotType === "article" && slotStructureMode === "p1_blank_p2_cond_cover"
+                        ? "正文基础页数（P3 起，触发 P2 +1P）*"
+                        : "预计占页数 *"}
+                    </Label>
+                    <Input
+                      type="number"
+                      min={1}
+                      max={200}
+                      required
+                      value={slotExpectedPages}
+                      onChange={(e) => setSlotExpectedPages(e.target.value)}
+                    />
+                  </div>
+                )}
+              </div>
+
+              {slotType === "article" && (
+                <div>
+                  <Label>交稿结构规范</Label>
+                  <select
+                    value={slotStructureMode}
+                    onChange={(e) =>
+                      setSlotStructureMode(e.target.value as DeliveryStructureMode)
+                    }
+                    className="w-full h-9 rounded-md border border-input bg-card px-3 text-sm"
+                  >
+                    <option value="standard">标准直排（按完整页数直接拼入）</option>
+                    <option value="p1_blank_p2_cond_cover">
+                      含 P1 留空与 P2 条件封面跨页（P3 起右页正文）
+                    </option>
+                  </select>
+                  {slotStructureMode === "p1_blank_p2_cond_cover" && (
+                    <p className="text-xs text-muted-foreground mt-1">
+                      美编需交付完整 {Number(slotExpectedPages || 1) + 2}P（含 P1 留空与 P2
+                      过渡封面）；合刊时自动剥离 P1，并根据前文奇偶性决定是否保留 P2 (+1P)。
+                    </p>
+                  )}
+                </div>
+              )}
+
               <div>
-                <Label>联系方式（可选）</Label>
-                <Input value={cContact} onChange={(e) => setCContact(e.target.value)} />
+                <Label>指派美编（可选）</Label>
+                <select
+                  value={slotDesignerId}
+                  onChange={(e) => setSlotDesignerId(e.target.value)}
+                  className="w-full h-9 rounded-md border border-input bg-card px-3 text-sm"
+                >
+                  <option value="">暂不指派</option>
+                  {(membersQuery.data ?? []).map((m) => (
+                    <option key={m.user_id} value={m.user_id}>
+                      {m.display_name}
+                    </option>
+                  ))}
+                </select>
               </div>
-            </div>
-            <div>
-              <Label>副标题（可选）</Label>
-              <Input value={cSubtitle} onChange={(e) => setCSubtitle(e.target.value)} />
-            </div>
-            <div>
-              <Label>上传文稿文件（.doc / .docx / .md）</Label>
-              <Input
-                type="file"
-                accept=".doc,.docx,.md,.txt"
-                onChange={(e) => setCDocFile(e.target.files?.[0] ?? null)}
-              />
-            </div>
-            <div>
-              <Label>上传原始高清配图（可多选）</Label>
-              <Input
-                type="file"
-                multiple
-                accept="image/*"
-                onChange={(e) => setCImages(Array.from(e.target.files ?? []))}
-              />
-            </div>
-            <div>
-              <Label>在线正文（若未上传文件可直接粘贴）</Label>
-              <Textarea
-                rows={4}
-                value={cMarkdown}
-                onChange={(e) => setCMarkdown(e.target.value)}
-              />
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>
-                取消
-              </Button>
-              <Button type="submit" disabled={createSubmissionMutation.isPending}>
-                <FileUp className="h-4 w-4" />{" "}
-                {createSubmissionMutation.isPending ? "上传解析中..." : "提交入池"}
-              </Button>
-            </div>
-          </form>
+
+              {/* Optional One-Click Invite Generation */}
+              <div className="rounded-xl border border-border bg-secondary/35 p-3.5 space-y-2.5">
+                <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={alsoCreateInvite}
+                    onChange={(e) => setAlsoCreateInvite(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-input accent-primary"
+                  />
+                  <div className="text-sm leading-snug">
+                    <div className="font-medium text-foreground">
+                      同时生成免登约稿链接并复制
+                    </div>
+                    <div className="text-xs text-muted-foreground mt-0.5">
+                      自动预设栏目为「{slotSectionName.trim() || "上方所填栏目名"}」（默认 14 天有效 · 5 次提交额度）
+                    </div>
+                  </div>
+                </label>
+
+                {alsoCreateInvite && (
+                  <div className="pl-6">
+                    <Input
+                      placeholder="约稿对象备注（可选，例如：特约作者-林先生）"
+                      value={slotInviteeName}
+                      onChange={(e) => setSlotInviteeName(e.target.value)}
+                      className="h-8 text-sm bg-card"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setCreateSlotOpen(false)}
+                >
+                  取消
+                </Button>
+                <Button type="submit" disabled={createSlotMutation.isPending}>
+                  {createSlotMutation.isPending ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" /> 创建中...
+                    </>
+                  ) : alsoCreateInvite ? (
+                    <>
+                      <Link2 className="h-4 w-4" /> 创建坑位并复制约稿链接
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="h-4 w-4" /> 确认新建坑位
+                    </>
+                  )}
+                </Button>
+              </div>
+            </form>
+          )}
         </DialogContent>
       </Dialog>
 

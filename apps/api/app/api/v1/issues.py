@@ -158,7 +158,7 @@ async def list_issue_slots(
 async def create_issue_slot(
     issue_id: UUID,
     body: SlotCreateRequest,
-    ctx: PublicationContext = Depends(require_pub_roles("chief_editor")),
+    ctx: PublicationContext = Depends(require_pub_roles("chief_editor", "text_editor")),
     db: AsyncSession = Depends(get_db),
 ) -> SlotResponse:
     issue = await db.get(Issue, issue_id)
