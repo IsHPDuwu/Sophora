@@ -18,6 +18,8 @@ import {
   ImagePlus,
   Loader2,
   Lock,
+  Maximize2,
+  Minimize2,
   RefreshCw,
   RotateCcw,
   Send,
@@ -85,8 +87,21 @@ export function PublicMagicSubmitPage() {
   // Author OnlyOffice state (online revision & read-only review viewing)
   const [authorViewerMode, setAuthorViewerMode] = useState<"onlyoffice" | "ms">("onlyoffice");
   const [authorDirty, setAuthorDirty] = useState(false);
+  const [isImmersive, setIsImmersive] = useState(false);
   const [finishRevisionOpen, setFinishRevisionOpen] = useState(false);
   const [revisionSummaryNote, setRevisionSummaryNote] = useState("");
+
+  // Exit immersive viewport mode via Escape key (no browser requestFullscreen API)
+  useEffect(() => {
+    if (!isImmersive) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !finishRevisionOpen) {
+        setIsImmersive(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isImmersive, finishRevisionOpen]);
 
   // Newly picked local HD images gallery
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -405,6 +420,13 @@ export function PublicMagicSubmitPage() {
     hasTitle && hasAuthor && hasNewDocxReady && !isReadOnly && !submitMutation.isPending;
 
   const isPreviewingSubmitted = !stagedDocx && Boolean(latestVersion?.source_file_url);
+  const hasActiveDocViewer = Boolean(useOnlyOfficeViewer || officePreviewUrl);
+
+  useEffect(() => {
+    if (!hasActiveDocViewer && isImmersive) {
+      setIsImmersive(false);
+    }
+  }, [hasActiveDocViewer, isImmersive]);
 
   return (
     <div className="min-h-screen flex flex-col bg-background text-foreground">
@@ -465,9 +487,29 @@ export function PublicMagicSubmitPage() {
           <div className="text-sm text-muted-foreground truncate">外部作者免登交稿工作台</div>
         )}
 
-        {/* Right: Finish Revision CTA (when revision_needed) or Quota & Expiry */}
+        {/* Right: Immersive Toggle + Finish Revision CTA (when revision_needed) or Quota & Expiry */}
         {invite ? (
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+            {hasActiveDocViewer && (
+              <Button
+                type="button"
+                size="sm"
+                variant={isImmersive ? "secondary" : "outline"}
+                className="h-8 text-xs"
+                onClick={() => setIsImmersive((v) => !v)}
+                title={isImmersive ? "退出沉浸审校 (Esc)" : "铺满浏览器窗口沉浸审校"}
+              >
+                {isImmersive ? (
+                  <>
+                    <Minimize2 className="h-3.5 w-3.5" /> 退出沉浸 (Esc)
+                  </>
+                ) : (
+                  <>
+                    <Maximize2 className="h-3.5 w-3.5" /> 沉浸审校
+                  </>
+                )}
+              </Button>
+            )}
             {canOnlineRevise ? (
               <>
                 <span className="hidden lg:inline-flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -1099,92 +1141,196 @@ export function PublicMagicSubmitPage() {
                         )}
                       </div>
 
-                      {/* Online Viewer: OnlyOffice Docs (for submitted / revision_needed) or MS Preview (staged / fallback) */}
-                      {useOnlyOfficeViewer ? (
-                        <div className="flex flex-col min-h-[600px] h-[68vh]">
-                          {publicOnlyOfficeQuery.isPending ? (
-                            <div className="flex-1 flex flex-col items-center justify-center gap-3 rounded-xl border border-border bg-card p-6 text-center">
-                              <Loader2 className="h-7 w-7 animate-spin text-primary" />
-                              <div className="text-sm font-medium">
-                                正在连接 OnlyOffice 在线文档服务...
+                      {/* Online Viewer Stage (elevates via fixed inset-0 z-50 in immersive mode without remounting) */}
+                      {hasActiveDocViewer && (
+                        <div
+                          className={cn(
+                            isImmersive
+                              ? "fixed inset-0 z-50 w-screen h-screen bg-background flex flex-col p-2.5 sm:p-3 gap-2.5 overflow-hidden"
+                              : "flex flex-col min-h-[600px] h-[68vh]"
+                          )}
+                        >
+                          {isImmersive && (
+                            <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-1">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1 text-sm font-editorial font-bold max-w-[260px] sm:max-w-[380px] truncate">
+                                  《{title.trim() || invite.publication_name}》
+                                  {currentVerNum > 0 && (
+                                    <span className="font-mono text-xs text-muted-foreground font-normal">
+                                      v{currentVerNum}
+                                    </span>
+                                  )}
+                                </span>
+                                {canOnlineRevise ? (
+                                  <span className="hidden sm:inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                                    {authorDirty ? (
+                                      <>
+                                        <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse" />
+                                        有未保存修改（自动同步中）
+                                      </>
+                                    ) : (
+                                      <>
+                                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                                        已同步
+                                      </>
+                                    )}
+                                  </span>
+                                ) : (
+                                  <Badge variant="secondary" className="text-xs">
+                                    <Lock className="h-3 w-3 mr-1" /> 只读查看
+                                  </Badge>
+                                )}
                               </div>
-                            </div>
-                          ) : publicOnlyOfficeQuery.isError ? (
-                            <div className="flex-1 flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border bg-card/60 p-6 text-center">
-                              <AlertTriangle className="h-8 w-8 text-destructive" />
-                              <div className="text-sm font-medium text-destructive">
-                                加载 OnlyOffice 文档失败：
-                                {extractErrorMessage(publicOnlyOfficeQuery.error)}
-                              </div>
-                              <div className="flex items-center gap-2">
+
+                              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                {hasSubmitted && latestVersion?.source_file_url && !stagedDocx && (
+                                  <div className="inline-flex items-center rounded-lg border border-border bg-secondary/50 p-0.5 gap-0.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleAuthorSwitchViewerMode("onlyoffice")}
+                                      className={cn(
+                                        "rounded-md px-2 py-0.5 text-xs font-medium cursor-pointer transition-colors",
+                                        authorViewerMode === "onlyoffice"
+                                          ? "bg-primary text-primary-foreground shadow-xs"
+                                          : "text-muted-foreground hover:text-foreground"
+                                      )}
+                                    >
+                                      {canOnlineRevise ? "OnlyOffice 编辑" : "OnlyOffice 查看"}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleAuthorSwitchViewerMode("ms")}
+                                      className={cn(
+                                        "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium cursor-pointer transition-colors",
+                                        authorViewerMode === "ms"
+                                          ? "bg-primary text-primary-foreground shadow-xs"
+                                          : "text-muted-foreground hover:text-foreground"
+                                      )}
+                                    >
+                                      <Eye className="h-3 w-3" /> MS 预览
+                                    </button>
+                                  </div>
+                                )}
+
+                                {canOnlineRevise && (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    className="h-8 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium"
+                                    disabled={finishRevisionMutation.isPending}
+                                    onClick={() => {
+                                      setRevisionSummaryNote(notes);
+                                      setFinishRevisionOpen(true);
+                                    }}
+                                  >
+                                    {finishRevisionMutation.isPending ? (
+                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : (
+                                      <Send className="h-3.5 w-3.5" />
+                                    )}
+                                    确认完成退修并提交
+                                  </Button>
+                                )}
+
                                 <Button
                                   type="button"
                                   size="sm"
-                                  variant="outline"
-                                  onClick={() => publicOnlyOfficeQuery.refetch()}
+                                  variant="secondary"
+                                  className="h-8 text-xs"
+                                  onClick={() => setIsImmersive(false)}
+                                  title="退出沉浸审校 (Esc)"
                                 >
-                                  <RefreshCw className="h-3.5 w-3.5" /> 重试
-                                </Button>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  onClick={() => setAuthorViewerMode("ms")}
-                                >
-                                  <Eye className="h-3.5 w-3.5" /> 切换至 MS 预览
+                                  <Minimize2 className="h-3.5 w-3.5" /> 退出沉浸 (Esc)
                                 </Button>
                               </div>
                             </div>
-                          ) : (
-                            <OnlyOfficeEditor
-                              enableHistory={false}
-                              documentServerUrl={publicOnlyOfficeQuery.data.document_server_url}
-                              config={publicOnlyOfficeQuery.data.config}
-                              documentKey={publicOnlyOfficeQuery.data.document_key}
-                              loadingTitle={
-                                canOnlineRevise
-                                  ? "正在打开 OnlyOffice 在线退修工作台..."
-                                  : "正在打开 OnlyOffice 只读审阅视图..."
-                              }
-                              loadingSubtitle={
-                                canOnlineRevise
-                                  ? "已自动开启修订追踪与批注功能，修改会自动保存；完成后请点击顶部「确认完成退修并提交」"
-                                  : "当前为只读模式，您可完整查看排版效果、修订痕迹与编辑批注气泡"
-                              }
-                              onDirtyChange={setAuthorDirty}
-                              onFallbackMsPreview={() => setAuthorViewerMode("ms")}
-                            />
                           )}
-                        </div>
-                      ) : officePreviewUrl ? (
-                        <div className="relative flex flex-col rounded-xl border border-border bg-card overflow-hidden min-h-[540px] h-[62vh]">
-                          {(iframeLoading || stageDocxMutation.isPending) && (
-                            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 bg-card/95 backdrop-blur-xs p-6 text-center">
-                              <Loader2 className="h-7 w-7 animate-spin text-primary" />
-                              <div className="text-sm font-medium">
-                                {stageDocxMutation.isPending
-                                  ? "正在上传并生成新版本 .docx 预览..."
-                                  : stagedDocx
-                                    ? `正在通过 Microsoft Office Online 加载待提交原稿预览...`
-                                    : `正在通过 Microsoft Office Online 加载已提交 v${currentVerNum} 原稿预览...`}
+
+                          {useOnlyOfficeViewer ? (
+                            publicOnlyOfficeQuery.isPending ? (
+                              <div className="flex-1 min-h-0 flex flex-col items-center justify-center gap-3 rounded-xl border border-border bg-card p-6 text-center">
+                                <Loader2 className="h-7 w-7 animate-spin text-primary" />
+                                <div className="text-sm font-medium">
+                                  正在连接 OnlyOffice 在线文档服务...
+                                </div>
                               </div>
-                              <div className="text-xs text-muted-foreground">
-                                首次解析可能需要数秒，加载完成后可直接浏览原稿排版效果
+                            ) : publicOnlyOfficeQuery.isError ? (
+                              <div className="flex-1 min-h-0 flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border bg-card/60 p-6 text-center">
+                                <AlertTriangle className="h-8 w-8 text-destructive" />
+                                <div className="text-sm font-medium text-destructive">
+                                  加载 OnlyOffice 文档失败：
+                                  {extractErrorMessage(publicOnlyOfficeQuery.error)}
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => publicOnlyOfficeQuery.refetch()}
+                                  >
+                                    <RefreshCw className="h-3.5 w-3.5" /> 重试
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    onClick={() => void handleAuthorSwitchViewerMode("ms")}
+                                  >
+                                    <Eye className="h-3.5 w-3.5" /> 切换至 MS 预览
+                                  </Button>
+                                </div>
                               </div>
+                            ) : (
+                              <OnlyOfficeEditor
+                                enableHistory={false}
+                                documentServerUrl={publicOnlyOfficeQuery.data.document_server_url}
+                                config={publicOnlyOfficeQuery.data.config}
+                                documentKey={publicOnlyOfficeQuery.data.document_key}
+                                loadingTitle={
+                                  canOnlineRevise
+                                    ? "正在打开 OnlyOffice 在线退修工作台..."
+                                    : "正在打开 OnlyOffice 只读审阅视图..."
+                                }
+                                loadingSubtitle={
+                                  canOnlineRevise
+                                    ? "已自动开启修订追踪与批注功能，修改会自动保存；完成后请点击顶部「确认完成退修并提交」"
+                                    : "当前为只读模式，您可完整查看排版效果、修订痕迹与编辑批注气泡"
+                                }
+                                onDirtyChange={setAuthorDirty}
+                                onFallbackMsPreview={() => void handleAuthorSwitchViewerMode("ms")}
+                              />
+                            )
+                          ) : officePreviewUrl ? (
+                            <div className="relative flex-1 min-h-0 flex flex-col rounded-xl border border-border bg-card overflow-hidden">
+                              {(iframeLoading || stageDocxMutation.isPending) && (
+                                <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 bg-card/95 backdrop-blur-xs p-6 text-center">
+                                  <Loader2 className="h-7 w-7 animate-spin text-primary" />
+                                  <div className="text-sm font-medium">
+                                    {stageDocxMutation.isPending
+                                      ? "正在上传并生成新版本 .docx 预览..."
+                                      : stagedDocx
+                                        ? `正在通过 Microsoft Office Online 加载待提交原稿预览...`
+                                        : `正在通过 Microsoft Office Online 加载已提交 v${currentVerNum} 原稿预览...`}
+                                  </div>
+                                  <div className="text-xs text-muted-foreground">
+                                    首次解析可能需要数秒，加载完成后可直接浏览原稿排版效果
+                                  </div>
+                                </div>
+                              )}
+                              <iframe
+                                key={officePreviewUrl}
+                                src={officePreviewUrl}
+                                title={
+                                  stagedDocx
+                                    ? `${stagedDocx.filename} 原稿预览`
+                                    : `${latestVersion?.filename || title} v${currentVerNum} 原稿预览`
+                                }
+                                className="w-full flex-1 border-0 bg-white"
+                                onLoad={() => setIframeLoading(false)}
+                              />
                             </div>
-                          )}
-                          <iframe
-                            key={officePreviewUrl}
-                            src={officePreviewUrl}
-                            title={
-                              stagedDocx
-                                ? `${stagedDocx.filename} 原稿预览`
-                                : `${latestVersion?.filename || title} v${currentVerNum} 原稿预览`
-                            }
-                            className="w-full flex-1 border-0 bg-white"
-                            onLoad={() => setIframeLoading(false)}
-                          />
+                          ) : null}
                         </div>
-                      ) : null}
+                      )}
                     </div>
                   )}
                 </section>
