@@ -24,9 +24,12 @@ import {
   Loader2,
   Lock,
   MessageSquarePlus,
+  Pencil,
   Plus,
   RotateCcw,
   Send,
+  Trash2,
+  X,
   ZoomIn,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -126,12 +129,15 @@ export function SubmissionsPage() {
   const [cDocFile, setCDocFile] = useState<File | null>(null);
   const [cImages, setCImages] = useState<File[]>([]);
 
-  // Magic Invite dialog
+  // Invite Generator dialog
   const [inviteOpen, setInviteOpen] = useState(false);
   const [invName, setInvName] = useState("");
   const [invSection, setInvSection] = useState("");
   const [invDays, setInvDays] = useState("14");
   const [invMaxUses, setInvMaxUses] = useState("5");
+  const [editingInviteId, setEditingInviteId] = useState<string | null>(null);
+  const [editingMaxUses, setEditingMaxUses] = useState("");
+  const [confirmDeleteInviteId, setConfirmDeleteInviteId] = useState<string | null>(null);
 
   // React to deep-link URL params (?submissionId=... / ?action=new-invite)
   useEffect(() => {
@@ -407,6 +413,40 @@ export function SubmissionsPage() {
       toast.success("已生成外部免登约稿链接并复制到剪贴板");
       setInvName("");
       setInvSection("");
+      queryClient.invalidateQueries({ queryKey: ["submission-invites"] });
+    },
+    onError: (err) => toast.error(extractErrorMessage(err)),
+  });
+
+  const updateInviteMutation = useMutation({
+    mutationFn: async ({ inviteId, maxUses }: { inviteId: string; maxUses: number }) => {
+      const { data, error } = await apiClient.PATCH("/api/v1/submission-invites/{invite_id}", {
+        params: { path: { invite_id: inviteId } },
+        body: { max_uses: maxUses },
+      });
+      if (error || !data) throw new Error(extractErrorMessage(error));
+      return data;
+    },
+    onSuccess: (updated) => {
+      toast.success(`已更新最大提交次数为 ${updated.max_uses} 次`);
+      setEditingInviteId(null);
+      setEditingMaxUses("");
+      queryClient.invalidateQueries({ queryKey: ["submission-invites"] });
+    },
+    onError: (err) => toast.error(extractErrorMessage(err)),
+  });
+
+  const deleteInviteMutation = useMutation({
+    mutationFn: async (inviteId: string) => {
+      const { error } = await apiClient.DELETE("/api/v1/submission-invites/{invite_id}", {
+        params: { path: { invite_id: inviteId } },
+      });
+      if (error) throw new Error(extractErrorMessage(error));
+    },
+    onSuccess: () => {
+      toast.success("约稿链接已删除作废");
+      setConfirmDeleteInviteId(null);
+      setEditingInviteId(null);
       queryClient.invalidateQueries({ queryKey: ["submission-invites"] });
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
@@ -1405,13 +1445,23 @@ export function SubmissionsPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Magic Upload Invite Generator Dialog */}
-      <Dialog open={inviteOpen} onOpenChange={setInviteOpen}>
-        <DialogContent className="max-w-xl">
+      {/* Invite Generator & Management Dialog */}
+      <Dialog
+        open={inviteOpen}
+        onOpenChange={(open) => {
+          setInviteOpen(open);
+          if (!open) {
+            setEditingInviteId(null);
+            setEditingMaxUses("");
+            setConfirmDeleteInviteId(null);
+          }
+        }}
+      >
+        <DialogContent className="max-w-2xl">
           <DialogHeader>
-            <DialogTitle>外部作者免登约稿链接（Magic Token）</DialogTitle>
+            <DialogTitle>生成免登约稿链接</DialogTitle>
             <DialogDescription>
-              外部作者无需注册账号，凭链接直接提交文稿与高清原图；退修时沿用同一链接上传修订版。
+              外部作者无需注册账号，凭链接直接提交 .docx 原稿与高清原图；退修时沿用同一链接上传修订版。
             </DialogDescription>
           </DialogHeader>
           <form
@@ -1439,14 +1489,20 @@ export function SubmissionsPage() {
             </div>
             <div>
               <Label>有效天数</Label>
-              <Input type="number" min={1} max={180} value={invDays} onChange={(e) => setInvDays(e.target.value)} />
+              <Input
+                type="number"
+                min={1}
+                max={180}
+                value={invDays}
+                onChange={(e) => setInvDays(e.target.value)}
+              />
             </div>
             <div>
               <Label>最大提交 / 修订次数</Label>
               <Input
                 type="number"
                 min={1}
-                max={50}
+                max={500}
                 value={invMaxUses}
                 onChange={(e) => setInvMaxUses(e.target.value)}
               />
@@ -1457,35 +1513,260 @@ export function SubmissionsPage() {
               </Button>
             </div>
           </form>
-          <div className="space-y-2 max-h-60 overflow-y-auto pt-2">
-            {(invitesQuery.data ?? []).map((inv) => (
-              <div
-                key={inv.id}
-                className="rounded-lg border border-border p-2.5 flex items-center justify-between gap-2 text-sm"
-              >
-                <div className="min-w-0">
-                  <div className="font-medium truncate">
-                    {inv.invitee_name || "未命名约稿"} · {inv.target_section || "不限栏目"}
-                  </div>
-                  <div className="font-mono text-xs text-muted-foreground truncate">
-                    {inv.invite_url}
-                  </div>
-                  <div className="text-xs text-muted-foreground">
-                    已用 {inv.used_count}/{inv.max_uses} · 过期 {formatDateTime(inv.expires_at)}
-                  </div>
+
+          {/* Existing Invites Section */}
+          <div className="space-y-2.5 pt-1">
+            <div className="flex items-center justify-between">
+              <h4 className="text-sm font-semibold text-foreground">
+                已生成的链接 ({(invitesQuery.data ?? []).length})
+              </h4>
+              <span className="text-xs text-muted-foreground">
+                支持随时调整提交次数、预览交稿页或作废链接
+              </span>
+            </div>
+
+            <div className="space-y-2.5 max-h-80 overflow-y-auto pr-0.5">
+              {(invitesQuery.data ?? []).length === 0 ? (
+                <div className="rounded-lg border border-dashed border-border py-8 text-center text-sm text-muted-foreground">
+                  暂无已生成的免登约稿链接
                 </div>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={async () => {
-                    await navigator.clipboard.writeText(inv.invite_url);
-                    toast.success("已复制约稿链接");
-                  }}
-                >
-                  <Copy className="h-3.5 w-3.5" /> 复制
-                </Button>
-              </div>
-            ))}
+              ) : (
+                (invitesQuery.data ?? []).map((inv) => {
+                  const isExpired = new Date(inv.expires_at).getTime() < Date.now();
+                  const isExhausted = inv.used_count >= inv.max_uses;
+                  const isBound = Boolean(inv.submission_id);
+                  const isEditing = editingInviteId === inv.id;
+                  const isConfirmingDelete = confirmDeleteInviteId === inv.id;
+
+                  const statusBadge = isExpired
+                    ? { label: "已过期", variant: "destructive" as const }
+                    : isExhausted
+                      ? { label: "已用尽", variant: "warning" as const }
+                      : isBound
+                        ? { label: "已绑定稿件", variant: "success" as const }
+                        : { label: "未交稿", variant: "secondary" as const };
+
+                  return (
+                    <div
+                      key={inv.id}
+                      className="rounded-xl border border-border bg-card/70 p-3 space-y-2 text-sm"
+                    >
+                      {/* Row 1: Invitee / Section + Status Badge + Actions */}
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-semibold truncate">
+                              {inv.invitee_name || "未命名约稿"} · {inv.target_section || "不限栏目"}
+                            </span>
+                            <Badge variant={statusBadge.variant} className="text-xs shrink-0">
+                              {statusBadge.label}
+                            </Badge>
+                          </div>
+
+                          {inv.submission_id && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setInviteOpen(false);
+                                setStatusFilter("");
+                                selectSubmission(inv.submission_id!);
+                              }}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline cursor-pointer max-w-full"
+                              title="关闭弹窗并定位至该稿件"
+                            >
+                              <FileText className="h-3.5 w-3.5 shrink-0" />
+                              <span className="truncate">
+                                绑定稿件：《{inv.submission_title || "查看关联稿件"}》
+                              </span>
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2.5 text-xs"
+                            onClick={async () => {
+                              await navigator.clipboard.writeText(inv.invite_url);
+                              toast.success("已复制约稿链接");
+                            }}
+                          >
+                            <Copy className="h-3 w-3" /> 复制
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2.5 text-xs"
+                            asChild
+                          >
+                            <a
+                              href={inv.invite_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title="新标签页预览该免登交稿页"
+                            >
+                              <ExternalLink className="h-3 w-3" /> 打开
+                            </a>
+                          </Button>
+                          {isConfirmingDelete ? (
+                            <div className="inline-flex items-center gap-1">
+                              <Button
+                                size="sm"
+                                variant="destructive"
+                                className="h-7 px-2 text-xs"
+                                disabled={deleteInviteMutation.isPending}
+                                onClick={() => deleteInviteMutation.mutate(inv.id)}
+                              >
+                                {deleteInviteMutation.isPending ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  "确认删除"
+                                )}
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-7 w-7 p-0"
+                                onClick={() => setConfirmDeleteInviteId(null)}
+                                title="取消删除"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
+                          ) : (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 px-2 text-xs text-muted-foreground hover:text-destructive"
+                              onClick={() => {
+                                setEditingInviteId(null);
+                                setConfirmDeleteInviteId(inv.id);
+                              }}
+                              title="删除并作废该约稿链接"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" /> 删除
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Row 2: URL */}
+                      <div className="font-mono text-xs text-muted-foreground truncate">
+                        {inv.invite_url}
+                      </div>
+
+                      {/* Row 3: Quota (inline editable) + Expiry */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs text-muted-foreground">
+                        {isEditing ? (
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span>已用 {inv.used_count} / 上限</span>
+                            <Input
+                              type="number"
+                              min={Math.max(1, inv.used_count)}
+                              max={500}
+                              value={editingMaxUses}
+                              onChange={(e) => setEditingMaxUses(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  const nextVal = Number(editingMaxUses);
+                                  if (!Number.isInteger(nextVal) || nextVal < Math.max(1, inv.used_count)) {
+                                    toast.error(`最大次数须为不小于 ${Math.max(1, inv.used_count)} 的整数`);
+                                    return;
+                                  }
+                                  updateInviteMutation.mutate({ inviteId: inv.id, maxUses: nextVal });
+                                } else if (e.key === "Escape") {
+                                  setEditingInviteId(null);
+                                }
+                              }}
+                              className="h-7 w-20 px-2 font-mono text-xs"
+                              autoFocus
+                            />
+                            <span>次</span>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="h-7 px-2 text-xs font-mono"
+                              onClick={() => {
+                                const cur = Number(editingMaxUses) || inv.max_uses;
+                                setEditingMaxUses(String(Math.min(500, cur + 5)));
+                              }}
+                            >
+                              +5
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="h-7 px-2 text-xs"
+                              disabled={updateInviteMutation.isPending}
+                              onClick={() => {
+                                const nextVal = Number(editingMaxUses);
+                                if (!Number.isInteger(nextVal) || nextVal < Math.max(1, inv.used_count)) {
+                                  toast.error(`最大次数须为不小于 ${Math.max(1, inv.used_count)} 的整数`);
+                                  return;
+                                }
+                                updateInviteMutation.mutate({ inviteId: inv.id, maxUses: nextVal });
+                              }}
+                            >
+                              <Check className="h-3 w-3" /> 保存
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 w-7 p-0"
+                              onClick={() => setEditingInviteId(null)}
+                              title="取消"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5 flex-wrap tabular-nums">
+                            <span>
+                              已用 <strong className="text-foreground">{inv.used_count}</strong> /{" "}
+                              <strong className="text-foreground">{inv.max_uses}</strong> 次
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmDeleteInviteId(null);
+                                setEditingInviteId(inv.id);
+                                setEditingMaxUses(String(inv.max_uses));
+                              }}
+                              className="inline-flex items-center justify-center rounded p-1 text-muted-foreground hover:text-primary hover:bg-accent transition-colors cursor-pointer"
+                              title="修改最大提交次数"
+                            >
+                              <Pencil className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={updateInviteMutation.isPending || inv.max_uses >= 500}
+                              onClick={() =>
+                                updateInviteMutation.mutate({
+                                  inviteId: inv.id,
+                                  maxUses: Math.min(500, inv.max_uses + 5),
+                                })
+                              }
+                              className="rounded border border-border bg-secondary/60 px-1.5 py-0.5 font-mono text-xs leading-none text-foreground hover:border-primary hover:text-primary transition-colors cursor-pointer disabled:opacity-50"
+                              title="一键增加 5 次额度"
+                            >
+                              +5
+                            </button>
+                          </div>
+                        )}
+
+                        <span className="tabular-nums">
+                          有效期至 {formatDateTime(inv.expires_at)}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
           </div>
         </DialogContent>
       </Dialog>

@@ -20,8 +20,15 @@ class InviteCreateRequest(BaseModel):
     invitee_name: str | None = Field(default=None, max_length=64)
     target_section: str | None = Field(default=None, max_length=64)
     submission_id: UUID | None = None
-    max_uses: int = Field(default=5, ge=1, le=50)
+    max_uses: int = Field(default=5, ge=1, le=500)
     expires_in_days: int = Field(default=14, ge=1, le=180)
+
+
+class InviteUpdateRequest(BaseModel):
+    max_uses: int | None = Field(default=None, ge=1, le=500)
+    expires_at: datetime | None = None
+    invitee_name: str | None = Field(default=None, max_length=64)
+    target_section: str | None = Field(default=None, max_length=64)
 
 
 class InviteResponse(BaseModel):
@@ -34,6 +41,7 @@ class InviteResponse(BaseModel):
     invitee_name: str | None
     target_section: str | None
     submission_id: UUID | None
+    submission_title: str | None = None
     max_uses: int
     used_count: int
     expires_at: datetime

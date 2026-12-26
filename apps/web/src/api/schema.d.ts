@@ -404,6 +404,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/submission-invites/{invite_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Submission Invite */
+        delete: operations["delete_submission_invite_api_v1_submission_invites__invite_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update Submission Invite */
+        patch: operations["update_submission_invite_api_v1_submission_invites__invite_id__patch"];
+        trace?: never;
+    };
     "/api/v1/submissions/invites/{invite_id}": {
         parameters: {
             query?: never;
@@ -418,7 +436,8 @@ export interface paths {
         delete: operations["revoke_invite_api_v1_submissions_invites__invite_id__delete"];
         options?: never;
         head?: never;
-        patch?: never;
+        /** Update Invite Compat */
+        patch: operations["update_invite_compat_api_v1_submissions_invites__invite_id__patch"];
         trace?: never;
     };
     "/api/v1/public/submit/{token}": {
@@ -1472,6 +1491,8 @@ export interface components {
             target_section: string | null;
             /** Submission Id */
             submission_id: string | null;
+            /** Submission Title */
+            submission_title?: string | null;
             /** Max Uses */
             max_uses: number;
             /** Used Count */
@@ -1491,6 +1512,17 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+        };
+        /** InviteUpdateRequest */
+        InviteUpdateRequest: {
+            /** Max Uses */
+            max_uses?: number | null;
+            /** Expires At */
+            expires_at?: string | null;
+            /** Invitee Name */
+            invitee_name?: string | null;
+            /** Target Section */
+            target_section?: string | null;
         };
         /** IssueCreateRequest */
         IssueCreateRequest: {
@@ -3663,6 +3695,76 @@ export interface operations {
             };
         };
     };
+    delete_submission_invite_api_v1_submission_invites__invite_id__delete: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Publication-ID"?: string | null;
+            };
+            path: {
+                invite_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_submission_invite_api_v1_submission_invites__invite_id__patch: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Publication-ID"?: string | null;
+            };
+            path: {
+                invite_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InviteUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InviteResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     revoke_invite_api_v1_submissions_invites__invite_id__delete: {
         parameters: {
             query?: never;
@@ -3683,6 +3785,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MessageResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_invite_compat_api_v1_submissions_invites__invite_id__patch: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Publication-ID"?: string | null;
+            };
+            path: {
+                invite_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InviteUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InviteResponse"];
                 };
             };
             /** @description Validation Error */

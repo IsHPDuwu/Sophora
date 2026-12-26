@@ -28,6 +28,7 @@ from app.schemas.common import MessageResponse, PresignedDownloadResponse
 from app.schemas.submissions import (
     InviteCreateRequest,
     InviteResponse,
+    InviteUpdateRequest,
     LockSubmissionRequest,
     PublicInviteInfoResponse,
     PublicSubmittedVersionInfo,
@@ -52,7 +53,10 @@ from app.workers.tasks_preflight import run_submission_preflight
 router = APIRouter(tags=["submissions"])
 
 
-def _invite_to_response(invite: SubmissionInvite) -> InviteResponse:
+def _invite_to_response(
+    invite: SubmissionInvite,
+    submission_title: str | None = None,
+) -> InviteResponse:
     settings = get_settings()
     url = f"{settings.app_url.rstrip('/')}/submit/{invite.token}"
     return InviteResponse(
@@ -63,6 +67,7 @@ def _invite_to_response(invite: SubmissionInvite) -> InviteResponse:
         invitee_name=invite.invitee_name,
         target_section=invite.target_section,
         submission_id=invite.submission_id,
+        submission_title=submission_title,
         max_uses=invite.max_uses,
         used_count=invite.used_count,
         expires_at=invite.expires_at,
@@ -226,7 +231,21 @@ async def list_invites(
             .order_by(SubmissionInvite.created_at.desc())
         )
     ).scalars().all()
-    return [_invite_to_response(i) for i in invites]
+
+    sub_ids = {i.submission_id for i in invites if i.submission_id}
+    sub_titles: dict[UUID, str] = {}
+    if sub_ids:
+        rows = (
+            await db.execute(
+                select(Submission.id, Submission.title).where(Submission.id.in_(sub_ids))
+            )
+        ).all()
+        sub_titles = {sid: stitle for sid, stitle in rows}
+
+    return [
+        _invite_to_response(i, sub_titles.get(i.submission_id) if i.submission_id else None)
+        for i in invites
+    ]
 
 
 @router.post("/submissions/invites", response_model=InviteResponse, status_code=status.HTTP_201_CREATED)
@@ -235,10 +254,12 @@ async def create_invite(
     ctx: PublicationContext = Depends(require_pub_roles("chief_editor", "text_editor")),
     db: AsyncSession = Depends(get_db),
 ) -> InviteResponse:
+    sub_title: str | None = None
     if body.submission_id:
         sub = await db.get(Submission, body.submission_id)
         if not sub or sub.publication_id != ctx.publication.id:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="关联稿件不存在")
+        sub_title = sub.title
 
     invite = SubmissionInvite(
         publication_id=ctx.publication.id,
@@ -254,7 +275,91 @@ async def create_invite(
     db.add(invite)
     await db.commit()
     await db.refresh(invite)
-    return _invite_to_response(invite)
+    return _invite_to_response(invite, sub_title)
+
+
+async def _update_invite_impl(
+    invite_id: UUID,
+    body: InviteUpdateRequest,
+    ctx: PublicationContext,
+    db: AsyncSession,
+) -> InviteResponse:
+    invite = await db.get(SubmissionInvite, invite_id)
+    if not invite or invite.publication_id != ctx.publication.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="约稿链接不存在")
+
+    if body.max_uses is not None:
+        if body.max_uses < invite.used_count:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"最大提交次数不能小于当前已用次数（{invite.used_count} 次）",
+            )
+        invite.max_uses = body.max_uses
+
+    if body.expires_at is not None:
+        exp = body.expires_at
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=UTC)
+        invite.expires_at = exp
+
+    if body.invitee_name is not None:
+        invite.invitee_name = body.invitee_name.strip() or None
+
+    if body.target_section is not None:
+        invite.target_section = body.target_section.strip() or None
+
+    await db.commit()
+    await db.refresh(invite)
+
+    sub_title: str | None = None
+    if invite.submission_id:
+        sub = await db.get(Submission, invite.submission_id)
+        if sub:
+            sub_title = sub.title
+
+    return _invite_to_response(invite, sub_title)
+
+
+@router.patch("/submission-invites/{invite_id}", response_model=InviteResponse)
+async def update_submission_invite(
+    invite_id: UUID,
+    body: InviteUpdateRequest,
+    ctx: PublicationContext = Depends(require_pub_roles("chief_editor", "text_editor")),
+    db: AsyncSession = Depends(get_db),
+) -> InviteResponse:
+    return await _update_invite_impl(invite_id, body, ctx, db)
+
+
+@router.patch("/submissions/invites/{invite_id}", response_model=InviteResponse)
+async def update_invite_compat(
+    invite_id: UUID,
+    body: InviteUpdateRequest,
+    ctx: PublicationContext = Depends(require_pub_roles("chief_editor", "text_editor")),
+    db: AsyncSession = Depends(get_db),
+) -> InviteResponse:
+    return await _update_invite_impl(invite_id, body, ctx, db)
+
+
+async def _delete_invite_impl(
+    invite_id: UUID,
+    ctx: PublicationContext,
+    db: AsyncSession,
+) -> MessageResponse:
+    invite = await db.get(SubmissionInvite, invite_id)
+    if not invite or invite.publication_id != ctx.publication.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="约稿链接不存在")
+    await db.delete(invite)
+    await db.commit()
+    return MessageResponse(message="约稿链接已删除作废")
+
+
+@router.delete("/submission-invites/{invite_id}", response_model=MessageResponse)
+async def delete_submission_invite(
+    invite_id: UUID,
+    ctx: PublicationContext = Depends(require_pub_roles("chief_editor", "text_editor")),
+    db: AsyncSession = Depends(get_db),
+) -> MessageResponse:
+    return await _delete_invite_impl(invite_id, ctx, db)
 
 
 @router.delete("/submissions/invites/{invite_id}", response_model=MessageResponse)
@@ -263,12 +368,7 @@ async def revoke_invite(
     ctx: PublicationContext = Depends(require_pub_roles("chief_editor", "text_editor")),
     db: AsyncSession = Depends(get_db),
 ) -> MessageResponse:
-    invite = await db.get(SubmissionInvite, invite_id)
-    if not invite or invite.publication_id != ctx.publication.id:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="约稿链接不存在")
-    await db.delete(invite)
-    await db.commit()
-    return MessageResponse(message="约稿链接已撤销")
+    return await _delete_invite_impl(invite_id, ctx, db)
 
 
 # === Public Unauthenticated External Author Magic Upload Portal ===
