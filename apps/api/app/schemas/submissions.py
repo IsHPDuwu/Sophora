@@ -204,3 +204,38 @@ class OnlyOfficeConfigResponse(BaseModel):
     config: dict[str, Any]
     mode: Literal["edit", "view"]
     document_key: str
+
+
+class OnlyOfficeHistoryUser(BaseModel):
+    id: str
+    name: str
+
+
+class OnlyOfficeHistoryItem(BaseModel):
+    created: str
+    key: str
+    user: OnlyOfficeHistoryUser
+    version: int
+    serverVersion: str | None = None
+    changes: list[dict[str, Any]] | None = None
+
+
+class OnlyOfficeHistoryListResponse(BaseModel):
+    currentVersion: int
+    history: list[OnlyOfficeHistoryItem]
+
+
+class OnlyOfficeHistoryPrevious(BaseModel):
+    fileType: str = "docx"
+    key: str
+    url: str
+
+
+class OnlyOfficeHistoryDataResponse(BaseModel):
+    fileType: str = "docx"
+    key: str
+    url: str
+    version: int
+    changesUrl: str | None = None
+    previous: OnlyOfficeHistoryPrevious | None = None
+    token: str

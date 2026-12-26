@@ -4,7 +4,18 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, desc, func
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    desc,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -100,6 +111,38 @@ class SubmissionVersion(Base):
         cascade="all, delete-orphan",
         order_by="SubmissionComment.created_at.asc()",
     )
+    onlyoffice_histories: Mapped[list[OnlyOfficeHistory]] = relationship(
+        back_populates="version",
+        cascade="all, delete-orphan",
+        order_by="OnlyOfficeHistory.rev.asc()",
+    )
+
+
+class OnlyOfficeHistory(Base):
+    __tablename__ = "onlyoffice_history"
+    __table_args__ = (
+        UniqueConstraint("version_id", "rev", name="uq_onlyoffice_history_version_rev"),
+        Index("idx_onlyoffice_history_version_rev", "version_id", "rev"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    version_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("submission_versions.id", ondelete="CASCADE"), nullable=False
+    )
+    rev: Mapped[int] = mapped_column(Integer, nullable=False)
+    previous_rev: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    document_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    author_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    author_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    server_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    changes_json: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB, nullable=True)
+    docx_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    changes_zip_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    version: Mapped[SubmissionVersion] = relationship(back_populates="onlyoffice_histories")
 
 
 class SubmissionComment(Base):

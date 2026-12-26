@@ -817,6 +817,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/submissions/{submission_id}/versions/{version_id}/onlyoffice-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Onlyoffice History */
+        get: operations["get_onlyoffice_history_api_v1_submissions__submission_id__versions__version_id__onlyoffice_history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/submissions/{submission_id}/versions/{version_id}/onlyoffice-history/{rev}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Onlyoffice History Data */
+        get: operations["get_onlyoffice_history_data_api_v1_submissions__submission_id__versions__version_id__onlyoffice_history__rev__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/submissions/{submission_id}/versions/{version_id}/onlyoffice-history/{rev}/artifact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stream Onlyoffice History Artifact */
+        get: operations["stream_onlyoffice_history_artifact_api_v1_submissions__submission_id__versions__version_id__onlyoffice_history__rev__artifact_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/issues": {
         parameters: {
             query?: never;
@@ -1963,6 +2014,67 @@ export interface components {
             mode: "edit" | "view";
             /** Document Key */
             document_key: string;
+        };
+        /** OnlyOfficeHistoryDataResponse */
+        OnlyOfficeHistoryDataResponse: {
+            /**
+             * Filetype
+             * @default docx
+             */
+            fileType: string;
+            /** Key */
+            key: string;
+            /** Url */
+            url: string;
+            /** Version */
+            version: number;
+            /** Changesurl */
+            changesUrl?: string | null;
+            previous?: components["schemas"]["OnlyOfficeHistoryPrevious"] | null;
+            /** Token */
+            token: string;
+        };
+        /** OnlyOfficeHistoryItem */
+        OnlyOfficeHistoryItem: {
+            /** Created */
+            created: string;
+            /** Key */
+            key: string;
+            user: components["schemas"]["OnlyOfficeHistoryUser"];
+            /** Version */
+            version: number;
+            /** Serverversion */
+            serverVersion?: string | null;
+            /** Changes */
+            changes?: {
+                [key: string]: unknown;
+            }[] | null;
+        };
+        /** OnlyOfficeHistoryListResponse */
+        OnlyOfficeHistoryListResponse: {
+            /** Currentversion */
+            currentVersion: number;
+            /** History */
+            history: components["schemas"]["OnlyOfficeHistoryItem"][];
+        };
+        /** OnlyOfficeHistoryPrevious */
+        OnlyOfficeHistoryPrevious: {
+            /**
+             * Filetype
+             * @default docx
+             */
+            fileType: string;
+            /** Key */
+            key: string;
+            /** Url */
+            url: string;
+        };
+        /** OnlyOfficeHistoryUser */
+        OnlyOfficeHistoryUser: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
         };
         /** PreflightFinding */
         PreflightFinding: {
@@ -4856,6 +4968,111 @@ export interface operations {
                     "application/json": {
                         [key: string]: number;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_onlyoffice_history_api_v1_submissions__submission_id__versions__version_id__onlyoffice_history_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Publication-ID"?: string | null;
+            };
+            path: {
+                submission_id: string;
+                version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OnlyOfficeHistoryListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_onlyoffice_history_data_api_v1_submissions__submission_id__versions__version_id__onlyoffice_history__rev__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Publication-ID"?: string | null;
+            };
+            path: {
+                submission_id: string;
+                version_id: string;
+                rev: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OnlyOfficeHistoryDataResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stream_onlyoffice_history_artifact_api_v1_submissions__submission_id__versions__version_id__onlyoffice_history__rev__artifact_get: {
+        parameters: {
+            query: {
+                kind?: "docx" | "changes";
+                sig: string;
+            };
+            header?: never;
+            path: {
+                submission_id: string;
+                version_id: string;
+                rev: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

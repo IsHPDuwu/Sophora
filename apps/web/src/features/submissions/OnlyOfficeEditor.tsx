@@ -1,9 +1,13 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { AlertTriangle, Eye, Loader2, RefreshCw } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { apiClient, extractErrorMessage } from "@/lib/api";
 
 interface DocEditorInstance {
   destroyEditor: () => void;
+  refreshHistory?: (data: Record<string, unknown>) => void;
+  setHistoryData?: (data: Record<string, unknown>) => void;
 }
 
 interface DocsAPIGlobal {
@@ -65,19 +69,25 @@ function resolveDocumentServerBase(configuredUrl: string): string {
 }
 
 interface OnlyOfficeEditorProps {
+  submissionId: string;
+  versionId: string;
   documentServerUrl: string;
   config: Record<string, unknown>;
   documentKey: string;
   onDirtyChange?: (isDirty: boolean) => void;
   onFallbackMsPreview?: () => void;
+  onHistoryClose?: () => Promise<unknown> | void;
 }
 
 export function OnlyOfficeEditor({
+  submissionId,
+  versionId,
   documentServerUrl,
   config,
   documentKey,
   onDirtyChange,
   onFallbackMsPreview,
+  onHistoryClose,
 }: OnlyOfficeEditorProps) {
   const rawId = useId();
   const containerId = `sophora-onlyoffice-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
@@ -85,12 +95,16 @@ export function OnlyOfficeEditor({
   const hostRef = useRef<HTMLDivElement | null>(null);
   const onDirtyRef = useRef(onDirtyChange);
   onDirtyRef.current = onDirtyChange;
+  const onHistoryCloseRef = useRef(onHistoryClose);
+  onHistoryCloseRef.current = onHistoryClose;
 
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
 
   const configJson = JSON.stringify(config);
+  const latestConfigJsonRef = useRef(configJson);
+  latestConfigJsonRef.current = configJson;
 
   useEffect(() => {
     let cancelled = false;
@@ -128,6 +142,69 @@ export function OnlyOfficeEditor({
             onDocumentStateChange: (ev: { data?: boolean }) => {
               if (!cancelled && onDirtyRef.current) {
                 onDirtyRef.current(Boolean(ev?.data));
+              }
+            },
+            onRequestHistory: async () => {
+              try {
+                const { data, error } = await apiClient.GET(
+                  "/api/v1/submissions/{submission_id}/versions/{version_id}/onlyoffice-history",
+                  {
+                    params: {
+                      path: { submission_id: submissionId, version_id: versionId },
+                    },
+                  }
+                );
+                if (cancelled) return;
+                if (error || !data) {
+                  toast.error(`加载版本历史失败：${extractErrorMessage(error)}`);
+                  return;
+                }
+                editorRef.current?.refreshHistory?.(data as unknown as Record<string, unknown>);
+              } catch (err) {
+                if (!cancelled) {
+                  toast.error(`加载版本历史失败：${extractErrorMessage(err)}`);
+                }
+              }
+            },
+            onRequestHistoryData: async (ev: { data?: number | string }) => {
+              const rev = Number(ev?.data);
+              if (!Number.isFinite(rev) || rev < 1) return;
+              try {
+                const { data, error } = await apiClient.GET(
+                  "/api/v1/submissions/{submission_id}/versions/{version_id}/onlyoffice-history/{rev}",
+                  {
+                    params: {
+                      path: { submission_id: submissionId, version_id: versionId, rev },
+                    },
+                  }
+                );
+                if (cancelled) return;
+                if (error || !data) {
+                  toast.error(`加载修订 v${rev} 差异失败：${extractErrorMessage(error)}`);
+                  return;
+                }
+                editorRef.current?.setHistoryData?.(data as unknown as Record<string, unknown>);
+              } catch (err) {
+                if (!cancelled) {
+                  toast.error(`加载修订 v${rev} 差异失败：${extractErrorMessage(err)}`);
+                }
+              }
+            },
+            onRequestHistoryClose: () => {
+              if (cancelled) return;
+              const beforeJson = latestConfigJsonRef.current;
+              if (onHistoryCloseRef.current) {
+                void Promise.resolve(onHistoryCloseRef.current())
+                  .then(() => {
+                    if (!cancelled && latestConfigJsonRef.current === beforeJson) {
+                      setRetryTick((t) => t + 1);
+                    }
+                  })
+                  .catch(() => {
+                    if (!cancelled) setRetryTick((t) => t + 1);
+                  });
+              } else {
+                setRetryTick((t) => t + 1);
               }
             },
             onError: (ev: { data?: { errorCode?: number; errorDescription?: string } | string }) => {
@@ -168,7 +245,7 @@ export function OnlyOfficeEditor({
         hostEl.innerHTML = "";
       }
     };
-  }, [containerId, documentServerUrl, documentKey, configJson, retryTick]);
+  }, [containerId, submissionId, versionId, documentServerUrl, documentKey, configJson, retryTick]);
 
   return (
     <div className="relative flex-1 min-h-0 w-full h-full rounded-xl border border-border bg-card overflow-hidden shadow-xs">

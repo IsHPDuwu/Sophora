@@ -1226,6 +1226,8 @@ export function SubmissionsPage() {
               </div>
             ) : (
               <OnlyOfficeEditor
+                submissionId={detail.id}
+                versionId={latestVersion.id}
                 documentServerUrl={onlyOfficeConfigQuery.data.document_server_url}
                 config={onlyOfficeConfigQuery.data.config}
                 documentKey={onlyOfficeConfigQuery.data.document_key}
@@ -1238,6 +1240,9 @@ export function SubmissionsPage() {
                   });
                 }}
                 onFallbackMsPreview={() => handleSwitchWordViewMode("ms")}
+                onHistoryClose={async () => {
+                  await onlyOfficeConfigQuery.refetch();
+                }}
               />
             )
           ) : (

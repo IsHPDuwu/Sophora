@@ -3,6 +3,7 @@ from app.models.exports import IssueExport
 from app.models.issues import Issue, IssueSlot, ProofreadAnnotation, SlotDelivery
 from app.models.preflight import PreflightProfile, PreflightRule
 from app.models.submissions import (
+    OnlyOfficeHistory,
     Submission,
     SubmissionComment,
     SubmissionInvite,
@@ -21,6 +22,7 @@ __all__ = [
     "Submission",
     "SubmissionVersion",
     "SubmissionComment",
+    "OnlyOfficeHistory",
     "Issue",
     "IssueSlot",
     "SlotDelivery",

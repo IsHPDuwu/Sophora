@@ -7,7 +7,7 @@ import logging
 import mimetypes
 import re
 import zipfile
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any, Literal
 from urllib.parse import quote
 from uuid import UUID, uuid4
@@ -26,6 +26,7 @@ from app.core.deps import PublicationContext, get_publication_context, require_p
 from app.core.security import generate_magic_token
 from app.core.storage import get_storage
 from app.models.submissions import (
+    OnlyOfficeHistory,
     Submission,
     SubmissionComment,
     SubmissionInvite,
@@ -40,6 +41,11 @@ from app.schemas.submissions import (
     InviteUpdateRequest,
     LockSubmissionRequest,
     OnlyOfficeConfigResponse,
+    OnlyOfficeHistoryDataResponse,
+    OnlyOfficeHistoryItem,
+    OnlyOfficeHistoryListResponse,
+    OnlyOfficeHistoryPrevious,
+    OnlyOfficeHistoryUser,
     PublicInviteInfoResponse,
     PublicSubmittedVersionInfo,
     StageDocxResponse,
@@ -1459,6 +1465,69 @@ async def get_annotated_docx(
     )
 
 
+_CN_TZ = timezone(timedelta(hours=8))
+
+
+def _format_onlyoffice_ts(dt: datetime | None) -> str:
+    base = dt or datetime.now(UTC)
+    if base.tzinfo is None:
+        base = base.replace(tzinfo=UTC)
+    return base.astimezone(_CN_TZ).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _build_onlyoffice_history_artifact_url(
+    submission_id: UUID,
+    version_id: UUID,
+    rev: int,
+    kind: Literal["docx", "changes"],
+) -> str:
+    settings = get_settings()
+    sig = jwt.encode(
+        {
+            "purpose": "onlyoffice_history_artifact",
+            "sub_id": str(submission_id),
+            "ver_id": str(version_id),
+            "rev": rev,
+            "kind": kind,
+            "exp": datetime.now(UTC) + timedelta(hours=2),
+        },
+        settings.onlyoffice_jwt_secret,
+        algorithm="HS256",
+    )
+    return (
+        f"{settings.app_url.rstrip('/')}/api/v1/submissions/{submission_id}/versions/{version_id}"
+        f"/onlyoffice-history/{rev}/artifact?kind={kind}&sig={quote(sig, safe='')}"
+    )
+
+
+async def _download_onlyoffice_asset(
+    client: httpx.AsyncClient,
+    raw_url: str,
+    settings: Any,
+) -> bytes | None:
+    if not raw_url:
+        return None
+    pub_prefix = settings.onlyoffice_public_url.rstrip("/")
+    int_prefix = settings.onlyoffice_internal_url.rstrip("/")
+    candidate_urls: list[str] = []
+    if raw_url.startswith(pub_prefix):
+        candidate_urls.append(int_prefix + raw_url[len(pub_prefix):])
+    else:
+        rewritten = re.sub(r"^https?://[^/]+/onlyoffice/", int_prefix + "/", raw_url, count=1)
+        if rewritten != raw_url:
+            candidate_urls.append(rewritten)
+    candidate_urls.append(raw_url)
+
+    for candidate in candidate_urls:
+        try:
+            resp = await client.get(candidate)
+            if resp.status_code == 200 and resp.content:
+                return resp.content
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed fetching OnlyOffice asset from %s: %s", candidate, exc)
+    return None
+
+
 @router.get(
     "/submissions/{submission_id}/versions/{version_id}/onlyoffice-config",
     response_model=OnlyOfficeConfigResponse,
@@ -1516,7 +1585,16 @@ async def get_onlyoffice_config(
     raw_etag = re.sub(r"[^A-Za-z0-9]", "", str(head.get("ETag") or ""))[:16]
     if not raw_etag:
         raw_etag = hashlib.md5(version.source_file_key.encode("utf-8")).hexdigest()[:12]
-    document_key = f"{version.id.hex[:12]}_{raw_etag}_{mode}"
+
+    latest_hist = (
+        await db.execute(
+            select(OnlyOfficeHistory)
+            .where(OnlyOfficeHistory.version_id == version.id)
+            .order_by(OnlyOfficeHistory.rev.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    document_key = latest_hist.document_key if latest_hist else f"{version.id.hex[:12]}_{raw_etag}"
 
     file_sig = jwt.encode(
         {
@@ -1711,28 +1789,24 @@ async def onlyoffice_save_callback(
         if not version.source_file_key or not version.source_file_key.lower().endswith(".docx"):
             return {"error": 0}
 
-        # Prefer fast internal loopback URL when OnlyOffice returns its public proxy prefix
-        pub_prefix = settings.onlyoffice_public_url.rstrip("/")
-        int_prefix = settings.onlyoffice_internal_url.rstrip("/")
-        candidate_urls: list[str] = []
-        if file_url.startswith(pub_prefix):
-            candidate_urls.append(int_prefix + file_url[len(pub_prefix):])
-        else:
-            rewritten = re.sub(r"^https?://[^/]+/onlyoffice/", int_prefix + "/", file_url, count=1)
-            if rewritten != file_url:
-                candidate_urls.append(rewritten)
-        candidate_urls.append(file_url)
+        callback_key = str(payload.get("key") or body.get("key") or "").strip()
+        changes_url = str(payload.get("changesurl") or body.get("changesurl") or "").strip()
+        raw_history = payload.get("history") or body.get("history")
+        server_version: str | None = None
+        changes_list: list[dict[str, Any]] | None = None
+        if isinstance(raw_history, dict):
+            sv = str(raw_history.get("serverVersion") or "").strip()
+            server_version = sv or None
+            if isinstance(raw_history.get("changes"), list):
+                changes_list = raw_history["changes"]
 
-        new_docx_bytes: bytes | None = None
         async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
-            for candidate in candidate_urls:
-                try:
-                    resp = await client.get(candidate)
-                    if resp.status_code == 200 and resp.content:
-                        new_docx_bytes = resp.content
-                        break
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("Failed fetching OnlyOffice saved file from %s: %s", candidate, exc)
+            new_docx_bytes = await _download_onlyoffice_asset(client, file_url, settings)
+            changes_zip_bytes = (
+                await _download_onlyoffice_asset(client, changes_url, settings)
+                if changes_url
+                else None
+            )
 
         if not new_docx_bytes:
             logger.error("Could not download saved .docx from OnlyOffice callback url=%s", file_url)
@@ -1745,6 +1819,124 @@ async def onlyoffice_save_callback(
             return {"error": 1}
 
         storage = get_storage()
+
+        # Persist OnlyOffice native Version History snapshots & changes.zip
+        existing_histories = (
+            await db.execute(
+                select(OnlyOfficeHistory)
+                .where(OnlyOfficeHistory.version_id == version.id)
+                .order_by(OnlyOfficeHistory.rev.asc())
+            )
+        ).scalars().all()
+        history_rows = list(existing_histories)
+
+        if not history_rows:
+            # Capture pre-edit original .docx as rev=1 baseline before overwriting source_file_key
+            try:
+                orig_bytes = storage.get_bytes(storage.bucket_drafts, version.source_file_key)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Failed reading baseline .docx before first save: %s", exc)
+                orig_bytes = None
+
+            if orig_bytes:
+                base_docx_key = f"submissions/{sub.id}/versions/{version.id}/history/1/snapshot.docx"
+                storage.put_bytes(
+                    bucket=storage.bucket_drafts,
+                    key=base_docx_key,
+                    data=orig_bytes,
+                    content_type=DOCX_CONTENT_TYPE,
+                )
+                base_author_id = f"author_{sub.id.hex[:8]}"
+                base_author_name = sub.author_name or "原作者"
+                if version.created_by:
+                    creator = await db.get(User, version.created_by)
+                    if creator:
+                        base_author_id = str(creator.id)
+                        base_author_name = creator.display_name or creator.username
+                orig_md5 = hashlib.md5(orig_bytes).hexdigest()[:16]
+                base_doc_key = callback_key or f"{version.id.hex[:12]}_{orig_md5}"
+                base_row = OnlyOfficeHistory(
+                    version_id=version.id,
+                    rev=1,
+                    previous_rev=None,
+                    document_key=base_doc_key,
+                    author_id=base_author_id,
+                    author_name=base_author_name,
+                    server_version=None,
+                    changes_json=None,
+                    docx_key=base_docx_key,
+                    changes_zip_key=None,
+                    created_at=version.created_at or datetime.now(UTC),
+                )
+                db.add(base_row)
+                history_rows.append(base_row)
+
+        next_rev = (history_rows[-1].rev + 1) if history_rows else 1
+        previous_rev: int | None = None
+        if history_rows:
+            matched = next(
+                (h.rev for h in reversed(history_rows) if callback_key and h.document_key == callback_key),
+                None,
+            )
+            previous_rev = matched if matched is not None else history_rows[-1].rev
+
+        # Resolve save author from history.changes[-1].user or callback users[0]
+        save_author_id = "editor"
+        save_author_name = "编辑部"
+        if changes_list:
+            last_change = changes_list[-1]
+            if isinstance(last_change, dict) and isinstance(last_change.get("user"), dict):
+                u_obj = last_change["user"]
+                save_author_id = str(u_obj.get("id") or save_author_id)
+                save_author_name = str(u_obj.get("name") or save_author_name)
+        else:
+            cb_users = payload.get("users") or body.get("users")
+            if isinstance(cb_users, list) and cb_users:
+                uid_str = str(cb_users[0])
+                save_author_id = uid_str
+                try:
+                    u_rec = await db.get(User, UUID(uid_str))
+                    if u_rec:
+                        save_author_name = u_rec.display_name or u_rec.username
+                except Exception:  # noqa: BLE001
+                    pass
+
+        snap_docx_key = f"submissions/{sub.id}/versions/{version.id}/history/{next_rev}/snapshot.docx"
+        storage.put_bytes(
+            bucket=storage.bucket_drafts,
+            key=snap_docx_key,
+            data=new_docx_bytes,
+            content_type=DOCX_CONTENT_TYPE,
+        )
+
+        snap_changes_key: str | None = None
+        if changes_zip_bytes:
+            snap_changes_key = f"submissions/{sub.id}/versions/{version.id}/history/{next_rev}/changes.zip"
+            storage.put_bytes(
+                bucket=storage.bucket_drafts,
+                key=snap_changes_key,
+                data=changes_zip_bytes,
+                content_type="application/zip",
+            )
+
+        new_md5 = hashlib.md5(new_docx_bytes).hexdigest()[:12]
+        new_doc_key = f"{version.id.hex[:12]}_r{next_rev}_{new_md5}"
+        db.add(
+            OnlyOfficeHistory(
+                version_id=version.id,
+                rev=next_rev,
+                previous_rev=previous_rev,
+                document_key=new_doc_key,
+                author_id=save_author_id,
+                author_name=save_author_name,
+                server_version=server_version,
+                changes_json=changes_list,
+                docx_key=snap_docx_key,
+                changes_zip_key=snap_changes_key,
+                created_at=datetime.now(UTC),
+            )
+        )
+
         storage.put_bytes(
             bucket=storage.bucket_drafts,
             key=version.source_file_key,
@@ -1762,12 +1954,278 @@ async def onlyoffice_save_callback(
 
         await db.commit()
         logger.info(
-            "OnlyOffice saved sub=%s v%s (status=%s, words=%s, bytes=%s)",
+            "OnlyOffice saved sub=%s v%s rev=%s (status=%s, changes=%s, words=%s, bytes=%s)",
             sub.id,
             version.version_num,
+            next_rev,
             cb_status,
+            bool(snap_changes_key),
             version.word_count,
             len(new_docx_bytes),
         )
 
     return {"error": 0}
+
+
+@router.get(
+    "/submissions/{submission_id}/versions/{version_id}/onlyoffice-history",
+    response_model=OnlyOfficeHistoryListResponse,
+    response_model_exclude_none=True,
+)
+async def get_onlyoffice_history(
+    submission_id: UUID,
+    version_id: UUID,
+    ctx: PublicationContext = Depends(get_publication_context),
+    db: AsyncSession = Depends(get_db),
+) -> OnlyOfficeHistoryListResponse:
+    sub = await db.get(Submission, submission_id)
+    if not sub or sub.publication_id != ctx.publication.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="稿件不存在")
+
+    version = await db.get(SubmissionVersion, version_id)
+    if not version or version.submission_id != sub.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本不存在")
+    if not version.source_file_key:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="当前版本无 Word 原稿")
+
+    rows = (
+        await db.execute(
+            select(OnlyOfficeHistory)
+            .where(OnlyOfficeHistory.version_id == version.id)
+            .order_by(OnlyOfficeHistory.rev.asc())
+        )
+    ).scalars().all()
+
+    if not rows:
+        storage = get_storage()
+        raw_etag = ""
+        try:
+            head = storage.head_object(storage.bucket_drafts, version.source_file_key)
+            raw_etag = re.sub(r"[^A-Za-z0-9]", "", str(head.get("ETag") or ""))[:16]
+        except Exception:  # noqa: BLE001
+            pass
+        if not raw_etag:
+            raw_etag = hashlib.md5(version.source_file_key.encode("utf-8")).hexdigest()[:12]
+        base_key = f"{version.id.hex[:12]}_{raw_etag}"
+
+        author_id = f"author_{sub.id.hex[:8]}"
+        author_name = sub.author_name or "原作者"
+        if version.created_by:
+            creator = await db.get(User, version.created_by)
+            if creator:
+                author_id = str(creator.id)
+                author_name = creator.display_name or creator.username
+
+        return OnlyOfficeHistoryListResponse(
+            currentVersion=1,
+            history=[
+                OnlyOfficeHistoryItem(
+                    created=_format_onlyoffice_ts(version.created_at),
+                    key=base_key,
+                    user=OnlyOfficeHistoryUser(id=author_id, name=author_name),
+                    version=1,
+                )
+            ],
+        )
+
+    items: list[OnlyOfficeHistoryItem] = []
+    for row in rows:
+        items.append(
+            OnlyOfficeHistoryItem(
+                created=_format_onlyoffice_ts(row.created_at),
+                key=row.document_key,
+                user=OnlyOfficeHistoryUser(
+                    id=row.author_id or "editor",
+                    name=row.author_name or "编辑部",
+                ),
+                version=row.rev,
+                serverVersion=row.server_version,
+                changes=row.changes_json if row.changes_json else None,
+            )
+        )
+
+    return OnlyOfficeHistoryListResponse(
+        currentVersion=rows[-1].rev,
+        history=items,
+    )
+
+
+@router.get(
+    "/submissions/{submission_id}/versions/{version_id}/onlyoffice-history/{rev}",
+    response_model=OnlyOfficeHistoryDataResponse,
+    response_model_exclude_none=True,
+)
+async def get_onlyoffice_history_data(
+    submission_id: UUID,
+    version_id: UUID,
+    rev: int,
+    ctx: PublicationContext = Depends(get_publication_context),
+    db: AsyncSession = Depends(get_db),
+) -> OnlyOfficeHistoryDataResponse:
+    sub = await db.get(Submission, submission_id)
+    if not sub or sub.publication_id != ctx.publication.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="稿件不存在")
+
+    version = await db.get(SubmissionVersion, version_id)
+    if not version or version.submission_id != sub.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本不存在")
+    if not version.source_file_key:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="当前版本无 Word 原稿")
+
+    file_type = "doc" if version.source_file_key.lower().endswith(".doc") else "docx"
+    settings = get_settings()
+
+    rows = (
+        await db.execute(
+            select(OnlyOfficeHistory)
+            .where(OnlyOfficeHistory.version_id == version.id)
+            .order_by(OnlyOfficeHistory.rev.asc())
+        )
+    ).scalars().all()
+
+    if not rows:
+        if rev != 1:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="历史修订不存在")
+        storage = get_storage()
+        raw_etag = ""
+        try:
+            head = storage.head_object(storage.bucket_drafts, version.source_file_key)
+            raw_etag = re.sub(r"[^A-Za-z0-9]", "", str(head.get("ETag") or ""))[:16]
+        except Exception:  # noqa: BLE001
+            pass
+        if not raw_etag:
+            raw_etag = hashlib.md5(version.source_file_key.encode("utf-8")).hexdigest()[:12]
+        base_key = f"{version.id.hex[:12]}_{raw_etag}"
+        url = _build_onlyoffice_history_artifact_url(sub.id, version.id, 1, "docx")
+        sign_payload: dict[str, Any] = {
+            "fileType": file_type,
+            "key": base_key,
+            "url": url,
+            "version": 1,
+        }
+        token = jwt.encode(sign_payload, settings.onlyoffice_jwt_secret, algorithm="HS256")
+        return OnlyOfficeHistoryDataResponse(**sign_payload, token=token)
+
+    by_rev = {r.rev: r for r in rows}
+    target = by_rev.get(rev)
+    if not target:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="历史修订不存在")
+
+    doc_url = _build_onlyoffice_history_artifact_url(sub.id, version.id, target.rev, "docx")
+    sign_payload = {
+        "fileType": file_type,
+        "key": target.document_key,
+        "url": doc_url,
+        "version": target.rev,
+    }
+
+    prev_rev_num = target.previous_rev if target.previous_rev is not None else (target.rev - 1)
+    prev_row = by_rev.get(prev_rev_num) if prev_rev_num >= 1 else None
+    if target.changes_zip_key and prev_row:
+        prev_url = _build_onlyoffice_history_artifact_url(sub.id, version.id, prev_row.rev, "docx")
+        changes_url = _build_onlyoffice_history_artifact_url(sub.id, version.id, target.rev, "changes")
+        sign_payload["changesUrl"] = changes_url
+        sign_payload["previous"] = {
+            "fileType": file_type,
+            "key": prev_row.document_key,
+            "url": prev_url,
+        }
+
+    token = jwt.encode(sign_payload, settings.onlyoffice_jwt_secret, algorithm="HS256")
+    return OnlyOfficeHistoryDataResponse(
+        fileType=sign_payload["fileType"],
+        key=sign_payload["key"],
+        url=sign_payload["url"],
+        version=sign_payload["version"],
+        changesUrl=sign_payload.get("changesUrl"),
+        previous=(
+            OnlyOfficeHistoryPrevious(**sign_payload["previous"])
+            if "previous" in sign_payload
+            else None
+        ),
+        token=token,
+    )
+
+
+@router.get("/submissions/{submission_id}/versions/{version_id}/onlyoffice-history/{rev}/artifact")
+async def stream_onlyoffice_history_artifact(
+    submission_id: UUID,
+    version_id: UUID,
+    rev: int,
+    request: Request,
+    kind: Literal["docx", "changes"] = Query(default="docx"),
+    sig: str = Query(...),
+    db: AsyncSession = Depends(get_db),
+) -> StreamingResponse:
+    settings = get_settings()
+    try:
+        sig_payload = jwt.decode(sig, settings.onlyoffice_jwt_secret, algorithms=["HS256"])
+    except jwt.PyJWTError:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="Invalid or expired artifact signature"
+        ) from None
+
+    if (
+        sig_payload.get("purpose") != "onlyoffice_history_artifact"
+        or sig_payload.get("sub_id") != str(submission_id)
+        or sig_payload.get("ver_id") != str(version_id)
+        or int(sig_payload.get("rev", -1)) != rev
+        or sig_payload.get("kind") != kind
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Artifact signature scope mismatch")
+
+    auth_header = request.headers.get("Authorization") or ""
+    if auth_header.lower().startswith("bearer "):
+        outbox_token = auth_header[7:].strip()
+        try:
+            jwt.decode(outbox_token, settings.onlyoffice_jwt_secret, algorithms=["HS256"])
+        except jwt.PyJWTError:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail="Invalid OnlyOffice outbox JWT"
+            ) from None
+
+    sub = await db.get(Submission, submission_id)
+    version = await db.get(SubmissionVersion, version_id)
+    if not sub or not version or version.submission_id != sub.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="稿件版本不存在")
+
+    hist_row = (
+        await db.execute(
+            select(OnlyOfficeHistory).where(
+                OnlyOfficeHistory.version_id == version.id,
+                OnlyOfficeHistory.rev == rev,
+            )
+        )
+    ).scalar_one_or_none()
+
+    storage = get_storage()
+    if kind == "changes":
+        if not hist_row or not hist_row.changes_zip_key:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="变更包 changes.zip 不存在")
+        object_key = hist_row.changes_zip_key
+        ctype = "application/zip"
+        filename = f"changes_r{rev}.zip"
+    else:
+        if hist_row:
+            object_key = hist_row.docx_key
+        elif rev == 1 and version.source_file_key:
+            object_key = version.source_file_key
+        else:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="历史快照文件不存在")
+        is_doc = object_key.lower().endswith(".doc")
+        ctype = "application/msword" if is_doc else DOCX_CONTENT_TYPE
+        filename = f"snapshot_r{rev}.{'doc' if is_doc else 'docx'}"
+
+    if not storage.object_exists(storage.bucket_drafts, object_key):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="对象存储中未找到该历史文件")
+
+    raw_bytes = storage.get_bytes(storage.bucket_drafts, object_key)
+    return StreamingResponse(
+        io.BytesIO(raw_bytes),
+        media_type=ctype,
+        headers={
+            "Content-Disposition": f'inline; filename="{filename}"',
+            "Content-Length": str(len(raw_bytes)),
+            "Cache-Control": "no-store",
+        },
+    )
