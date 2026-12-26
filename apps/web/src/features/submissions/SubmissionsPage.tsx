@@ -178,6 +178,7 @@ export function SubmissionsPage() {
   const [previewLoading, setPreviewLoading] = useState(false);
   const [annotatedIframeLoading, setAnnotatedIframeLoading] = useState(false);
   const [downloadingSource, setDownloadingSource] = useState(false);
+  const [downloadingAnnotated, setDownloadingAnnotated] = useState(false);
   const [downloadingAttachmentsZip, setDownloadingAttachmentsZip] = useState(false);
   const [expandedPreflightGroups, setExpandedPreflightGroups] = useState<Record<string, boolean>>(
     {}
@@ -824,6 +825,25 @@ export function SubmissionsPage() {
     }
   };
 
+  const handleDownloadAnnotatedDocx = async (subId: string, versionId: string) => {
+    setDownloadingAnnotated(true);
+    try {
+      const { data, error } = await apiClient.GET(
+        "/api/v1/submissions/{submission_id}/versions/{version_id}/annotated-docx",
+        {
+          params: { path: { submission_id: subId, version_id: versionId } },
+        }
+      );
+      if (error || !data) {
+        toast.error(extractErrorMessage(error));
+        return;
+      }
+      window.open(data.download_url, "_blank", "noopener,noreferrer");
+    } finally {
+      setDownloadingAnnotated(false);
+    }
+  };
+
   const handleDownloadAttachmentsZip = async (subId: string, versionId: string) => {
     setDownloadingAttachmentsZip(true);
     try {
@@ -943,14 +963,32 @@ export function SubmissionsPage() {
               variant="outline"
               disabled={!hasWordSource || downloadingSource}
               onClick={() => handleDownloadSourceDocx(detail.id, latestVersion.id)}
-              title={hasWordSource ? "下载原始 Word 文稿" : "当前版本无 Word 原稿"}
+              title={hasWordSource ? "下载作者原始 Word 文稿" : "当前版本无 Word 原稿"}
             >
               {downloadingSource ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
                 <FileDown className="h-3.5 w-3.5" />
               )}{" "}
-              下载 DOCX
+              下载原稿 DOCX
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!isDocxSource || downloadingAnnotated}
+              onClick={() => handleDownloadAnnotatedDocx(detail.id, latestVersion.id)}
+              title={
+                isDocxSource
+                  ? `下载注入 ${latestComments.length} 条原生 Word 批注的修订版 DOCX`
+                  : "当前版本无 .docx 原稿"
+              }
+            >
+              {downloadingAnnotated ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <MessageSquareText className="h-3.5 w-3.5" />
+              )}{" "}
+              下载带批注 DOCX
             </Button>
             {isEditor && (
               <Button
@@ -984,14 +1022,32 @@ export function SubmissionsPage() {
               variant="outline"
               disabled={!hasWordSource || downloadingSource}
               onClick={() => handleDownloadSourceDocx(detail.id, latestVersion.id)}
-              title={hasWordSource ? "下载原始 Word 文稿" : "当前版本无 Word 原稿"}
+              title={hasWordSource ? "下载作者原始 Word 文稿" : "当前版本无 Word 原稿"}
             >
               {downloadingSource ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
                 <FileDown className="h-3.5 w-3.5" />
               )}{" "}
-              下载 DOCX
+              下载原稿 DOCX
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!isDocxSource || downloadingAnnotated}
+              onClick={() => handleDownloadAnnotatedDocx(detail.id, latestVersion.id)}
+              title={
+                isDocxSource
+                  ? `下载注入 ${latestComments.length} 条原生 Word 批注的修订版 DOCX`
+                  : "当前版本无 .docx 原稿"
+              }
+            >
+              {downloadingAnnotated ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <MessageSquareText className="h-3.5 w-3.5" />
+              )}{" "}
+              下载带批注 DOCX
             </Button>
             {isEditor && detail.status === "submitted" && (
               <Button
@@ -1209,30 +1265,12 @@ export function SubmissionsPage() {
           )}
 
           {canvasTab === "annotated" && isDocxSource && (
-            <div className="flex items-center gap-2 flex-wrap">
-              {annotatedDocxQuery.data && (
-                <span className="text-xs text-muted-foreground tabular-nums">
-                  已注入 {annotatedDocxQuery.data.comments_count} 条 Word 原生批注
-                </span>
-              )}
-              <Button
-                size="sm"
-                variant="outline"
-                className="h-8 text-xs"
-                disabled={!annotatedDocxQuery.data?.download_url || annotatedDocxQuery.isFetching}
-                onClick={() => {
-                  const dl = annotatedDocxQuery.data?.download_url;
-                  if (dl) window.open(dl, "_blank", "noopener,noreferrer");
-                }}
-              >
-                {annotatedDocxQuery.isFetching ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <FileDown className="h-3.5 w-3.5" />
-                )}{" "}
-                下载带批注 DOCX
-              </Button>
-            </div>
+            <span className="text-xs text-muted-foreground tabular-nums">
+              Microsoft Office Online 带批注预览
+              {annotatedDocxQuery.data
+                ? `（已注入 ${annotatedDocxQuery.data.comments_count} 条批注）`
+                : ""}
+            </span>
           )}
 
           {canvasTab === "diff" && detailVersions.length > 1 && (
