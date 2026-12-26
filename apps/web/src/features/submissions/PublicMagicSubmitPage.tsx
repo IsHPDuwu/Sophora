@@ -8,7 +8,9 @@ import {
   CheckCircle2,
   Circle,
   ExternalLink,
+  Eye,
   FileCheck2,
+  FilePenLine,
   FileText,
   FileUp,
   History,
@@ -27,9 +29,18 @@ import {
 import { toast } from "sonner";
 import { apiClient, apiUploadForm, extractErrorMessage, type Schemas } from "@/lib/api";
 import { cn, formatBytes, formatDateTime } from "@/lib/utils";
+import { useAppStore } from "@/stores/appStore";
+import { OnlyOfficeEditor } from "@/features/submissions/OnlyOfficeEditor";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input, Label } from "@/components/ui/input";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 
 interface LocalImageItem {
   id: string;
@@ -55,6 +66,7 @@ function readImageDimensions(url: string): Promise<{ width: number; height: numb
 
 export function PublicMagicSubmitPage() {
   const { token } = useParams<{ token: string }>();
+  const { resolvedTheme } = useAppStore();
 
   // Basic manuscript metadata
   const [title, setTitle] = useState("");
@@ -69,6 +81,12 @@ export function PublicMagicSubmitPage() {
   const [docxDragging, setDocxDragging] = useState(false);
   const [stagedDocx, setStagedDocx] = useState<Schemas["StageDocxResponse"] | null>(null);
   const [iframeLoading, setIframeLoading] = useState(false);
+
+  // Author OnlyOffice state (online revision & read-only review viewing)
+  const [authorViewerMode, setAuthorViewerMode] = useState<"onlyoffice" | "ms">("onlyoffice");
+  const [authorDirty, setAuthorDirty] = useState(false);
+  const [finishRevisionOpen, setFinishRevisionOpen] = useState(false);
+  const [revisionSummaryNote, setRevisionSummaryNote] = useState("");
 
   // Newly picked local HD images gallery
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -107,8 +125,91 @@ export function PublicMagicSubmitPage() {
   const revisionNotes = invite?.existing_revision_notes ?? [];
   const submittedAttachments = latestVersion?.attachments_meta ?? [];
   const isLocked = invite?.existing_status === "text_locked";
+  const isRevisionNeeded = invite?.existing_status === "revision_needed";
+  const isInReview =
+    invite?.existing_status === "submitted" || invite?.existing_status === "under_review";
   const isExhausted = Boolean(invite && invite.remaining_uses <= 0);
-  const isReadOnly = isLocked || isExhausted;
+  // Once submitted, author editing is strictly unlocked only in "revision_needed" status;
+  // in初审/复审/终审定稿 states the portal switches to read-only viewing.
+  const isReadOnly = hasSubmitted
+    ? !isRevisionNeeded
+    : isLocked || isExhausted;
+  const canOnlineRevise = Boolean(
+    hasSubmitted && isRevisionNeeded && latestVersion?.source_file_url && !stagedDocx
+  );
+  const useOnlyOfficeViewer = Boolean(
+    hasSubmitted && latestVersion?.source_file_url && !stagedDocx && authorViewerMode === "onlyoffice"
+  );
+
+  const publicOnlyOfficeQuery = useQuery({
+    queryKey: [
+      "public-onlyoffice-config",
+      token,
+      currentVerNum,
+      invite?.existing_status ?? "",
+      resolvedTheme,
+    ],
+    enabled: Boolean(token && useOnlyOfficeViewer),
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    retry: false,
+    queryFn: async () => {
+      const { data, error } = await apiClient.GET("/api/v1/public/submit/{token}/onlyoffice-config", {
+        params: {
+          path: { token: token! },
+          query: { theme: resolvedTheme },
+        },
+      });
+      if (error || !data) throw new Error(extractErrorMessage(error, "加载在线文档配置失败"));
+      return data;
+    },
+  });
+
+  const finishRevisionMutation = useMutation({
+    mutationFn: async () => {
+      if (!token) throw new Error("约稿凭证缺失");
+      const { data, error } = await apiClient.POST("/api/v1/public/submit/{token}/finish-revision", {
+        params: { path: { token } },
+        body: {
+          editor_notes: revisionSummaryNote.trim() || notes.trim() || null,
+        },
+      });
+      if (error || !data) throw new Error(extractErrorMessage(error, "提交退修失败"));
+      return data;
+    },
+    onSuccess: async () => {
+      setFinishRevisionOpen(false);
+      setRevisionSummaryNote("");
+      setNotes("");
+      setAuthorDirty(false);
+      await inviteQuery.refetch();
+      toast.success("已提交，等待编辑复审");
+    },
+    onError: (err) => toast.error(extractErrorMessage(err, "提交退修失败")),
+  });
+
+  const handleAuthorSwitchViewerMode = async (mode: "onlyoffice" | "ms") => {
+    if (mode === "ms" && authorViewerMode === "onlyoffice" && token) {
+      if (authorDirty && canOnlineRevise) {
+        const toastId = toast.loading("正在同步您的最新修订后再切换 MS 预览...");
+        try {
+          await apiClient.POST("/api/v1/public/submit/{token}/onlyoffice-forcesave", {
+            params: { path: { token } },
+          });
+          setAuthorDirty(false);
+        } catch {
+          // non-blocking fallback
+        } finally {
+          toast.dismiss(toastId);
+        }
+      }
+      await inviteQuery.refetch();
+      setAuthorViewerMode("ms");
+      return;
+    }
+    setAuthorViewerMode(mode);
+  };
 
   // Prefill & re-sync basic metadata on initial mount or after a new version is persisted
   useEffect(() => {
@@ -340,15 +441,19 @@ export function PublicMagicSubmitPage() {
             </div>
             {isLocked ? (
               <Badge variant="secondary" className="shrink-0 text-xs">
-                <Lock className="h-3 w-3 mr-1" /> 已定稿 v{currentVerNum}
+                <Lock className="h-3 w-3 mr-1" /> 已定稿 v{currentVerNum} · 只读
               </Badge>
-            ) : invite.existing_status === "revision_needed" ? (
+            ) : isRevisionNeeded ? (
               <Badge variant="warning" className="shrink-0 text-xs">
-                退修重传 · 已提交 v{currentVerNum}
+                退修中 · 可在线编辑 v{currentVerNum}
+              </Badge>
+            ) : invite.existing_status === "under_review" ? (
+              <Badge variant="secondary" className="shrink-0 text-xs">
+                <Lock className="h-3 w-3 mr-1" /> 编辑复审中 · 只读 v{currentVerNum}
               </Badge>
             ) : hasSubmitted ? (
               <Badge variant="success" className="shrink-0 text-xs">
-                已提交 v{currentVerNum}
+                <Lock className="h-3 w-3 mr-1" /> 待初审 · 只读 v{currentVerNum}
               </Badge>
             ) : (
               <Badge variant="success" className="shrink-0 text-xs">
@@ -360,16 +465,53 @@ export function PublicMagicSubmitPage() {
           <div className="text-sm text-muted-foreground truncate">外部作者免登交稿工作台</div>
         )}
 
-        {/* Right: Remaining Uses & Expiry */}
+        {/* Right: Finish Revision CTA (when revision_needed) or Quota & Expiry */}
         {invite ? (
-          <div className="hidden md:flex items-center gap-3 text-xs text-muted-foreground tabular-nums shrink-0">
-            <span className="inline-flex items-center gap-1 rounded-full bg-secondary/75 px-2.5 py-0.5 text-foreground font-medium">
-              剩余 {invite.remaining_uses} 次
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <CalendarClock className="h-3.5 w-3.5 opacity-75" />
-              有效期至 {formatDateTime(invite.expires_at)}
-            </span>
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            {canOnlineRevise ? (
+              <>
+                <span className="hidden lg:inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                  {authorDirty ? (
+                    <>
+                      <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse" />
+                      有未保存修改（自动同步中）
+                    </>
+                  ) : (
+                    <>
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                      已同步
+                    </>
+                  )}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-8 bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs font-medium"
+                  disabled={finishRevisionMutation.isPending}
+                  onClick={() => {
+                    setRevisionSummaryNote(notes);
+                    setFinishRevisionOpen(true);
+                  }}
+                >
+                  {finishRevisionMutation.isPending ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Send className="h-3.5 w-3.5" />
+                  )}
+                  确认完成退修并提交
+                </Button>
+              </>
+            ) : (
+              <div className="hidden md:flex items-center gap-3 text-xs text-muted-foreground tabular-nums">
+                <span className="inline-flex items-center gap-1 rounded-full bg-secondary/75 px-2.5 py-0.5 text-foreground font-medium">
+                  剩余 {invite.remaining_uses} 次
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <CalendarClock className="h-3.5 w-3.5 opacity-75" />
+                  有效期至 {formatDateTime(invite.expires_at)}
+                </span>
+              </div>
+            )}
           </div>
         ) : (
           <div className="w-6 shrink-0" />
@@ -470,11 +612,11 @@ export function PublicMagicSubmitPage() {
               )}
 
               {/* Revision Feedback Highlight */}
-              {invite.existing_status === "revision_needed" && (
+              {isRevisionNeeded && (
                 <div className="rounded-lg border border-amber-300 bg-amber-50/90 text-amber-950 dark:border-amber-800/80 dark:bg-amber-950/40 dark:text-amber-200 p-3 space-y-2 text-xs leading-relaxed">
                   <div className="flex items-center gap-1.5 font-semibold">
                     <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                    <span>编辑部退修说明（上传后将更新为 v{nextVersionNum}）</span>
+                    <span>编辑部退修说明（可直接在线修订，提交后生成 v{nextVersionNum}）</span>
                   </div>
                   {revisionNotes.length > 0 ? (
                     <ul className="space-y-1 pl-4 list-disc">
@@ -484,19 +626,22 @@ export function PublicMagicSubmitPage() {
                     </ul>
                   ) : (
                     <p className="opacity-90">
-                      请根据编辑部反馈修订 <code className="font-mono">.docx</code>{" "}
-                      原稿，点击右侧「上传新版本 / 替换 .docx」并提交为{" "}
-                      <span className="font-mono font-semibold">v{nextVersionNum}</span>。
+                      请直接在右侧 <strong>OnlyOffice 在线文档</strong>中按编辑批注修订（已自动开启修订追踪），修改完成后点击顶部「<strong>确认完成退修并提交</strong>」生成{" "}
+                      <span className="font-mono font-semibold">v{nextVersionNum}</span>；也可点击「上传新版本 / 替换 .docx」整份重传。
                     </p>
                   )}
                 </div>
               )}
 
-              {/* Locked Read-only Banner */}
-              {isLocked && (
+              {/* Review / Locked Read-only Banner */}
+              {(isLocked || isInReview) && hasSubmitted && (
                 <div className="rounded-lg border border-border bg-secondary/60 p-3 text-xs text-muted-foreground flex items-start gap-2">
                   <Lock className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-                  <span>该稿件已终审锁定定稿并进入排版流程，当前页面仅供查阅已提交版本。</span>
+                  <span>
+                    {isLocked
+                      ? "该稿件已终审锁定定稿并进入排版流程，当前页面仅供查阅已提交版本。"
+                      : "稿件当前处于编辑审校阶段（只读模式），您可在右侧在线查看原稿排版、修订痕迹与编辑批注；如需修改将由编辑部发起退修解锁。"}
+                  </span>
                 </div>
               )}
             </section>
@@ -707,20 +852,58 @@ export function PublicMagicSubmitPage() {
                   )}
                 </section>
 
-                {/* Section 2: .docx Upload & Persistent Microsoft Office Online Preview */}
+                {/* Section 2: .docx Upload & Online OnlyOffice / MS Preview */}
                 <section className="rounded-xl border border-border bg-card p-4 sm:p-5 space-y-3.5 shadow-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm font-semibold flex items-center gap-1.5">
-                      <FileCheck2 className="h-4 w-4 text-primary shrink-0" />
-                      Word 原稿与微软在线预览（仅限 .docx）*
+                      {useOnlyOfficeViewer && canOnlineRevise ? (
+                        <FilePenLine className="h-4 w-4 text-primary shrink-0" />
+                      ) : (
+                        <FileCheck2 className="h-4 w-4 text-primary shrink-0" />
+                      )}
+                      {hasSubmitted && !stagedDocx
+                        ? canOnlineRevise
+                          ? "Word 原稿在线退修工作台（已开启修订追踪）"
+                          : "Word 原稿在线查阅（只读模式）"
+                        : "Word 原稿与在线预览（仅限 .docx）*"}
                     </h3>
-                    <span className="text-xs text-muted-foreground">
-                      {stagedDocx
-                        ? `正在预览待提交的 v${nextVersionNum} 原稿`
-                        : isPreviewingSubmitted
-                          ? `正在预览已提交的 v${currentVerNum} 原稿`
-                          : "选中后自动暂存并生成微软在线预览"}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      {hasSubmitted && latestVersion?.source_file_url && !stagedDocx && (
+                        <div className="inline-flex items-center rounded-lg border border-border bg-secondary/50 p-0.5 gap-0.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleAuthorSwitchViewerMode("onlyoffice")}
+                            className={cn(
+                              "rounded-md px-2 py-0.5 text-xs font-medium cursor-pointer transition-colors",
+                              authorViewerMode === "onlyoffice"
+                                ? "bg-primary text-primary-foreground shadow-xs"
+                                : "text-muted-foreground hover:text-foreground"
+                            )}
+                          >
+                            {canOnlineRevise ? "OnlyOffice 编辑" : "OnlyOffice 查看"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleAuthorSwitchViewerMode("ms")}
+                            className={cn(
+                              "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium cursor-pointer transition-colors",
+                              authorViewerMode === "ms"
+                                ? "bg-primary text-primary-foreground shadow-xs"
+                                : "text-muted-foreground hover:text-foreground"
+                            )}
+                          >
+                            <Eye className="h-3 w-3" /> MS 预览
+                          </button>
+                        </div>
+                      )}
+                      {!hasSubmitted && (
+                        <span className="text-xs text-muted-foreground">
+                          {stagedDocx
+                            ? `正在预览待提交的 v${nextVersionNum} 原稿`
+                            : "选中后自动暂存并生成在线预览"}
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   <input
@@ -916,8 +1099,63 @@ export function PublicMagicSubmitPage() {
                         )}
                       </div>
 
-                      {/* Embedded Microsoft Office Online Viewer */}
-                      {officePreviewUrl && (
+                      {/* Online Viewer: OnlyOffice Docs (for submitted / revision_needed) or MS Preview (staged / fallback) */}
+                      {useOnlyOfficeViewer ? (
+                        <div className="flex flex-col min-h-[600px] h-[68vh]">
+                          {publicOnlyOfficeQuery.isPending ? (
+                            <div className="flex-1 flex flex-col items-center justify-center gap-3 rounded-xl border border-border bg-card p-6 text-center">
+                              <Loader2 className="h-7 w-7 animate-spin text-primary" />
+                              <div className="text-sm font-medium">
+                                正在连接 OnlyOffice 在线文档服务...
+                              </div>
+                            </div>
+                          ) : publicOnlyOfficeQuery.isError ? (
+                            <div className="flex-1 flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border bg-card/60 p-6 text-center">
+                              <AlertTriangle className="h-8 w-8 text-destructive" />
+                              <div className="text-sm font-medium text-destructive">
+                                加载 OnlyOffice 文档失败：
+                                {extractErrorMessage(publicOnlyOfficeQuery.error)}
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => publicOnlyOfficeQuery.refetch()}
+                                >
+                                  <RefreshCw className="h-3.5 w-3.5" /> 重试
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  onClick={() => setAuthorViewerMode("ms")}
+                                >
+                                  <Eye className="h-3.5 w-3.5" /> 切换至 MS 预览
+                                </Button>
+                              </div>
+                            </div>
+                          ) : (
+                            <OnlyOfficeEditor
+                              enableHistory={false}
+                              documentServerUrl={publicOnlyOfficeQuery.data.document_server_url}
+                              config={publicOnlyOfficeQuery.data.config}
+                              documentKey={publicOnlyOfficeQuery.data.document_key}
+                              loadingTitle={
+                                canOnlineRevise
+                                  ? "正在打开 OnlyOffice 在线退修工作台..."
+                                  : "正在打开 OnlyOffice 只读审阅视图..."
+                              }
+                              loadingSubtitle={
+                                canOnlineRevise
+                                  ? "已自动开启修订追踪与批注功能，修改会自动保存；完成后请点击顶部「确认完成退修并提交」"
+                                  : "当前为只读模式，您可完整查看排版效果、修订痕迹与编辑批注气泡"
+                              }
+                              onDirtyChange={setAuthorDirty}
+                              onFallbackMsPreview={() => setAuthorViewerMode("ms")}
+                            />
+                          )}
+                        </div>
+                      ) : officePreviewUrl ? (
                         <div className="relative flex flex-col rounded-xl border border-border bg-card overflow-hidden min-h-[540px] h-[62vh]">
                           {(iframeLoading || stageDocxMutation.isPending) && (
                             <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 bg-card/95 backdrop-blur-xs p-6 text-center">
@@ -946,7 +1184,7 @@ export function PublicMagicSubmitPage() {
                             onLoad={() => setIframeLoading(false)}
                           />
                         </div>
-                      )}
+                      ) : null}
                     </div>
                   )}
                 </section>
@@ -1176,24 +1414,31 @@ export function PublicMagicSubmitPage() {
                     {isLocked ? (
                       <>
                         <Badge variant="secondary" className="text-xs">
-                          已提交 v{currentVerNum}
+                          已定稿 v{currentVerNum}
                         </Badge>
-                        <span>该稿件已终审锁定定稿，当前仅供查看已提交原稿</span>
+                        <span>该稿件已终审锁定定稿，当前仅供只读查看已提交原稿</span>
                       </>
-                    ) : isExhausted ? (
+                    ) : isInReview && hasSubmitted ? (
+                      <>
+                        <Badge variant="secondary" className="text-xs">
+                          已提交 v{currentVerNum} · 只读
+                        </Badge>
+                        <span>稿件正在编辑部审校中，可查看编辑批注与修订痕迹，等待退修或终审通知</span>
+                      </>
+                    ) : isExhausted && !isRevisionNeeded ? (
                       <>
                         <Badge variant="secondary" className="text-xs">
                           已提交 v{currentVerNum}
                         </Badge>
                         <span>本链接提交次数已用完，当前仅供回看已提交原稿</span>
                       </>
-                    ) : hasSubmitted && !stagedDocx ? (
+                    ) : canOnlineRevise ? (
                       <>
-                        <Badge variant="success" className="text-xs">
-                          已提交 v{currentVerNum}
+                        <Badge variant="warning" className="text-xs">
+                          退修中 v{currentVerNum}
                         </Badge>
                         <span>
-                          可随时点击「上传新版本 / 替换 .docx」提交为 v{nextVersionNum}
+                          在线修订完毕后请点击「确认完成退修并提交」生成 v{nextVersionNum} 并提交编辑复审
                         </span>
                       </>
                     ) : !hasTitle ? (
@@ -1213,37 +1458,60 @@ export function PublicMagicSubmitPage() {
 
                   {!isReadOnly && (
                     <div className="flex items-center gap-2 shrink-0">
-                      {hasSubmitted && !stagedDocx && (
+                      {canOnlineRevise ? (
+                        <>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="lg"
+                            disabled={stageDocxMutation.isPending}
+                            onClick={() => docxInputRef.current?.click()}
+                          >
+                            <RefreshCw className="h-4 w-4" /> 上传本地新 .docx
+                          </Button>
+                          <Button
+                            type="button"
+                            size="lg"
+                            className="min-w-44 bg-emerald-600 hover:bg-emerald-700 text-white"
+                            disabled={finishRevisionMutation.isPending}
+                            onClick={() => {
+                              setRevisionSummaryNote(notes);
+                              setFinishRevisionOpen(true);
+                            }}
+                          >
+                            {finishRevisionMutation.isPending ? (
+                              <>
+                                <Loader2 className="h-4 w-4 animate-spin" /> 正在同步并提交...
+                              </>
+                            ) : (
+                              <>
+                                <Send className="h-4 w-4" /> 确认完成退修并提交
+                              </>
+                            )}
+                          </Button>
+                        </>
+                      ) : (
                         <Button
-                          type="button"
-                          variant="outline"
+                          type="submit"
                           size="lg"
-                          disabled={stageDocxMutation.isPending}
-                          onClick={() => docxInputRef.current?.click()}
+                          className="min-w-40"
+                          disabled={!canSubmit}
                         >
-                          <RefreshCw className="h-4 w-4" /> 上传新版本 / 替换 .docx
+                          {submitMutation.isPending ? (
+                            <>
+                              <Loader2 className="h-4 w-4 animate-spin" /> 正在提交并体检...
+                            </>
+                          ) : hasSubmitted ? (
+                            <>
+                              <FileUp className="h-4 w-4" /> 提交为 v{nextVersionNum}
+                            </>
+                          ) : (
+                            <>
+                              <Send className="h-4 w-4" /> 提交文稿与原图
+                            </>
+                          )}
                         </Button>
                       )}
-                      <Button
-                        type="submit"
-                        size="lg"
-                        className="min-w-40"
-                        disabled={!canSubmit}
-                      >
-                        {submitMutation.isPending ? (
-                          <>
-                            <Loader2 className="h-4 w-4 animate-spin" /> 正在提交并体检...
-                          </>
-                        ) : hasSubmitted ? (
-                          <>
-                            <FileUp className="h-4 w-4" /> 提交为 v{nextVersionNum}
-                          </>
-                        ) : (
-                          <>
-                            <Send className="h-4 w-4" /> 提交文稿与原图
-                          </>
-                        )}
-                      </Button>
                     </div>
                   )}
                 </div>
@@ -1252,6 +1520,60 @@ export function PublicMagicSubmitPage() {
           </main>
         </div>
       ) : null}
+
+      {/* Author Finish-Revision Confirmation Dialog */}
+      <Dialog open={finishRevisionOpen} onOpenChange={setFinishRevisionOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 font-editorial text-lg">
+              <Send className="h-4.5 w-4.5 text-emerald-600" />
+              确认完成退修并提交复审？
+            </DialogTitle>
+            <DialogDescription className="text-sm leading-relaxed pt-1">
+              提交后，系统将自动强制保存您在 OnlyOffice 中的最新在线修订，定格生成{" "}
+              <strong className="text-foreground font-mono">v{nextVersionNum}</strong>{" "}
+              并切换为「等待编辑复审」（文档将自动锁定为只读查看模式，直至编辑部再次发起退修）。
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-2 py-1">
+            <Label htmlFor="finish-revision-note">给编辑部的修改说明（选填）</Label>
+            <Input
+              id="finish-revision-note"
+              placeholder="例如：已按批注修改第三段措辞并补全参考文献出处"
+              value={revisionSummaryNote}
+              onChange={(e) => setRevisionSummaryNote(e.target.value)}
+            />
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={finishRevisionMutation.isPending}
+              onClick={() => setFinishRevisionOpen(false)}
+            >
+              继续修改
+            </Button>
+            <Button
+              type="button"
+              className="bg-emerald-600 hover:bg-emerald-700 text-white"
+              disabled={finishRevisionMutation.isPending}
+              onClick={() => finishRevisionMutation.mutate()}
+            >
+              {finishRevisionMutation.isPending ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" /> 同步落盘并提交中...
+                </>
+              ) : (
+                <>
+                  <Send className="h-4 w-4" /> 确认提交复审
+                </>
+              )}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

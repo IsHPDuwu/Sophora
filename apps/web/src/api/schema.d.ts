@@ -783,6 +783,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/submissions/{submission_id}/versions/{version_id}/onlyoffice-forcesave": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Forcesave Onlyoffice Document */
+        post: operations["forcesave_onlyoffice_document_api_v1_submissions__submission_id__versions__version_id__onlyoffice_forcesave_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/submissions/{submission_id}/versions/{version_id}/onlyoffice-file": {
         parameters: {
             query?: never;
@@ -862,6 +879,57 @@ export interface paths {
         get: operations["stream_onlyoffice_history_artifact_api_v1_submissions__submission_id__versions__version_id__onlyoffice_history__rev__artifact_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/submit/{token}/onlyoffice-config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Public Onlyoffice Config */
+        get: operations["get_public_onlyoffice_config_api_v1_public_submit__token__onlyoffice_config_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/submit/{token}/onlyoffice-forcesave": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Public Forcesave Onlyoffice Document */
+        post: operations["public_forcesave_onlyoffice_document_api_v1_public_submit__token__onlyoffice_forcesave_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/submit/{token}/finish-revision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Public Finish Revision */
+        post: operations["public_finish_revision_api_v1_public_submit__token__finish_revision_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2015,6 +2083,17 @@ export interface components {
             /** Document Key */
             document_key: string;
         };
+        /** OnlyOfficeForceSaveResponse */
+        OnlyOfficeForceSaveResponse: {
+            /** Ok */
+            ok: boolean;
+            /** Error Code */
+            error_code: number;
+            /** Synced */
+            synced: boolean;
+            /** Message */
+            message: string;
+        };
         /** OnlyOfficeHistoryDataResponse */
         OnlyOfficeHistoryDataResponse: {
             /**
@@ -2235,6 +2314,11 @@ export interface components {
              * @default 3600
              */
             expires_in: number;
+        };
+        /** PublicFinishRevisionRequest */
+        PublicFinishRevisionRequest: {
+            /** Editor Notes */
+            editor_notes?: string | null;
         };
         /** PublicInviteInfoResponse */
         PublicInviteInfoResponse: {
@@ -4913,6 +4997,40 @@ export interface operations {
             };
         };
     };
+    forcesave_onlyoffice_document_api_v1_submissions__submission_id__versions__version_id__onlyoffice_forcesave_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Publication-ID"?: string | null;
+            };
+            path: {
+                submission_id: string;
+                version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OnlyOfficeForceSaveResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     stream_onlyoffice_source_file_api_v1_submissions__submission_id__versions__version_id__onlyoffice_file_get: {
         parameters: {
             query: {
@@ -5073,6 +5191,105 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_public_onlyoffice_config_api_v1_public_submit__token__onlyoffice_config_get: {
+        parameters: {
+            query?: {
+                theme?: "light" | "dark";
+            };
+            header?: never;
+            path: {
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OnlyOfficeConfigResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    public_forcesave_onlyoffice_document_api_v1_public_submit__token__onlyoffice_forcesave_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OnlyOfficeForceSaveResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    public_finish_revision_api_v1_public_submit__token__finish_revision_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PublicFinishRevisionRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubmissionResponse"];
                 };
             };
             /** @description Validation Error */

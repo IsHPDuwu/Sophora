@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import DiffMatchPatch from "diff-match-patch";
@@ -149,6 +149,8 @@ export function SubmissionsPage() {
   const [msDarkFilter, setMsDarkFilter] = useState(false);
   const [msPreviewLoading, setMsPreviewLoading] = useState(false);
   const [onlyOfficeDirty, setOnlyOfficeDirty] = useState(false);
+  const onlyOfficeDirtyRef = useRef(false);
+  const [forcingSave, setForcingSave] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   // Version Diff Modal state
@@ -342,7 +344,55 @@ export function SubmissionsPage() {
       ? selectedId
       : filteredSubs[0]?.id ?? allSubs[0]?.id ?? null;
 
-  const selectSubmission = (id: string) => {
+  const triggerOnlyOfficeForceSave = async (subId: string, versionId: string): Promise<boolean> => {
+    setForcingSave(true);
+    try {
+      const { data, error } = await apiClient.POST(
+        "/api/v1/submissions/{submission_id}/versions/{version_id}/onlyoffice-forcesave",
+        {
+          params: { path: { submission_id: subId, version_id: versionId } },
+        }
+      );
+      if (error || !data || !data.ok) {
+        toast.warning(
+          `同步在线编辑内容遇到异常：${data?.message || extractErrorMessage(error)}`
+        );
+        return false;
+      }
+      onlyOfficeDirtyRef.current = false;
+      setOnlyOfficeDirty(false);
+      await queryClient.invalidateQueries({ queryKey: ["submission-detail", subId] });
+      return true;
+    } catch (err) {
+      toast.warning(`同步在线编辑内容失败：${extractErrorMessage(err)}`);
+      return false;
+    } finally {
+      setForcingSave(false);
+    }
+  };
+
+  const selectSubmission = async (id: string) => {
+    if (
+      id !== activeSubId &&
+      onlyOfficeDirtyRef.current &&
+      detail &&
+      latestVersion &&
+      hasWordSource &&
+      canvasTab === "word" &&
+      wordViewMode === "onlyoffice"
+    ) {
+      const toastId = toast.loading("正在自动同步当前稿件未保存修改...");
+      const ok = await triggerOnlyOfficeForceSave(detail.id, latestVersion.id);
+      toast.dismiss(toastId);
+      if (!ok) {
+        const proceed = window.confirm(
+          "当前稿件在 OnlyOffice 中有未保存修改且自动落盘未成功，确定仍要切换稿件吗？"
+        );
+        if (!proceed) return;
+      } else {
+        toast.success("已自动同步当前稿件修改");
+      }
+    }
     setSelectedId(id);
     setMobileView("detail");
     const next = new URLSearchParams(searchParams);
@@ -422,6 +472,7 @@ export function SubmissionsPage() {
       }
       setCanvasTab("word");
       setWordViewMode("onlyoffice");
+      onlyOfficeDirtyRef.current = false;
       setOnlyOfficeDirty(false);
       setMsPreviewLoading(false);
       setExpandedPreflightGroups({});
@@ -595,6 +646,9 @@ export function SubmissionsPage() {
   const lockBundleMutation = useMutation({
     mutationFn: async () => {
       if (!detail) return;
+      if (latestVersion && hasWordSource) {
+        await triggerOnlyOfficeForceSave(detail.id, latestVersion.id);
+      }
       const { data, error } = await apiClient.POST("/api/v1/submissions/{submission_id}/lock", {
         params: { path: { submission_id: detail.id } },
         body: { issue_code: "POOL" },
@@ -712,6 +766,9 @@ export function SubmissionsPage() {
   const handleDownloadSourceDocx = async (subId: string, versionId: string) => {
     setDownloadingSource(true);
     try {
+      if (hasWordSource && canvasTab === "word" && wordViewMode === "onlyoffice") {
+        await triggerOnlyOfficeForceSave(subId, versionId);
+      }
       const { data, error } = await apiClient.GET(
         "/api/v1/submissions/{submission_id}/versions/{version_id}/source-download",
         {
@@ -744,13 +801,26 @@ export function SubmissionsPage() {
     }
   };
 
-  const handleSwitchWordViewMode = (mode: "onlyoffice" | "ms") => {
-    setWordViewMode(mode);
-    if (mode === "ms") {
+  const handleSwitchWordViewMode = async (mode: "onlyoffice" | "ms") => {
+    if (mode === "ms" && wordViewMode === "onlyoffice" && detail && latestVersion) {
+      if (onlyOfficeDirtyRef.current) {
+        const toastId = toast.loading("正在同步最新修改后再切换 MS 预览...");
+        const ok = await triggerOnlyOfficeForceSave(detail.id, latestVersion.id);
+        toast.dismiss(toastId);
+        if (!ok) {
+          const proceed = window.confirm(
+            "当前有未保存修改且自动落盘未成功，切到 MS 预览可能看到旧版本，是否继续？"
+          );
+          if (!proceed) return;
+        }
+      }
+      setWordViewMode("ms");
       // Refresh detail so MS preview always gets the newest presigned URL after OnlyOffice edits
-      queryClient.invalidateQueries({ queryKey: ["submission-detail", detail?.id] });
+      queryClient.invalidateQueries({ queryKey: ["submission-detail", detail.id] });
       setMsPreviewLoading(true);
+      return;
     }
+    setWordViewMode(mode);
   };
 
   const countByStatus = (st: string) =>
@@ -1113,10 +1183,15 @@ export function SubmissionsPage() {
             {/* Live Save Indicator for OnlyOffice */}
             {canvasTab === "word" && wordViewMode === "onlyoffice" && hasWordSource && (
               <span className="hidden lg:inline-flex items-center gap-1 text-xs text-muted-foreground">
-                {onlyOfficeDirty ? (
+                {forcingSave ? (
+                  <>
+                    <Loader2 className="h-3 w-3 animate-spin text-primary" />
+                    正在强制同步最新修改...
+                  </>
+                ) : onlyOfficeDirty ? (
                   <>
                     <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse" />
-                    有未保存修改（Ctrl+S 立即同步）
+                    有未保存修改（自动同步中 / Ctrl+S 立即落盘）
                   </>
                 ) : detail.status === "text_locked" ? (
                   <>
@@ -1232,6 +1307,7 @@ export function SubmissionsPage() {
                 config={onlyOfficeConfigQuery.data.config}
                 documentKey={onlyOfficeConfigQuery.data.document_key}
                 onDirtyChange={(dirty) => {
+                  onlyOfficeDirtyRef.current = dirty;
                   setOnlyOfficeDirty((prev) => {
                     if (prev && !dirty && detail?.id) {
                       queryClient.invalidateQueries({ queryKey: ["submission-detail", detail.id] });

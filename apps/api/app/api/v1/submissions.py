@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import json
@@ -41,11 +42,13 @@ from app.schemas.submissions import (
     InviteUpdateRequest,
     LockSubmissionRequest,
     OnlyOfficeConfigResponse,
+    OnlyOfficeForceSaveResponse,
     OnlyOfficeHistoryDataResponse,
     OnlyOfficeHistoryItem,
     OnlyOfficeHistoryListResponse,
     OnlyOfficeHistoryPrevious,
     OnlyOfficeHistoryUser,
+    PublicFinishRevisionRequest,
     PublicInviteInfoResponse,
     PublicSubmittedVersionInfo,
     StageDocxResponse,
@@ -1528,37 +1531,20 @@ async def _download_onlyoffice_asset(
     return None
 
 
-@router.get(
-    "/submissions/{submission_id}/versions/{version_id}/onlyoffice-config",
-    response_model=OnlyOfficeConfigResponse,
-)
-async def get_onlyoffice_config(
-    submission_id: UUID,
-    version_id: UUID,
-    theme: Literal["light", "dark"] = Query(default="light"),
-    ctx: PublicationContext = Depends(get_publication_context),
-    db: AsyncSession = Depends(get_db),
-) -> OnlyOfficeConfigResponse:
-    sub = await db.get(Submission, submission_id)
-    if not sub or sub.publication_id != ctx.publication.id:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="稿件不存在")
-
-    version = await db.get(SubmissionVersion, version_id)
-    if not version or version.submission_id != sub.id:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本不存在")
+async def _resolve_onlyoffice_doc_state(
+    db: AsyncSession,
+    version: SubmissionVersion,
+) -> tuple[Literal["docx", "doc"], str, str, int]:
     if not version.source_file_key:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="当前版本无 Word 原稿文件，无法启动 OnlyOffice 在线审校",
         )
-
     lower_key = version.source_file_key.lower()
     if lower_key.endswith(".docx"):
-        file_type = "docx"
-        ctype = DOCX_CONTENT_TYPE
+        file_type: Literal["docx", "doc"] = "docx"
     elif lower_key.endswith(".doc"):
         file_type = "doc"
-        ctype = "application/msword"
     else:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1574,14 +1560,6 @@ async def get_onlyoffice_config(
             detail="原始 Word 文件在对象存储中不存在",
         ) from None
 
-    settings = get_settings()
-    can_edit = (
-        file_type == "docx"
-        and sub.status != "text_locked"
-        and ctx.has_any_role("chief_editor", "text_editor")
-    )
-    mode: Literal["edit", "view"] = "edit" if can_edit else "view"
-
     raw_etag = re.sub(r"[^A-Za-z0-9]", "", str(head.get("ETag") or ""))[:16]
     if not raw_etag:
         raw_etag = hashlib.md5(version.source_file_key.encode("utf-8")).hexdigest()[:12]
@@ -1595,6 +1573,25 @@ async def get_onlyoffice_config(
         )
     ).scalar_one_or_none()
     document_key = latest_hist.document_key if latest_hist else f"{version.id.hex[:12]}_{raw_etag}"
+    latest_rev = latest_hist.rev if latest_hist else 0
+    return file_type, document_key, raw_etag, latest_rev
+
+
+async def _build_onlyoffice_config_response(
+    db: AsyncSession,
+    sub: Submission,
+    version: SubmissionVersion,
+    *,
+    can_edit: bool,
+    allow_comment: bool,
+    user_id: str,
+    user_name: str,
+    theme: Literal["light", "dark"],
+) -> OnlyOfficeConfigResponse:
+    file_type, document_key, _, _ = await _resolve_onlyoffice_doc_state(db, version)
+    settings = get_settings()
+    effective_edit = can_edit and file_type == "docx"
+    mode: Literal["edit", "view"] = "edit" if effective_edit else "view"
 
     file_sig = jwt.encode(
         {
@@ -1627,15 +1624,15 @@ async def get_onlyoffice_config(
             "title": doc_title,
             "url": doc_url,
             "permissions": {
-                "edit": can_edit,
-                "review": can_edit,
-                "comment": True,
+                "edit": effective_edit,
+                "review": effective_edit,
+                "comment": allow_comment,
                 "download": True,
                 "print": True,
                 "copy": True,
                 "chat": False,
-                "modifyFilter": can_edit,
-                "modifyContentControl": can_edit,
+                "modifyFilter": effective_edit,
+                "modifyContentControl": effective_edit,
             },
         },
         "editorConfig": {
@@ -1643,8 +1640,8 @@ async def get_onlyoffice_config(
             "lang": "zh-CN",
             "callbackUrl": callback_url,
             "user": {
-                "id": str(ctx.user.id),
-                "name": ctx.user.display_name or ctx.user.username,
+                "id": user_id,
+                "name": user_name,
             },
             "customization": {
                 "autosave": True,
@@ -1657,7 +1654,7 @@ async def get_onlyoffice_config(
                 "uiTheme": "theme-dark" if theme == "dark" else "theme-classic-light",
                 "review": {
                     "showReviewChanges": True,
-                    "trackChanges": can_edit,
+                    "trackChanges": effective_edit,
                     "reviewDisplay": "markup",
                 },
             },
@@ -1673,6 +1670,155 @@ async def get_onlyoffice_config(
         mode=mode,
         document_key=document_key,
     )
+
+
+async def _force_save_onlyoffice_version(
+    db: AsyncSession,
+    version: SubmissionVersion,
+    *,
+    wait_timeout_sec: float = 8.0,
+) -> OnlyOfficeForceSaveResponse:
+    _, document_key, prev_etag, prev_rev = await _resolve_onlyoffice_doc_state(db, version)
+    settings = get_settings()
+
+    cmd_payload: dict[str, Any] = {"c": "forcesave", "key": document_key}
+    body_token = jwt.encode(cmd_payload, settings.onlyoffice_jwt_secret, algorithm="HS256")
+    header_token = jwt.encode(
+        {"payload": cmd_payload}, settings.onlyoffice_jwt_secret, algorithm="HS256"
+    )
+    cmd_url = f"{settings.onlyoffice_internal_url.rstrip('/')}/coauthoring/CommandService.ashx"
+
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(
+                cmd_url,
+                json={**cmd_payload, "token": body_token},
+                headers={"Authorization": f"Bearer {header_token}"},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("OnlyOffice CommandService forcesave request failed: %s", exc)
+        return OnlyOfficeForceSaveResponse(
+            ok=False,
+            error_code=-1,
+            synced=False,
+            message=f"请求 OnlyOffice 强制保存失败：{exc}",
+        )
+
+    error_code = int(data.get("error", -1))
+    if error_code == 4:
+        return OnlyOfficeForceSaveResponse(
+            ok=True,
+            error_code=4,
+            synced=True,
+            message="文档当前无未保存修改",
+        )
+    if error_code == 1:
+        return OnlyOfficeForceSaveResponse(
+            ok=True,
+            error_code=1,
+            synced=True,
+            message="当前无活跃在线编辑会话，将直接使用已存储文档",
+        )
+    if error_code != 0:
+        logger.warning(
+            "OnlyOffice forcesave returned error=%s for key=%s: %s", error_code, document_key, data
+        )
+        return OnlyOfficeForceSaveResponse(
+            ok=False,
+            error_code=error_code,
+            synced=False,
+            message=f"OnlyOffice 强制保存返回错误码 {error_code}",
+        )
+
+    # error_code == 0: OnlyOffice accepted forcesave and invokes onlyoffice-callback asynchronously.
+    # Poll briefly until the callback finishes writing the new snapshot/ETag to MinIO & PostgreSQL.
+    storage = get_storage()
+    synced = False
+    deadline = asyncio.get_running_loop().time() + wait_timeout_sec
+    while asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(0.25)
+        db.expire_all()
+        cur_rev = (
+            await db.execute(
+                select(OnlyOfficeHistory.rev)
+                .where(OnlyOfficeHistory.version_id == version.id)
+                .order_by(OnlyOfficeHistory.rev.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none() or 0
+        if cur_rev > prev_rev:
+            synced = True
+            break
+        try:
+            head = storage.head_object(storage.bucket_drafts, version.source_file_key or "")
+            cur_etag = re.sub(r"[^A-Za-z0-9]", "", str(head.get("ETag") or ""))[:16]
+            if cur_etag and cur_etag != prev_etag:
+                synced = True
+                break
+        except Exception:  # noqa: BLE001
+            pass
+
+    return OnlyOfficeForceSaveResponse(
+        ok=True,
+        error_code=0,
+        synced=synced,
+        message="已强制同步最新修改至对象存储" if synced else "已触发强制保存，正在完成落盘",
+    )
+
+
+@router.get(
+    "/submissions/{submission_id}/versions/{version_id}/onlyoffice-config",
+    response_model=OnlyOfficeConfigResponse,
+)
+async def get_onlyoffice_config(
+    submission_id: UUID,
+    version_id: UUID,
+    theme: Literal["light", "dark"] = Query(default="light"),
+    ctx: PublicationContext = Depends(get_publication_context),
+    db: AsyncSession = Depends(get_db),
+) -> OnlyOfficeConfigResponse:
+    sub = await db.get(Submission, submission_id)
+    if not sub or sub.publication_id != ctx.publication.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="稿件不存在")
+
+    version = await db.get(SubmissionVersion, version_id)
+    if not version or version.submission_id != sub.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本不存在")
+
+    can_edit = sub.status != "text_locked" and ctx.has_any_role("chief_editor", "text_editor")
+    return await _build_onlyoffice_config_response(
+        db,
+        sub,
+        version,
+        can_edit=can_edit,
+        allow_comment=True,
+        user_id=str(ctx.user.id),
+        user_name=ctx.user.display_name or ctx.user.username,
+        theme=theme,
+    )
+
+
+@router.post(
+    "/submissions/{submission_id}/versions/{version_id}/onlyoffice-forcesave",
+    response_model=OnlyOfficeForceSaveResponse,
+)
+async def forcesave_onlyoffice_document(
+    submission_id: UUID,
+    version_id: UUID,
+    ctx: PublicationContext = Depends(get_publication_context),
+    db: AsyncSession = Depends(get_db),
+) -> OnlyOfficeForceSaveResponse:
+    sub = await db.get(Submission, submission_id)
+    if not sub or sub.publication_id != ctx.publication.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="稿件不存在")
+
+    version = await db.get(SubmissionVersion, version_id)
+    if not version or version.submission_id != sub.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本不存在")
+
+    return await _force_save_onlyoffice_version(db, version)
 
 
 @router.get("/submissions/{submission_id}/versions/{version_id}/onlyoffice-file")
@@ -2228,4 +2374,178 @@ async def stream_onlyoffice_history_artifact(
             "Content-Length": str(len(raw_bytes)),
             "Cache-Control": "no-store",
         },
+    )
+
+
+# === Public Author Token-Authenticated OnlyOffice Portal ===
+
+
+async def _load_public_onlyoffice_target(
+    db: AsyncSession,
+    token: str,
+) -> tuple[SubmissionInvite, Submission, SubmissionVersion]:
+    invite = await _load_active_public_invite(db, token, allow_exhausted_if_submitted=True)
+    if not invite.submission_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="该约稿链接尚未提交稿件，请先上传 .docx 原稿",
+        )
+    sub = await db.get(Submission, invite.submission_id)
+    if not sub:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="关联稿件不存在")
+
+    latest_ver = (
+        await db.execute(
+            select(SubmissionVersion)
+            .where(SubmissionVersion.submission_id == sub.id)
+            .order_by(SubmissionVersion.version_num.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if not latest_ver or not latest_ver.source_file_key:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="当前稿件暂无已提交的 Word 原稿",
+        )
+    return invite, sub, latest_ver
+
+
+@router.get(
+    "/public/submit/{token}/onlyoffice-config",
+    response_model=OnlyOfficeConfigResponse,
+)
+async def get_public_onlyoffice_config(
+    token: str,
+    theme: Literal["light", "dark"] = Query(default="light"),
+    db: AsyncSession = Depends(get_db),
+) -> OnlyOfficeConfigResponse:
+    invite, sub, latest_ver = await _load_public_onlyoffice_target(db, token)
+    # Strictly gate editing to "revision_needed" only; all review/locked states are read-only view
+    can_edit = sub.status == "revision_needed"
+    author_name = (
+        sub.author_name
+        if sub.author_name and sub.author_name != "待定作者"
+        else (invite.invitee_name or "外部作者")
+    )
+    return await _build_onlyoffice_config_response(
+        db,
+        sub,
+        latest_ver,
+        can_edit=can_edit,
+        allow_comment=can_edit,
+        user_id=f"author_{sub.id.hex[:8]}",
+        user_name=author_name,
+        theme=theme,
+    )
+
+
+@router.post(
+    "/public/submit/{token}/onlyoffice-forcesave",
+    response_model=OnlyOfficeForceSaveResponse,
+)
+async def public_forcesave_onlyoffice_document(
+    token: str,
+    db: AsyncSession = Depends(get_db),
+) -> OnlyOfficeForceSaveResponse:
+    _, _, latest_ver = await _load_public_onlyoffice_target(db, token)
+    return await _force_save_onlyoffice_version(db, latest_ver)
+
+
+@router.post(
+    "/public/submit/{token}/finish-revision",
+    response_model=SubmissionResponse,
+)
+async def public_finish_revision(
+    token: str,
+    body: PublicFinishRevisionRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> SubmissionResponse:
+    invite, sub, curr_ver = await _load_public_onlyoffice_target(db, token)
+    if sub.status != "revision_needed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="当前稿件未处于退修状态，无需重复提交退修",
+        )
+
+    sub_id = sub.id
+    curr_ver_id = curr_ver.id
+
+    # 1. Force OnlyOffice to flush any unsaved in-memory edits to MinIO via onlyoffice-callback
+    fs_res = await _force_save_onlyoffice_version(db, curr_ver, wait_timeout_sec=8.0)
+    if not fs_res.ok:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"同步在线编辑内容失败，请先在文档中按 Ctrl+S 保存后重试（{fs_res.message}）",
+        )
+
+    # 2. Reload latest persisted .docx bytes from MinIO after forcesave callback
+    db.expire_all()
+    sub = await db.get(Submission, sub_id)
+    curr_ver = await db.get(SubmissionVersion, curr_ver_id)
+    invite = (
+        await db.execute(select(SubmissionInvite).where(SubmissionInvite.token == token))
+    ).scalar_one()
+    if not sub or not curr_ver or not curr_ver.source_file_key:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="稿件原稿不存在")
+
+    storage = get_storage()
+    latest_docx_bytes = storage.get_bytes(storage.bucket_drafts, curr_ver.source_file_key)
+    _validate_docx_bytes(latest_docx_bytes)
+
+    # 3. Freeze current saved .docx as a brand-new SubmissionVersion (v{n+1})
+    next_ver_num = curr_ver.version_num + 1
+    orig_fname = curr_ver.source_file_key.rsplit("/", 1)[-1]
+    if not orig_fname.lower().endswith(".docx"):
+        orig_fname = f"{safe_filename(sub.title)}.docx"
+    new_source_key = f"submissions/{sub.id}/v{next_ver_num}/{orig_fname}"
+    storage.put_bytes(
+        bucket=storage.bucket_drafts,
+        key=new_source_key,
+        data=latest_docx_bytes,
+        content_type=DOCX_CONTENT_TYPE,
+    )
+
+    parsed_md, _ = parse_docx_bytes(latest_docx_bytes)
+    word_count = count_editorial_words(parsed_md)
+    notes_text = (body.editor_notes or "").strip() if body else ""
+
+    new_ver = SubmissionVersion(
+        submission_id=sub.id,
+        version_num=next_ver_num,
+        source_file_key=new_source_key,
+        clean_markdown=parsed_md,
+        word_count=word_count,
+        attachments_meta=list(curr_ver.attachments_meta or []),
+        editor_notes=notes_text or "作者在线完成退修提交",
+        created_by=None,
+    )
+    db.add(new_ver)
+    await db.flush()
+
+    # 4. Lock author editing by transitioning status back to "under_review" (待复审)
+    sub.current_version_id = new_ver.id
+    sub.status = "under_review"
+    if invite.used_count < invite.max_uses:
+        invite.used_count += 1
+    await db.commit()
+    await db.refresh(sub)
+
+    run_submission_preflight.delay(str(new_ver.id))
+
+    return SubmissionResponse(
+        id=sub.id,
+        publication_id=sub.publication_id,
+        title=sub.title,
+        subtitle=sub.subtitle,
+        author_name=sub.author_name,
+        author_contact=sub.author_contact,
+        author_user_id=sub.author_user_id,
+        assigned_editor_id=sub.assigned_editor_id,
+        assigned_editor_name=None,
+        status=sub.status,
+        current_version_id=sub.current_version_id,
+        latest_version_num=new_ver.version_num,
+        latest_word_count=new_ver.word_count,
+        asset_package_key=sub.asset_package_key,
+        created_at=sub.created_at,
     )

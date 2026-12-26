@@ -69,11 +69,15 @@ function resolveDocumentServerBase(configuredUrl: string): string {
 }
 
 interface OnlyOfficeEditorProps {
-  submissionId: string;
-  versionId: string;
+  submissionId?: string;
+  versionId?: string;
+  enableHistory?: boolean;
   documentServerUrl: string;
   config: Record<string, unknown>;
   documentKey: string;
+  loadingTitle?: string;
+  loadingSubtitle?: string;
+  fallbackButtonLabel?: string;
   onDirtyChange?: (isDirty: boolean) => void;
   onFallbackMsPreview?: () => void;
   onHistoryClose?: () => Promise<unknown> | void;
@@ -82,9 +86,13 @@ interface OnlyOfficeEditorProps {
 export function OnlyOfficeEditor({
   submissionId,
   versionId,
+  enableHistory,
   documentServerUrl,
   config,
   documentKey,
+  loadingTitle = "正在启动 OnlyOffice Docs 在线审校工作台...",
+  loadingSubtitle = "支持原生 Word 排版编辑、修订追踪与批注气泡（自动保存并支持 Ctrl+S 实时落盘）",
+  fallbackButtonLabel = "切换至 MS 预览",
   onDirtyChange,
   onFallbackMsPreview,
   onHistoryClose,
@@ -93,10 +101,13 @@ export function OnlyOfficeEditor({
   const containerId = `sophora-onlyoffice-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const editorRef = useRef<DocEditorInstance | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const isDirtyRef = useRef(false);
   const onDirtyRef = useRef(onDirtyChange);
   onDirtyRef.current = onDirtyChange;
   const onHistoryCloseRef = useRef(onHistoryClose);
   onHistoryCloseRef.current = onHistoryClose;
+
+  const historyEnabled = enableHistory ?? Boolean(submissionId && versionId);
 
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -106,8 +117,21 @@ export function OnlyOfficeEditor({
   const latestConfigJsonRef = useRef(configJson);
   latestConfigJsonRef.current = configJson;
 
+  // Global anti-data-loss browser unload guard shared by both editorial desk & author portal
+  useEffect(() => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (!isDirtyRef.current) return;
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
+    isDirtyRef.current = false;
+    onDirtyRef.current?.(false);
     setLoading(true);
     setErrorMsg(null);
 
@@ -128,6 +152,75 @@ export function OnlyOfficeEditor({
       .then(() => {
         if (cancelled) return;
         const parsedConfig = JSON.parse(configJson) as Record<string, unknown>;
+        const historyEvents: Record<string, unknown> =
+          historyEnabled && submissionId && versionId
+            ? {
+                onRequestHistory: async () => {
+                  try {
+                    const { data, error } = await apiClient.GET(
+                      "/api/v1/submissions/{submission_id}/versions/{version_id}/onlyoffice-history",
+                      {
+                        params: {
+                          path: { submission_id: submissionId, version_id: versionId },
+                        },
+                      }
+                    );
+                    if (cancelled) return;
+                    if (error || !data) {
+                      toast.error(`加载版本历史失败：${extractErrorMessage(error)}`);
+                      return;
+                    }
+                    editorRef.current?.refreshHistory?.(data as unknown as Record<string, unknown>);
+                  } catch (err) {
+                    if (!cancelled) {
+                      toast.error(`加载版本历史失败：${extractErrorMessage(err)}`);
+                    }
+                  }
+                },
+                onRequestHistoryData: async (ev: { data?: number | string }) => {
+                  const rev = Number(ev?.data);
+                  if (!Number.isFinite(rev) || rev < 1) return;
+                  try {
+                    const { data, error } = await apiClient.GET(
+                      "/api/v1/submissions/{submission_id}/versions/{version_id}/onlyoffice-history/{rev}",
+                      {
+                        params: {
+                          path: { submission_id: submissionId, version_id: versionId, rev },
+                        },
+                      }
+                    );
+                    if (cancelled) return;
+                    if (error || !data) {
+                      toast.error(`加载修订 v${rev} 差异失败：${extractErrorMessage(error)}`);
+                      return;
+                    }
+                    editorRef.current?.setHistoryData?.(data as unknown as Record<string, unknown>);
+                  } catch (err) {
+                    if (!cancelled) {
+                      toast.error(`加载修订 v${rev} 差异失败：${extractErrorMessage(err)}`);
+                    }
+                  }
+                },
+                onRequestHistoryClose: () => {
+                  if (cancelled) return;
+                  const beforeJson = latestConfigJsonRef.current;
+                  if (onHistoryCloseRef.current) {
+                    void Promise.resolve(onHistoryCloseRef.current())
+                      .then(() => {
+                        if (!cancelled && latestConfigJsonRef.current === beforeJson) {
+                          setRetryTick((t) => t + 1);
+                        }
+                      })
+                      .catch(() => {
+                        if (!cancelled) setRetryTick((t) => t + 1);
+                      });
+                  } else {
+                    setRetryTick((t) => t + 1);
+                  }
+                },
+              }
+            : {};
+
         const fullConfig: Record<string, unknown> = {
           ...parsedConfig,
           width: "100%",
@@ -140,73 +233,13 @@ export function OnlyOfficeEditor({
               if (!cancelled) setLoading(false);
             },
             onDocumentStateChange: (ev: { data?: boolean }) => {
+              const dirty = Boolean(ev?.data);
+              isDirtyRef.current = dirty;
               if (!cancelled && onDirtyRef.current) {
-                onDirtyRef.current(Boolean(ev?.data));
+                onDirtyRef.current(dirty);
               }
             },
-            onRequestHistory: async () => {
-              try {
-                const { data, error } = await apiClient.GET(
-                  "/api/v1/submissions/{submission_id}/versions/{version_id}/onlyoffice-history",
-                  {
-                    params: {
-                      path: { submission_id: submissionId, version_id: versionId },
-                    },
-                  }
-                );
-                if (cancelled) return;
-                if (error || !data) {
-                  toast.error(`加载版本历史失败：${extractErrorMessage(error)}`);
-                  return;
-                }
-                editorRef.current?.refreshHistory?.(data as unknown as Record<string, unknown>);
-              } catch (err) {
-                if (!cancelled) {
-                  toast.error(`加载版本历史失败：${extractErrorMessage(err)}`);
-                }
-              }
-            },
-            onRequestHistoryData: async (ev: { data?: number | string }) => {
-              const rev = Number(ev?.data);
-              if (!Number.isFinite(rev) || rev < 1) return;
-              try {
-                const { data, error } = await apiClient.GET(
-                  "/api/v1/submissions/{submission_id}/versions/{version_id}/onlyoffice-history/{rev}",
-                  {
-                    params: {
-                      path: { submission_id: submissionId, version_id: versionId, rev },
-                    },
-                  }
-                );
-                if (cancelled) return;
-                if (error || !data) {
-                  toast.error(`加载修订 v${rev} 差异失败：${extractErrorMessage(error)}`);
-                  return;
-                }
-                editorRef.current?.setHistoryData?.(data as unknown as Record<string, unknown>);
-              } catch (err) {
-                if (!cancelled) {
-                  toast.error(`加载修订 v${rev} 差异失败：${extractErrorMessage(err)}`);
-                }
-              }
-            },
-            onRequestHistoryClose: () => {
-              if (cancelled) return;
-              const beforeJson = latestConfigJsonRef.current;
-              if (onHistoryCloseRef.current) {
-                void Promise.resolve(onHistoryCloseRef.current())
-                  .then(() => {
-                    if (!cancelled && latestConfigJsonRef.current === beforeJson) {
-                      setRetryTick((t) => t + 1);
-                    }
-                  })
-                  .catch(() => {
-                    if (!cancelled) setRetryTick((t) => t + 1);
-                  });
-              } else {
-                setRetryTick((t) => t + 1);
-              }
-            },
+            ...historyEvents,
             onError: (ev: { data?: { errorCode?: number; errorDescription?: string } | string }) => {
               if (cancelled) return;
               const desc =
@@ -233,6 +266,7 @@ export function OnlyOfficeEditor({
 
     return () => {
       cancelled = true;
+      isDirtyRef.current = false;
       if (editorRef.current) {
         try {
           editorRef.current.destroyEditor();
@@ -245,7 +279,16 @@ export function OnlyOfficeEditor({
         hostEl.innerHTML = "";
       }
     };
-  }, [containerId, submissionId, versionId, documentServerUrl, documentKey, configJson, retryTick]);
+  }, [
+    containerId,
+    historyEnabled,
+    submissionId,
+    versionId,
+    documentServerUrl,
+    documentKey,
+    configJson,
+    retryTick,
+  ]);
 
   return (
     <div className="relative flex-1 min-h-0 w-full h-full rounded-xl border border-border bg-card overflow-hidden shadow-xs">
@@ -255,12 +298,8 @@ export function OnlyOfficeEditor({
         <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-card/95 backdrop-blur-xs p-6 text-center">
           <Loader2 className="h-7 w-7 animate-spin text-primary" />
           <div className="space-y-1">
-            <div className="text-sm font-medium text-foreground">
-              正在启动 OnlyOffice Docs 在线审校工作台...
-            </div>
-            <div className="text-xs text-muted-foreground">
-              支持原生 Word 排版编辑、修订追踪与批注气泡（Ctrl+S 实时同步至对象存储）
-            </div>
+            <div className="text-sm font-medium text-foreground">{loadingTitle}</div>
+            <div className="text-xs text-muted-foreground">{loadingSubtitle}</div>
           </div>
         </div>
       )}
@@ -287,7 +326,7 @@ export function OnlyOfficeEditor({
             </Button>
             {onFallbackMsPreview && (
               <Button type="button" size="sm" onClick={onFallbackMsPreview}>
-                <Eye className="h-3.5 w-3.5" /> 切换至 MS 预览
+                <Eye className="h-3.5 w-3.5" /> {fallbackButtonLabel}
               </Button>
             )}
           </div>

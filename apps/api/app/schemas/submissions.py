@@ -206,6 +206,17 @@ class OnlyOfficeConfigResponse(BaseModel):
     document_key: str
 
 
+class OnlyOfficeForceSaveResponse(BaseModel):
+    ok: bool
+    error_code: int
+    synced: bool
+    message: str
+
+
+class PublicFinishRevisionRequest(BaseModel):
+    editor_notes: str | None = Field(default=None, max_length=1000)
+
+
 class OnlyOfficeHistoryUser(BaseModel):
     id: str
     name: str
