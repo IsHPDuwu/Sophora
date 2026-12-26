@@ -2443,6 +2443,12 @@ export interface components {
             clean_markdown: string;
             /** Editor Notes */
             editor_notes?: string | null;
+            /**
+             * Status
+             * @default submitted
+             * @enum {string}
+             */
+            status: "draft" | "submitted";
         };
         /** SubmissionDetailResponse */
         SubmissionDetailResponse: {

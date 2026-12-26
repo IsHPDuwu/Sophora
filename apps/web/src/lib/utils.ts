@@ -106,7 +106,7 @@ export const SLOT_STATUS_META: Record<
 
 export const SUBMISSION_STATUS_META: Record<string, { label: string; className: string }> = {
   draft: {
-    label: "草稿",
+    label: "待交稿",
     className: "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300",
   },
   submitted: {
@@ -244,6 +244,14 @@ export function getSlotPipelineStage(slot: {
     if (!slot.submission_id) {
       return {
         label: "待配稿",
+        dotClass: "bg-zinc-400",
+        badgeClass:
+          "bg-zinc-100 text-zinc-700 border border-zinc-200/80 dark:bg-zinc-800 dark:text-zinc-300 dark:border-zinc-700",
+      };
+    }
+    if (slot.submission_status === "draft") {
+      return {
+        label: "约稿待交稿",
         dotClass: "bg-zinc-400",
         badgeClass:
           "bg-zinc-100 text-zinc-700 border border-zinc-200/80 dark:bg-zinc-800 dark:text-zinc-300 dark:border-zinc-700",

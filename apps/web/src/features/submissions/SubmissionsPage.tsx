@@ -310,6 +310,18 @@ export function SubmissionsPage() {
     ? `https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(sourceFileUrl)}`
     : null;
 
+  const detailInvitesQuery = useQuery({
+    queryKey: ["submission-invites", activePublicationId, detail?.id ?? "none"],
+    enabled: Boolean(activePublicationId && isEditor && detail && !latestVersion),
+    queryFn: async () => {
+      const { data, error } = await apiClient.GET("/api/v1/submission-invites", {
+        params: { query: { submission_id: detail!.id } },
+      });
+      if (error || !data) throw new Error(extractErrorMessage(error));
+      return data;
+    },
+  });
+
   const editor = useEditor({
     extensions: [StarterKit],
     content: "",
@@ -368,7 +380,20 @@ export function SubmissionsPage() {
       if (!activeIssueId) throw new Error("请先在顶部栏新建或选择当前在编刊期");
       const trimmedSection = slotSectionName.trim();
       if (!trimmedSection) throw new Error("请填写所属栏目名");
+      const trimmedInvitee = slotInviteeName.trim();
 
+      // 1. Create a placeholder "draft" (待交稿) submission so the article immediately appears in /submissions
+      const { data: createdSub, error: subError } = await apiClient.POST("/api/v1/submissions", {
+        body: {
+          title: trimmedSection,
+          author_name: trimmedInvitee || "待定作者",
+          status: "draft",
+          clean_markdown: "",
+        },
+      });
+      if (subError || !createdSub) throw new Error(extractErrorMessage(subError));
+
+      // 2. Create the IssueSlot in Flatplan bound directly to this submission
       const { data: createdSlot, error } = await apiClient.POST("/api/v1/issues/{issue_id}/slots", {
         params: { path: { issue_id: activeIssueId } },
         body: {
@@ -379,39 +404,36 @@ export function SubmissionsPage() {
           expected_pages: Number(slotExpectedPages) || 1,
           suppress_page_number: slotType === "cover" ? true : slotSuppressPg,
           include_in_toc: slotType === "article" ? slotIncludeToc : false,
+          submission_id: createdSub.id,
           designer_id: slotDesignerId || null,
         },
       });
       if (error || !createdSlot) throw new Error(extractErrorMessage(error));
 
+      // 3. Optionally generate an exclusive invite link bound directly to this submission
       let inviteUrl: string | null = null;
       if (alsoCreateInvite) {
         const { data: createdInvite, error: invError } = await apiClient.POST(
-          "/api/v1/submissions/invites",
+          "/api/v1/submission-invites",
           {
             body: {
-              invitee_name: slotInviteeName.trim() || null,
+              invitee_name: trimmedInvitee || null,
               target_section: createdSlot.section_name,
+              submission_id: createdSub.id,
               expires_in_days: 14,
               max_uses: 5,
             },
           }
         );
         if (invError || !createdInvite) {
-          throw new Error(`坑位已创建，但生成约稿链接失败：${extractErrorMessage(invError)}`);
+          throw new Error(`坑位与待交稿条目已创建，但生成约稿链接失败：${extractErrorMessage(invError)}`);
         }
         inviteUrl = createdInvite.invite_url;
       }
 
-      return { createdSlot, inviteUrl };
+      return { createdSub, createdSlot, inviteUrl };
     },
-    onSuccess: async ({ createdSlot, inviteUrl }) => {
-      if (inviteUrl) {
-        await navigator.clipboard.writeText(inviteUrl).catch(() => {});
-        toast.success(`已创建坑位「${createdSlot.section_name}」，免登约稿链接已生成并复制`);
-      } else {
-        toast.success(`已创建坑位「${createdSlot.section_name}」`);
-      }
+    onSuccess: async ({ createdSub, createdSlot, inviteUrl }) => {
       setCreateSlotOpen(false);
       setSlotSectionName("");
       setSlotType("article");
@@ -422,11 +444,32 @@ export function SubmissionsPage() {
       setSlotSuppressPg(false);
       setSlotIncludeToc(true);
       setSlotInviteeName("");
+      setStatusFilter("");
+      selectSubmission(createdSub.id);
+
       queryClient.invalidateQueries({ queryKey: ["issue-dashboard"] });
       queryClient.invalidateQueries({ queryKey: ["issue-slots"] });
       queryClient.invalidateQueries({ queryKey: ["issues"] });
       queryClient.invalidateQueries({ queryKey: ["submissions"] });
+      queryClient.invalidateQueries({ queryKey: ["submission-detail", createdSub.id] });
       queryClient.invalidateQueries({ queryKey: ["submission-invites"] });
+
+      if (inviteUrl) {
+        let copied = false;
+        try {
+          await navigator.clipboard.writeText(inviteUrl);
+          copied = true;
+        } catch {
+          copied = false;
+        }
+        toast.success(
+          copied
+            ? `已创建坑位与待交稿条目「${createdSlot.section_name}」，专属约稿链接已复制`
+            : `已创建坑位与待交稿条目「${createdSlot.section_name}」，可在右侧直接复制约稿链接`
+        );
+      } else {
+        toast.success(`已创建坑位与待交稿条目「${createdSlot.section_name}」`);
+      }
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
@@ -661,8 +704,9 @@ export function SubmissionsPage() {
             <div className="flex items-center justify-between text-xs text-muted-foreground">
               <span className="truncate">{s.author_name}</span>
               <span className="tabular-nums shrink-0">
-                {(s.latest_word_count ?? 0).toLocaleString()}字 ≈ {estP}P · v
-                {s.latest_version_num ?? 1}
+                {s.latest_version_num
+                  ? `${(s.latest_word_count ?? 0).toLocaleString()}字 ≈ ${estP}P · v${s.latest_version_num}`
+                  : "等待作者交稿"}
               </span>
             </div>
           </button>
@@ -676,128 +720,197 @@ export function SubmissionsPage() {
     </>
   );
 
-  const detailTopBar =
-    detail && latestVersion ? (
-      <div className="px-3.5 sm:px-5 py-2.5 sm:py-3 border-b border-border bg-card flex flex-wrap items-center justify-between gap-2.5 shrink-0">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2 flex-wrap">
-            <h2 className="font-editorial text-lg sm:text-xl font-bold truncate">
-              {detail.title}
-            </h2>
-            <span
-              className={cn(
-                "rounded-full px-2.5 py-0.5 text-xs font-medium shrink-0",
-                (SUBMISSION_STATUS_META[detail.status] ?? SUBMISSION_STATUS_META.submitted).className
-              )}
-            >
-              {(SUBMISSION_STATUS_META[detail.status] ?? SUBMISSION_STATUS_META.submitted).label}
-            </span>
-          </div>
-          <div className="text-sm text-muted-foreground tabular-nums mt-0.5">
-            作者：{detail.author_name}
-            {detail.author_contact ? ` (${detail.author_contact})` : ""} · v
-            {latestVersion.version_num} · {latestVersion.word_count.toLocaleString()}字 ≈{" "}
-            {estimatePages(latestVersion.word_count)}P · 配图{" "}
-            {latestVersion.attachments_meta.length} 张
-          </div>
+  const detailTopBar = detail ? (
+    <div className="px-3.5 sm:px-5 py-2.5 sm:py-3 border-b border-border bg-card flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2 flex-wrap">
+          <h2 className="font-editorial text-lg sm:text-xl font-bold truncate">{detail.title}</h2>
+          <span
+            className={cn(
+              "rounded-full px-2.5 py-0.5 text-xs font-medium shrink-0",
+              (SUBMISSION_STATUS_META[detail.status] ?? SUBMISSION_STATUS_META.submitted).className
+            )}
+          >
+            {(SUBMISSION_STATUS_META[detail.status] ?? SUBMISSION_STATUS_META.submitted).label}
+          </span>
         </div>
-
-        {/* Editorial Action Buttons */}
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {detail.status === "text_locked" && detail.asset_package_key ? (
-            <>
-              <Button size="sm" onClick={() => handleDownloadBundle(detail.id)}>
-                <Download className="h-3.5 w-3.5" /> 下载《排版素材包》ZIP
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={!hasWordSource || downloadingSource}
-                onClick={() => handleDownloadSourceDocx(detail.id, latestVersion.id)}
-                title={hasWordSource ? "下载原始 Word 文稿" : "当前版本无 Word 原稿"}
-              >
-                {downloadingSource ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <FileDown className="h-3.5 w-3.5" />
-                )}{" "}
-                下载 DOCX
-              </Button>
-              {isEditor && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => openSubmissionInviteDialog(detail)}
-                  title="查看或生成仅绑定本稿件的专属约稿/退修链接"
-                >
-                  <Link2 className="h-3.5 w-3.5" /> 约稿/退修链接
-                </Button>
-              )}
-            </>
-          ) : (
-            <>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={!hasWordSource || downloadingSource}
-                onClick={() => handleDownloadSourceDocx(detail.id, latestVersion.id)}
-                title={hasWordSource ? "下载原始 Word 文稿" : "当前版本无 Word 原稿"}
-              >
-                {downloadingSource ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <FileDown className="h-3.5 w-3.5" />
-                )}{" "}
-                下载 DOCX
-              </Button>
-              {isEditor && detail.status === "submitted" && (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => updateStatusMutation.mutate("under_review")}
-                >
-                  <Check className="h-3.5 w-3.5" /> 通过初审
-                </Button>
-              )}
-              {isEditor && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => updateStatusMutation.mutate("revision_needed")}
-                >
-                  <RotateCcw className="h-3.5 w-3.5" /> 退修作者
-                </Button>
-              )}
-              {isEditor && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => openSubmissionInviteDialog(detail)}
-                  title="查看或生成仅绑定本稿件的专属约稿/退修链接"
-                >
-                  <Link2 className="h-3.5 w-3.5" /> 约稿/退修链接
-                </Button>
-              )}
-              {isChief && (
-                <Button
-                  size="sm"
-                  onClick={() => lockBundleMutation.mutate()}
-                  disabled={lockBundleMutation.isPending}
-                >
-                  <Lock className="h-3.5 w-3.5" />{" "}
-                  {lockBundleMutation.isPending
-                    ? "锁定打包中..."
-                    : "终审定稿并打《排版素材包》"}
-                </Button>
-              )}
-            </>
-          )}
+        <div className="text-sm text-muted-foreground tabular-nums mt-0.5">
+          作者：{detail.author_name}
+          {detail.author_contact ? ` (${detail.author_contact})` : ""}
+          {latestVersion
+            ? ` · v${latestVersion.version_num} · ${latestVersion.word_count.toLocaleString()}字 ≈ ${estimatePages(latestVersion.word_count)}P · 配图 ${latestVersion.attachments_meta.length} 张`
+            : " · 尚未收到作者交稿（已关联当前刊期坑位）"}
         </div>
       </div>
-    ) : null;
 
-  const editorPanelBody =
-    detail && latestVersion ? (
+      {/* Editorial Action Buttons */}
+      <div className="flex flex-wrap items-center gap-2 shrink-0">
+        {!latestVersion ? (
+          isEditor && (
+            <Button
+              size="sm"
+              onClick={() => openSubmissionInviteDialog(detail)}
+              title="查看或生成仅绑定本稿件的专属约稿链接"
+            >
+              <Link2 className="h-3.5 w-3.5" /> 约稿/退修链接
+            </Button>
+          )
+        ) : detail.status === "text_locked" && detail.asset_package_key ? (
+          <>
+            <Button size="sm" onClick={() => handleDownloadBundle(detail.id)}>
+              <Download className="h-3.5 w-3.5" /> 下载《排版素材包》ZIP
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!hasWordSource || downloadingSource}
+              onClick={() => handleDownloadSourceDocx(detail.id, latestVersion.id)}
+              title={hasWordSource ? "下载原始 Word 文稿" : "当前版本无 Word 原稿"}
+            >
+              {downloadingSource ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <FileDown className="h-3.5 w-3.5" />
+              )}{" "}
+              下载 DOCX
+            </Button>
+            {isEditor && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => openSubmissionInviteDialog(detail)}
+                title="查看或生成仅绑定本稿件的专属约稿/退修链接"
+              >
+                <Link2 className="h-3.5 w-3.5" /> 约稿/退修链接
+              </Button>
+            )}
+          </>
+        ) : (
+          <>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!hasWordSource || downloadingSource}
+              onClick={() => handleDownloadSourceDocx(detail.id, latestVersion.id)}
+              title={hasWordSource ? "下载原始 Word 文稿" : "当前版本无 Word 原稿"}
+            >
+              {downloadingSource ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <FileDown className="h-3.5 w-3.5" />
+              )}{" "}
+              下载 DOCX
+            </Button>
+            {isEditor && detail.status === "submitted" && (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => updateStatusMutation.mutate("under_review")}
+              >
+                <Check className="h-3.5 w-3.5" /> 通过初审
+              </Button>
+            )}
+            {isEditor && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => updateStatusMutation.mutate("revision_needed")}
+              >
+                <RotateCcw className="h-3.5 w-3.5" /> 退修作者
+              </Button>
+            )}
+            {isEditor && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => openSubmissionInviteDialog(detail)}
+                title="查看或生成仅绑定本稿件的专属约稿/退修链接"
+              >
+                <Link2 className="h-3.5 w-3.5" /> 约稿/退修链接
+              </Button>
+            )}
+            {isChief && (
+              <Button
+                size="sm"
+                onClick={() => lockBundleMutation.mutate()}
+                disabled={lockBundleMutation.isPending}
+              >
+                <Lock className="h-3.5 w-3.5" />{" "}
+                {lockBundleMutation.isPending
+                  ? "锁定打包中..."
+                  : "终审定稿并打《排版素材包》"}
+              </Button>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  ) : null;
+
+  const editorPanelBody = detail ? (
+    !latestVersion ? (
+      <div className="rounded-2xl border border-dashed border-border bg-card p-6 sm:p-8 space-y-5">
+        <div className="flex items-start gap-3.5">
+          <div className="h-11 w-11 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
+            <Link2 className="h-5 w-5" />
+          </div>
+          <div className="space-y-1">
+            <h3 className="font-editorial text-xl font-bold">等待外部作者提交首版原稿</h3>
+            <p className="text-sm text-muted-foreground leading-relaxed">
+              该条目已与当前刊期坑位完成绑定。将下方专属免登交稿链接发给作者后，作者上传的{" "}
+              <code className="font-mono">.docx</code> 原稿与高清配图将自动回填至此并转为「待初审 v1」，同时自动同步至电子落版总控台。
+            </p>
+          </div>
+        </div>
+
+        {(detailInvitesQuery.data ?? []).length > 0 ? (
+          <div className="space-y-2.5">
+            <div className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+              本稿专属免登交稿链接（{(detailInvitesQuery.data ?? []).length}）
+            </div>
+            {(detailInvitesQuery.data ?? []).map((inv) => (
+              <div
+                key={inv.id}
+                className="rounded-xl border border-border bg-background/70 p-3 flex flex-wrap items-center justify-between gap-2.5"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="font-mono text-xs text-foreground truncate">{inv.invite_url}</div>
+                  <div className="text-xs text-muted-foreground tabular-nums">
+                    已用 {inv.used_count} / {inv.max_uses} 次 · 有效期至{" "}
+                    {formatDateTime(inv.expires_at)}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={async () => {
+                      await navigator.clipboard.writeText(inv.invite_url).catch(() => {});
+                      toast.success("已复制本稿专属交稿链接");
+                    }}
+                  >
+                    <Copy className="h-3.5 w-3.5" /> 复制链接
+                  </Button>
+                  <Button size="sm" variant="outline" asChild>
+                    <a href={inv.invite_url} target="_blank" rel="noopener noreferrer">
+                      <ExternalLink className="h-3.5 w-3.5" /> 打开交稿页
+                    </a>
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          isEditor && (
+            <div className="pt-1">
+              <Button size="sm" onClick={() => openSubmissionInviteDialog(detail)}>
+                <Link2 className="h-4 w-4" /> 生成本稿专属免登交稿链接
+              </Button>
+            </div>
+          )
+        )}
+      </div>
+    ) : (
       <>
         {/* Editor / Original Preview / Diff Mode Switcher */}
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1110,7 +1223,8 @@ export function SubmissionsPage() {
           )}
         </div>
       </>
-    ) : null;
+    )
+  ) : null;
 
   const commentsPanelBody = (
     <>
@@ -1160,7 +1274,7 @@ export function SubmissionsPage() {
           size="sm"
           className="w-full h-8 text-sm"
           onClick={() => addCommentMutation.mutate()}
-          disabled={!commentText.trim() || addCommentMutation.isPending}
+          disabled={!latestVersion || !commentText.trim() || addCommentMutation.isPending}
         >
           <MessageSquarePlus className="h-3.5 w-3.5" /> 添加批注
         </Button>
@@ -1216,6 +1330,7 @@ export function SubmissionsPage() {
         <div className="flex items-center gap-1.5 overflow-x-auto max-w-full pb-0.5 sm:pb-0 whitespace-nowrap">
           {[
             { k: "", label: "全部" },
+            { k: "draft", label: "待交稿" },
             { k: "submitted", label: "待初审" },
             { k: "under_review", label: "审校中" },
             { k: "revision_needed", label: "退修中" },
@@ -1287,7 +1402,7 @@ export function SubmissionsPage() {
         </div>
       ) : isMobile ? (
         /* Mobile Portrait Master ↔ Detail Navigation */
-        mobileView === "list" || !detail || !latestVersion ? (
+        mobileView === "list" || !detail ? (
           <div className="flex-1 min-h-0 overflow-y-auto bg-card/50 divide-y divide-border/70">
             {listPanelBody}
           </div>
@@ -1368,7 +1483,7 @@ export function SubmissionsPage() {
             minSize="55%"
             className="flex flex-col min-w-0 overflow-hidden"
           >
-            {detail && latestVersion ? (
+            {detail ? (
               <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
                 {detailTopBar}
 

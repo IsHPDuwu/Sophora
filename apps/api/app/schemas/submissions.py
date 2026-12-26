@@ -102,6 +102,7 @@ class SubmissionCreateRequest(BaseModel):
     author_contact: str | None = Field(default=None, max_length=128)
     clean_markdown: str = Field(default="")
     editor_notes: str | None = None
+    status: Literal["draft", "submitted"] = "submitted"
 
 
 class SubmissionUpdateRequest(BaseModel):

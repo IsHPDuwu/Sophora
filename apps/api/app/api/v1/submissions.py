@@ -278,7 +278,7 @@ async def _create_invite_impl(
         if not sub or sub.publication_id != ctx.publication.id:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="关联稿件不存在")
         sub_title = sub.title
-        if not invitee_name:
+        if not invitee_name and sub.author_name and sub.author_name != "待定作者":
             invitee_name = sub.author_name
 
     invite = SubmissionInvite(
@@ -540,7 +540,11 @@ async def _build_public_invite_info(db: AsyncSession, token: str) -> PublicInvit
         existing_submission_id=existing_sub.id if existing_sub else None,
         existing_title=existing_sub.title if existing_sub else None,
         existing_subtitle=existing_sub.subtitle if existing_sub else None,
-        existing_author_name=existing_sub.author_name if existing_sub else None,
+        existing_author_name=(
+            None
+            if not existing_sub or existing_sub.author_name == "待定作者"
+            else existing_sub.author_name
+        ),
         existing_author_contact=existing_sub.author_contact if existing_sub else None,
         existing_status=existing_sub.status if existing_sub else None,
         existing_latest_version_num=latest_ver_num,
@@ -828,36 +832,40 @@ async def create_submission(
     ctx: PublicationContext = Depends(get_publication_context),
     db: AsyncSession = Depends(get_db),
 ) -> SubmissionDetailResponse:
+    is_draft = body.status == "draft"
     sub = Submission(
         publication_id=ctx.publication.id,
-        title=body.title,
-        subtitle=body.subtitle,
-        author_name=body.author_name,
-        author_contact=body.author_contact,
-        author_user_id=ctx.user.id,
+        title=body.title.strip(),
+        subtitle=body.subtitle.strip() if body.subtitle else None,
+        author_name=body.author_name.strip() or "待定作者",
+        author_contact=body.author_contact.strip() if body.author_contact else None,
+        author_user_id=None if is_draft else ctx.user.id,
         assigned_editor_id=ctx.user.id if ctx.has_any_role("chief_editor", "text_editor") else None,
-        status="submitted",
+        status="draft" if is_draft else "submitted",
     )
     db.add(sub)
     await db.flush()
 
-    wc = count_editorial_words(body.clean_markdown)
-    version = SubmissionVersion(
-        submission_id=sub.id,
-        version_num=1,
-        source_file_key=None,
-        clean_markdown=body.clean_markdown,
-        word_count=wc,
-        attachments_meta=[],
-        editor_notes=body.editor_notes,
-        created_by=ctx.user.id,
-    )
-    db.add(version)
-    await db.flush()
-    sub.current_version_id = version.id
-    await db.commit()
+    if not is_draft:
+        wc = count_editorial_words(body.clean_markdown)
+        version = SubmissionVersion(
+            submission_id=sub.id,
+            version_num=1,
+            source_file_key=None,
+            clean_markdown=body.clean_markdown,
+            word_count=wc,
+            attachments_meta=[],
+            editor_notes=body.editor_notes,
+            created_by=ctx.user.id,
+        )
+        db.add(version)
+        await db.flush()
+        sub.current_version_id = version.id
+        await db.commit()
+        run_submission_preflight.delay(str(version.id))
+    else:
+        await db.commit()
 
-    run_submission_preflight.delay(str(version.id))
     return await _serialize_submission_detail(db, sub)
 
 
