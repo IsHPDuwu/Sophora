@@ -1181,6 +1181,18 @@ export function SubmissionsPage() {
             </button>
             <button
               type="button"
+              onClick={() => setCanvasTab("annotated")}
+              className={cn(
+                "inline-flex items-center gap-1 rounded-md px-3 py-1 text-sm font-medium cursor-pointer transition-colors",
+                canvasTab === "annotated"
+                  ? "bg-card text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <Eye className="h-3.5 w-3.5" /> 预览
+            </button>
+            <button
+              type="button"
               onClick={() => {
                 if (officePreviewUrl && canvasTab !== "preview") {
                   setPreviewLoading(true);
@@ -1194,25 +1206,7 @@ export function SubmissionsPage() {
                   : "text-muted-foreground hover:text-foreground"
               )}
             >
-              <Eye className="h-3.5 w-3.5" /> 原稿预览
-            </button>
-            <button
-              type="button"
-              onClick={() => setCanvasTab("annotated")}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-sm font-medium cursor-pointer transition-colors",
-                canvasTab === "annotated"
-                  ? "bg-card text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              <MessageSquareText className="h-3.5 w-3.5" />
-              <span>带批注修订预览</span>
-              {latestComments.length > 0 && (
-                <span className="rounded-full bg-primary/12 text-primary px-1.5 py-0.5 text-xs font-mono leading-none font-semibold">
-                  {latestComments.length}
-                </span>
-              )}
+              <FileText className="h-3.5 w-3.5" /> 原稿预览
             </button>
             <button
               type="button"
@@ -1265,11 +1259,8 @@ export function SubmissionsPage() {
           )}
 
           {canvasTab === "annotated" && isDocxSource && (
-            <span className="text-xs text-muted-foreground tabular-nums">
-              Microsoft Office Online 带批注预览
-              {annotatedDocxQuery.data
-                ? `（已注入 ${annotatedDocxQuery.data.comments_count} 条批注）`
-                : ""}
+            <span className="text-xs text-muted-foreground">
+              Microsoft Office Online 在线预览
             </span>
           )}
 
@@ -1333,7 +1324,7 @@ export function SubmissionsPage() {
                       正在通过 Microsoft Office Online 加载 Word 原稿预览...
                     </div>
                     <div className="text-xs text-muted-foreground">
-                      首次加载可能需要数秒；如网络受限，可点击右上角「下载 DOCX」本地查看
+                      首次加载可能需要数秒；如网络受限，可点击右上角「下载原稿 DOCX」本地查看
                     </div>
                   </div>
                 </div>
@@ -1366,13 +1357,13 @@ export function SubmissionsPage() {
             <div className="flex-1 min-h-0 flex items-center justify-center rounded-xl border border-dashed border-border bg-card/50 p-6 text-center">
               <div className="space-y-2.5">
                 <div className="mx-auto h-11 w-11 rounded-xl bg-secondary text-muted-foreground flex items-center justify-center">
-                  <MessageSquareText className="h-5 w-5" />
+                  <FileText className="h-5 w-5" />
                 </div>
                 <div className="text-base font-medium text-foreground">
-                  当前版本无 .docx 原稿，无法生成带批注 Word 预览
+                  当前版本无 Word 文档可预览
                 </div>
                 <p className="text-sm text-muted-foreground max-w-md mx-auto">
-                  带批注修订预览基于标准 .docx 原稿注入原生 Word 批注；请先上传 .docx 稿件。
+                  仅通过 .docx 上传的稿件支持嵌入微软在线预览器。
                 </p>
               </div>
             </div>
@@ -1381,14 +1372,14 @@ export function SubmissionsPage() {
               <div className="space-y-3">
                 <AlertTriangle className="h-8 w-8 mx-auto text-destructive" />
                 <div className="text-sm font-medium text-destructive">
-                  生成带批注 Word 预览失败：{extractErrorMessage(annotatedDocxQuery.error)}
+                  加载文档预览失败：{extractErrorMessage(annotatedDocxQuery.error)}
                 </div>
                 <Button
                   size="sm"
                   variant="outline"
                   onClick={() => annotatedDocxQuery.refetch()}
                 >
-                  <RotateCcw className="h-3.5 w-3.5" /> 重试生成
+                  <RotateCcw className="h-3.5 w-3.5" /> 重试加载
                 </Button>
               </div>
             </div>
@@ -1402,12 +1393,10 @@ export function SubmissionsPage() {
                   <Loader2 className="h-7 w-7 animate-spin text-primary" />
                   <div className="space-y-1">
                     <div className="text-sm font-medium text-foreground">
-                      {annotatedDocxQuery.isPending || annotatedDocxQuery.isFetching
-                        ? `正在向 .docx 原稿注入 ${latestComments.length} 条审校批注...`
-                        : "正在通过 Microsoft Office Online 加载带批注 Word 预览..."}
+                      正在通过 Microsoft Office Online 加载文档预览...
                     </div>
                     <div className="text-xs text-muted-foreground">
-                      原生 Word 批注将在右侧边栏气泡呈现；也可点击右上角「下载带批注 DOCX」发给作者
+                      首次加载可能需要数秒；如网络受限，可点击右上角下载 DOCX 本地查看
                     </div>
                   </div>
                 </div>
@@ -1416,7 +1405,7 @@ export function SubmissionsPage() {
                 <iframe
                   key={annotatedOfficeUrl}
                   src={annotatedOfficeUrl}
-                  title={`${detail.title} 带批注修订预览`}
+                  title={`${detail.title} 预览`}
                   className="w-full h-full flex-1 border-0 bg-white"
                   onLoad={() => setAnnotatedIframeLoading(false)}
                 />
