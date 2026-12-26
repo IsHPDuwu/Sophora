@@ -26,6 +26,7 @@ import {
   Lock,
   LockOpen,
   MessageSquarePlus,
+  MessageSquareText,
   Pencil,
   Plus,
   RotateCcw,
@@ -35,7 +36,7 @@ import {
   ZoomIn,
 } from "lucide-react";
 import { toast } from "sonner";
-import { apiClient, extractErrorMessage } from "@/lib/api";
+import { apiClient, apiDownloadFile, extractErrorMessage } from "@/lib/api";
 import { cn, formatBytes, formatDateTime, SUBMISSION_STATUS_META } from "@/lib/utils";
 import { useIsMobile } from "@/lib/useIsMobile";
 import { useActiveRoles, useAppStore } from "@/stores/appStore";
@@ -171,9 +172,13 @@ export function SubmissionsPage() {
     searchParams.get("submissionId") ? "detail" : "list"
   );
   const [mobileDetailTab, setMobileDetailTab] = useState<"content" | "comments">("content");
-  const [canvasTab, setCanvasTab] = useState<"edit" | "preview" | "diff" | "media">("edit");
+  const [canvasTab, setCanvasTab] = useState<"edit" | "preview" | "annotated" | "diff" | "media">(
+    "edit"
+  );
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [annotatedIframeLoading, setAnnotatedIframeLoading] = useState(false);
   const [downloadingSource, setDownloadingSource] = useState(false);
+  const [downloadingAttachmentsZip, setDownloadingAttachmentsZip] = useState(false);
   const [expandedPreflightGroups, setExpandedPreflightGroups] = useState<Record<string, boolean>>(
     {}
   );
@@ -377,9 +382,61 @@ export function SubmissionsPage() {
   const latestComments = latestVersion?.comments ?? [];
   const sourceFileUrl = latestVersion?.source_file_url ?? null;
   const hasWordSource = Boolean(sourceFileUrl);
+  const isDocxSource = Boolean(latestVersion?.source_file_key?.toLowerCase().endsWith(".docx"));
   const officePreviewUrl = sourceFileUrl
     ? `https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(sourceFileUrl)}`
     : null;
+
+  const commentsFingerprint = useMemo(
+    () =>
+      latestComments
+        .map((c) => `${c.id}:${c.paragraph_index ?? ""}:${c.is_resolved ? 1 : 0}`)
+        .join("|"),
+    [latestComments]
+  );
+
+  const annotatedDocxQuery = useQuery({
+    queryKey: [
+      "submission-annotated-docx",
+      detail?.id ?? "none",
+      latestVersion?.id ?? "none",
+      commentsFingerprint,
+    ],
+    enabled: Boolean(detail && latestVersion && isDocxSource && canvasTab === "annotated"),
+    staleTime: 30_000,
+    queryFn: async () => {
+      const { data, error } = await apiClient.GET(
+        "/api/v1/submissions/{submission_id}/versions/{version_id}/annotated-docx",
+        {
+          params: { path: { submission_id: detail!.id, version_id: latestVersion!.id } },
+        }
+      );
+      if (error || !data) throw new Error(extractErrorMessage(error));
+      return data;
+    },
+  });
+
+  const annotatedOfficeUrl = annotatedDocxQuery.data?.preview_url
+    ? `https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(
+        annotatedDocxQuery.data.preview_url
+      )}`
+    : null;
+
+  useEffect(() => {
+    if (annotatedOfficeUrl) {
+      setAnnotatedIframeLoading(true);
+    } else {
+      setAnnotatedIframeLoading(false);
+    }
+  }, [annotatedOfficeUrl]);
+
+  const showCommentsSidebar = Boolean(detail && latestVersion && canvasTab === "edit");
+
+  useEffect(() => {
+    if (!showCommentsSidebar && mobileDetailTab === "comments") {
+      setMobileDetailTab("content");
+    }
+  }, [showCommentsSidebar, mobileDetailTab]);
 
   const detailInvitesQuery = useQuery({
     queryKey: ["submission-invites", activePublicationId, detail?.id ?? "none"],
@@ -767,6 +824,22 @@ export function SubmissionsPage() {
     }
   };
 
+  const handleDownloadAttachmentsZip = async (subId: string, versionId: string) => {
+    setDownloadingAttachmentsZip(true);
+    try {
+      const fallback = `${detail?.title || "manuscript"}_v${latestVersion?.version_num ?? 1}_配图(${latestAttachments.length}张).zip`;
+      await apiDownloadFile(
+        `/api/v1/submissions/${subId}/versions/${versionId}/attachments-zip`,
+        fallback
+      );
+      toast.success("已开始下载全部原始配图 ZIP");
+    } catch (err) {
+      toast.error(extractErrorMessage(err, "打包下载配图失败"));
+    } finally {
+      setDownloadingAttachmentsZip(false);
+    }
+  };
+
   const captureSelectedQuote = () => {
     const sel = window.getSelection()?.toString().trim();
     if (sel) {
@@ -1069,6 +1142,24 @@ export function SubmissionsPage() {
             </button>
             <button
               type="button"
+              onClick={() => setCanvasTab("annotated")}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-sm font-medium cursor-pointer transition-colors",
+                canvasTab === "annotated"
+                  ? "bg-card text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <MessageSquareText className="h-3.5 w-3.5" />
+              <span>带批注修订预览</span>
+              {latestComments.length > 0 && (
+                <span className="rounded-full bg-primary/12 text-primary px-1.5 py-0.5 text-xs font-mono leading-none font-semibold">
+                  {latestComments.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => setCanvasTab("diff")}
               className={cn(
                 "inline-flex items-center gap-1 rounded-md px-3 py-1 text-sm font-medium cursor-pointer transition-colors",
@@ -1115,6 +1206,33 @@ export function SubmissionsPage() {
             <span className="text-xs text-muted-foreground">
               Microsoft Office Online 原稿只读预览
             </span>
+          )}
+
+          {canvasTab === "annotated" && isDocxSource && (
+            <div className="flex items-center gap-2 flex-wrap">
+              {annotatedDocxQuery.data && (
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  已注入 {annotatedDocxQuery.data.comments_count} 条 Word 原生批注
+                </span>
+              )}
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-8 text-xs"
+                disabled={!annotatedDocxQuery.data?.download_url || annotatedDocxQuery.isFetching}
+                onClick={() => {
+                  const dl = annotatedDocxQuery.data?.download_url;
+                  if (dl) window.open(dl, "_blank", "noopener,noreferrer");
+                }}
+              >
+                {annotatedDocxQuery.isFetching ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <FileDown className="h-3.5 w-3.5" />
+                )}{" "}
+                下载带批注 DOCX
+              </Button>
+            </div>
           )}
 
           {canvasTab === "diff" && detailVersions.length > 1 && (
@@ -1203,6 +1321,68 @@ export function SubmissionsPage() {
                   仅通过 .doc / .docx 上传的稿件支持嵌入微软原稿预览器；纯 Markdown 或在线粘贴的文稿请在「Tiptap 正文审校」中查看。
                 </p>
               </div>
+            </div>
+          )
+        ) : canvasTab === "annotated" ? (
+          !isDocxSource ? (
+            <div className="flex-1 min-h-0 flex items-center justify-center rounded-xl border border-dashed border-border bg-card/50 p-6 text-center">
+              <div className="space-y-2.5">
+                <div className="mx-auto h-11 w-11 rounded-xl bg-secondary text-muted-foreground flex items-center justify-center">
+                  <MessageSquareText className="h-5 w-5" />
+                </div>
+                <div className="text-base font-medium text-foreground">
+                  当前版本无 .docx 原稿，无法生成带批注 Word 预览
+                </div>
+                <p className="text-sm text-muted-foreground max-w-md mx-auto">
+                  带批注修订预览基于标准 .docx 原稿注入原生 Word 批注；请先上传 .docx 稿件。
+                </p>
+              </div>
+            </div>
+          ) : annotatedDocxQuery.isError ? (
+            <div className="flex-1 min-h-0 flex items-center justify-center rounded-xl border border-dashed border-border bg-card/50 p-6 text-center">
+              <div className="space-y-3">
+                <AlertTriangle className="h-8 w-8 mx-auto text-destructive" />
+                <div className="text-sm font-medium text-destructive">
+                  生成带批注 Word 预览失败：{extractErrorMessage(annotatedDocxQuery.error)}
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => annotatedDocxQuery.refetch()}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" /> 重试生成
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="relative flex-1 min-h-0 flex flex-col rounded-xl border border-border bg-card overflow-hidden shadow-xs">
+              {(annotatedDocxQuery.isPending ||
+                annotatedDocxQuery.isFetching ||
+                annotatedIframeLoading ||
+                !annotatedOfficeUrl) && (
+                <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-card/95 backdrop-blur-xs p-6 text-center">
+                  <Loader2 className="h-7 w-7 animate-spin text-primary" />
+                  <div className="space-y-1">
+                    <div className="text-sm font-medium text-foreground">
+                      {annotatedDocxQuery.isPending || annotatedDocxQuery.isFetching
+                        ? `正在向 .docx 原稿注入 ${latestComments.length} 条审校批注...`
+                        : "正在通过 Microsoft Office Online 加载带批注 Word 预览..."}
+                    </div>
+                    <div className="text-xs text-muted-foreground">
+                      原生 Word 批注将在右侧边栏气泡呈现；也可点击右上角「下载带批注 DOCX」发给作者
+                    </div>
+                  </div>
+                </div>
+              )}
+              {annotatedOfficeUrl && (
+                <iframe
+                  key={annotatedOfficeUrl}
+                  src={annotatedOfficeUrl}
+                  title={`${detail.title} 带批注修订预览`}
+                  className="w-full h-full flex-1 border-0 bg-white"
+                  onLoad={() => setAnnotatedIframeLoading(false)}
+                />
+              )}
             </div>
           )
         ) : canvasTab === "diff" ? (
@@ -1394,14 +1574,36 @@ export function SubmissionsPage() {
             {/* Original High-Res Images Gallery */}
             <div className="rounded-xl border border-border bg-card p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-sm font-semibold flex items-center gap-1.5">
-                  <ImageIcon className="h-4 w-4 text-primary shrink-0" />
-                  原始高清配图画廊（{latestAttachments.length} 张）
+                <div className="flex items-center gap-2 flex-wrap">
+                  <div className="text-sm font-semibold flex items-center gap-1.5">
+                    <ImageIcon className="h-4 w-4 text-primary shrink-0" />
+                    原始高清配图画廊（{latestAttachments.length} 张）
+                  </div>
+                  {latestAttachments.length > 0 && (
+                    <span className="text-xs text-muted-foreground hidden sm:inline">
+                      点击缩略图放大预览（支持 ← / → 切换）
+                    </span>
+                  )}
                 </div>
                 {latestAttachments.length > 0 && (
-                  <span className="text-xs text-muted-foreground">
-                    点击缩略图可放大预览，支持键盘 ← / → 切换
-                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-8 text-xs shrink-0"
+                    disabled={downloadingAttachmentsZip}
+                    onClick={() => handleDownloadAttachmentsZip(detail.id, latestVersion.id)}
+                  >
+                    {downloadingAttachmentsZip ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" /> 打包中...
+                      </>
+                    ) : (
+                      <>
+                        <Download className="h-3.5 w-3.5" /> 下载全部配图 (ZIP)
+                      </>
+                    )}
+                  </Button>
                 )}
               </div>
 
@@ -1427,11 +1629,11 @@ export function SubmissionsPage() {
                         key={imgKey}
                         className="rounded-xl border border-border bg-background/60 overflow-hidden flex flex-col hover:border-primary/45 transition-colors"
                       >
-                        {/* Clickable Thumbnail Preview */}
+                        {/* Clickable Thumbnail Preview (light neutral backdrop for transparent black formulas/line-art) */}
                         <button
                           type="button"
                           onClick={() => setLightboxIdx(idx)}
-                          className="group relative aspect-[16/10] w-full bg-muted/50 border-b border-border/70 overflow-hidden flex items-center justify-center cursor-zoom-in"
+                          className="group relative aspect-[16/10] w-full bg-neutral-100 border-b border-border/70 overflow-hidden flex items-center justify-center cursor-zoom-in p-1"
                           title={`点击放大预览：${filename}`}
                         >
                           {previewUrl && !isBroken ? (
@@ -1443,7 +1645,7 @@ export function SubmissionsPage() {
                                 onError={() =>
                                   setBrokenPreviewKeys((prev) => ({ ...prev, [imgKey]: true }))
                                 }
-                                className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                                className="w-full h-full object-contain bg-neutral-100 transition-transform duration-200 group-hover:scale-[1.03]"
                               />
                               <div className="absolute inset-0 bg-black/0 group-hover:bg-black/25 transition-colors flex items-center justify-center">
                                 <span className="opacity-0 group-hover:opacity-100 transition-opacity inline-flex items-center gap-1 rounded-full bg-black/70 text-white px-2.5 py-1 text-xs font-medium shadow-sm">
@@ -1702,37 +1904,39 @@ export function SubmissionsPage() {
               >
                 <ArrowLeft className="h-4 w-4" /> 返回列表
               </button>
-              <div className="inline-flex rounded-md border border-border bg-card p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setMobileDetailTab("content")}
-                  className={cn(
-                    "px-2.5 py-1 text-xs rounded font-medium cursor-pointer",
-                    mobileDetailTab === "content"
-                      ? "bg-primary text-primary-foreground"
-                      : "text-muted-foreground"
-                  )}
-                >
-                  正文 / 对比
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMobileDetailTab("comments")}
-                  className={cn(
-                    "px-2.5 py-1 text-xs rounded font-medium cursor-pointer",
-                    mobileDetailTab === "comments"
-                      ? "bg-primary text-primary-foreground"
-                      : "text-muted-foreground"
-                  )}
-                >
-                  审校批注 ({latestComments.length})
-                </button>
-              </div>
+              {showCommentsSidebar && (
+                <div className="inline-flex rounded-md border border-border bg-card p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setMobileDetailTab("content")}
+                    className={cn(
+                      "px-2.5 py-1 text-xs rounded font-medium cursor-pointer",
+                      mobileDetailTab === "content"
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground"
+                    )}
+                  >
+                    正文审校
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMobileDetailTab("comments")}
+                    className={cn(
+                      "px-2.5 py-1 text-xs rounded font-medium cursor-pointer",
+                      mobileDetailTab === "comments"
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground"
+                    )}
+                  >
+                    审校批注 ({latestComments.length})
+                  </button>
+                </div>
+              )}
             </div>
 
             {detailTopBar}
 
-            {mobileDetailTab === "content" ? (
+            {!showCommentsSidebar || mobileDetailTab === "content" ? (
               <div className="flex-1 min-h-0 flex flex-col overflow-hidden p-3.5 gap-3">
                 {editorPanelBody}
               </div>
@@ -1774,35 +1978,41 @@ export function SubmissionsPage() {
               <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
                 {detailTopBar}
 
-                {/* Inner Resizable Split: Manuscript/Diff + Images (68%) | Paragraph Comments (32%) */}
-                <ResizablePanelGroup
-                  storageId="sophora-submissions-inner"
-                  orientation="horizontal"
-                  className="flex-1 min-h-0"
-                >
-                  {/* Center Full-Height Tabbed Manuscript / Preview / Diff / Media Workspace (default 68%) */}
-                  <ResizablePanel
-                    id="subs-editor"
-                    defaultSize="68%"
-                    minSize="45%"
-                    className="flex flex-col min-h-0 overflow-hidden p-4 sm:p-5 gap-3.5"
+                {showCommentsSidebar ? (
+                  /* Tiptap Editorial Mode: Inner Resizable Split (68% Editor | 32% Paragraph Comments) */
+                  <ResizablePanelGroup
+                    storageId="sophora-submissions-inner"
+                    orientation="horizontal"
+                    className="flex-1 min-h-0"
                   >
+                    <ResizablePanel
+                      id="subs-editor"
+                      defaultSize="68%"
+                      minSize="45%"
+                      className="flex flex-col min-h-0 overflow-hidden p-4 sm:p-5 gap-3.5"
+                    >
+                      {editorPanelBody}
+                    </ResizablePanel>
+
+                    <ResizableHandle />
+
+                    {/* Right Paragraph / Quote Comments Sidebar (only shown in Tiptap edit tab) */}
+                    <ResizablePanel
+                      id="subs-comments"
+                      defaultSize="32%"
+                      minSize="22%"
+                      maxSize="48%"
+                      className="bg-card/70 flex flex-col overflow-hidden"
+                    >
+                      {commentsPanelBody}
+                    </ResizablePanel>
+                  </ResizablePanelGroup>
+                ) : (
+                  /* Full-Width 100% Canvas for Original Preview / Annotated Preview / Diff / Media & Preflight */
+                  <div className="flex-1 min-h-0 flex flex-col overflow-hidden p-4 sm:p-5 gap-3.5">
                     {editorPanelBody}
-                  </ResizablePanel>
-
-                  <ResizableHandle />
-
-                  {/* Right Paragraph / Quote Comments Sidebar (default 32%) */}
-                  <ResizablePanel
-                    id="subs-comments"
-                    defaultSize="32%"
-                    minSize="22%"
-                    maxSize="48%"
-                    className="bg-card/70 flex flex-col overflow-hidden"
-                  >
-                    {commentsPanelBody}
-                  </ResizablePanel>
-                </ResizablePanelGroup>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="flex-1 flex items-center justify-center text-sm text-muted-foreground">
@@ -1861,7 +2071,7 @@ export function SubmissionsPage() {
                   </DialogDescription>
                 </DialogHeader>
 
-                <div className="relative rounded-xl border border-border flatplan-grid bg-muted/30 flex items-center justify-center min-h-[260px] max-h-[70dvh] overflow-hidden p-2 sm:p-4">
+                <div className="relative rounded-xl border border-border bg-neutral-100 flex items-center justify-center min-h-[260px] max-h-[70dvh] overflow-hidden p-3 sm:p-5">
                   {previewUrl && !isBroken ? (
                     <img
                       src={previewUrl}
@@ -1869,7 +2079,7 @@ export function SubmissionsPage() {
                       onError={() =>
                         setBrokenPreviewKeys((prev) => ({ ...prev, [imgKey]: true }))
                       }
-                      className="max-h-[65dvh] max-w-full w-auto h-auto object-contain rounded-lg shadow-md"
+                      className="max-h-[64dvh] max-w-full w-auto h-auto object-contain bg-neutral-100 rounded-lg shadow-sm"
                     />
                   ) : (
                     <div className="py-12 text-center space-y-2 text-muted-foreground">

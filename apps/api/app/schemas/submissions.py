@@ -189,3 +189,11 @@ class LockSubmissionRequest(BaseModel):
 
 class UnlockSubmissionRequest(BaseModel):
     target_status: Literal["under_review", "revision_needed"] = "under_review"
+
+
+class AnnotatedDocxResponse(BaseModel):
+    preview_url: str
+    download_url: str
+    filename: str
+    comments_count: int
+    cache_key: str

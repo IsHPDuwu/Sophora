@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import hashlib
 import io
+import json
 import mimetypes
 import zipfile
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi.responses import RedirectResponse, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -26,6 +30,7 @@ from app.models.submissions import (
 from app.models.users import Publication, User
 from app.schemas.common import MessageResponse, PresignedDownloadResponse
 from app.schemas.submissions import (
+    AnnotatedDocxResponse,
     InviteCreateRequest,
     InviteResponse,
     InviteUpdateRequest,
@@ -44,6 +49,7 @@ from app.schemas.submissions import (
     UnlockSubmissionRequest,
 )
 from app.services.doc_extractor import count_editorial_words, inspect_image_bytes
+from app.services.docx_annotator import WordCommentInput, inject_comments_into_docx
 from app.services.submission_service import (
     build_locked_asset_bundle,
     ingest_submission_files,
@@ -1273,3 +1279,175 @@ async def download_submission_source_file(
         response_content_type=ctype,
     )
     return PresignedDownloadResponse(download_url=url)
+
+
+@router.get("/submissions/{submission_id}/versions/{version_id}/attachments-zip")
+async def download_version_attachments_zip(
+    submission_id: UUID,
+    version_id: UUID,
+    ctx: PublicationContext = Depends(get_publication_context),
+    db: AsyncSession = Depends(get_db),
+) -> StreamingResponse:
+    sub = await db.get(Submission, submission_id)
+    if not sub or sub.publication_id != ctx.publication.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="稿件不存在")
+    version = await db.get(SubmissionVersion, version_id)
+    if not version or version.submission_id != sub.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本不存在")
+
+    attachments = version.attachments_meta or []
+    if not attachments:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="当前版本暂无配图可打包")
+
+    storage = get_storage()
+    buf = io.BytesIO()
+    used_names: set[str] = set()
+    packed_count = 0
+
+    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for att in attachments:
+            fkey = att.get("file_key")
+            if not fkey or not storage.object_exists(storage.bucket_drafts, str(fkey)):
+                continue
+            fname = safe_filename(str(att.get("filename") or f"image_{packed_count + 1}.bin"))
+            if fname in used_names:
+                stem, dot, ext = fname.rpartition(".")
+                if dot:
+                    fname = f"{stem}_{packed_count + 1}.{ext}"
+                else:
+                    fname = f"{fname}_{packed_count + 1}"
+            used_names.add(fname)
+            zf.writestr(fname, storage.get_bytes(storage.bucket_drafts, str(fkey)))
+            packed_count += 1
+
+    if packed_count == 0:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="未找到可下载的原始配图文件")
+
+    buf.seek(0)
+    zip_name = f"{safe_filename(sub.title)}_v{version.version_num}_配图({packed_count}张).zip"
+    ascii_fallback = f"v{version.version_num}_images_{packed_count}.zip"
+    disposition = f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{quote(zip_name)}'
+
+    return StreamingResponse(
+        buf,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": disposition,
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.get(
+    "/submissions/{submission_id}/versions/{version_id}/annotated-docx",
+    response_model=AnnotatedDocxResponse,
+)
+async def get_annotated_docx(
+    submission_id: UUID,
+    version_id: UUID,
+    download: bool = Query(default=False),
+    ctx: PublicationContext = Depends(get_publication_context),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    sub = await db.get(Submission, submission_id)
+    if not sub or sub.publication_id != ctx.publication.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="稿件不存在")
+
+    version = (
+        await db.execute(
+            select(SubmissionVersion)
+            .options(selectinload(SubmissionVersion.comments))
+            .where(
+                SubmissionVersion.id == version_id,
+                SubmissionVersion.submission_id == sub.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if not version:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本不存在")
+    if not version.source_file_key or not version.source_file_key.lower().endswith(".docx"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="当前版本无 .docx 原稿，无法生成带批注 Word 文档",
+        )
+
+    storage = get_storage()
+    if not storage.object_exists(storage.bucket_drafts, version.source_file_key):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="原始 .docx 文件不存在")
+
+    comments = list(version.comments or [])
+    author_ids = {c.author_id for c in comments}
+    author_names = await _user_name_map(db, author_ids)
+
+    fingerprint_payload = {
+        "version_id": str(version.id),
+        "source_key": version.source_file_key,
+        "comments": [
+            {
+                "id": str(c.id),
+                "p": c.paragraph_index,
+                "q": c.quote_text,
+                "c": c.comment,
+                "r": c.is_resolved,
+                "a": author_names.get(c.author_id, "编辑部"),
+                "t": c.created_at.isoformat() if c.created_at else "",
+            }
+            for c in comments
+        ],
+    }
+    digest = hashlib.sha256(
+        json.dumps(fingerprint_payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    ).hexdigest()[:16]
+
+    cache_key = f"annotated/{sub.id}/v{version.version_num}_{digest}.docx"
+    if not storage.object_exists(storage.bucket_cache, cache_key):
+        raw_docx = storage.get_bytes(storage.bucket_drafts, version.source_file_key)
+        comment_inputs = [
+            WordCommentInput(
+                author_name=author_names.get(c.author_id) or "编辑部",
+                comment_text=c.comment,
+                created_at=c.created_at or datetime.now(UTC),
+                paragraph_index=c.paragraph_index,
+                quote_text=c.quote_text,
+                is_resolved=c.is_resolved,
+            )
+            for c in comments
+        ]
+        try:
+            annotated_bytes = inject_comments_into_docx(raw_docx, comment_inputs)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        storage.put_bytes(
+            bucket=storage.bucket_cache,
+            key=cache_key,
+            data=annotated_bytes,
+            content_type=DOCX_CONTENT_TYPE,
+        )
+
+    download_filename = f"{safe_filename(sub.title)}_v{version.version_num}_带批注.docx"
+    preview_url = storage.presign_get(
+        bucket=storage.bucket_cache,
+        key=cache_key,
+        expires_in=3600,
+        download_filename="manuscript.docx",
+        response_content_type=DOCX_CONTENT_TYPE,
+        inline=True,
+    )
+    download_url = storage.presign_get(
+        bucket=storage.bucket_cache,
+        key=cache_key,
+        expires_in=3600,
+        download_filename=download_filename,
+        response_content_type=DOCX_CONTENT_TYPE,
+    )
+
+    if download:
+        return RedirectResponse(url=download_url, status_code=status.HTTP_302_FOUND)
+
+    return AnnotatedDocxResponse(
+        preview_url=preview_url,
+        download_url=download_url,
+        filename=download_filename,
+        comments_count=len(comments),
+        cache_key=cache_key,
+    )

@@ -140,3 +140,68 @@ export async function apiUploadForm<T>(
   }
   return (await resp.json()) as T;
 }
+
+/** Helper for authenticated binary file downloads (parses RFC 5987 UTF-8 filename*) */
+export async function apiDownloadFile(url: string, fallbackFilename: string): Promise<void> {
+  const buildHeaders = () => {
+    const h = new Headers();
+    const { accessToken, activePublicationId } = useAppStore.getState();
+    if (accessToken) h.set("Authorization", `Bearer ${accessToken}`);
+    if (activePublicationId) h.set("X-Publication-ID", activePublicationId);
+    return h;
+  };
+
+  let resp = await fetch(url, {
+    method: "GET",
+    headers: buildHeaders(),
+    credentials: "include",
+  });
+  if (resp.status === 401) {
+    const newToken = await refreshAccessToken();
+    if (newToken) {
+      resp = await fetch(url, {
+        method: "GET",
+        headers: buildHeaders(),
+        credentials: "include",
+      });
+    }
+  }
+  if (!resp.ok) {
+    let errBody: unknown = null;
+    try {
+      errBody = await resp.json();
+    } catch {
+      errBody = null;
+    }
+    throw new Error(extractErrorMessage(errBody, `下载失败（HTTP ${resp.status}）`));
+  }
+
+  let filename = fallbackFilename;
+  const cd = resp.headers.get("Content-Disposition") ?? "";
+  const utf8Match = cd.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      filename = decodeURIComponent(utf8Match[1].trim());
+    } catch {
+      // keep fallback
+    }
+  } else {
+    const plainMatch = cd.match(/filename\s*=\s*"?([^";]+)"?/i);
+    if (plainMatch?.[1]) {
+      filename = plainMatch[1].trim();
+    }
+  }
+
+  const blob = await resp.blob();
+  const objUrl = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
+  }
+}
