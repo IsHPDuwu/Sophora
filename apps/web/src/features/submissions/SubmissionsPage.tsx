@@ -9,8 +9,10 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Copy,
   Download,
   ExternalLink,
@@ -89,6 +91,65 @@ function estimatePages(words: number | null | undefined): number {
   return Math.max(1, Math.ceil(words / 1200));
 }
 
+interface PreflightFindingGroup {
+  key: string;
+  level: string;
+  title: string;
+  suggestion: string | null;
+  items: Array<Record<string, unknown>>;
+}
+
+function groupPreflightFindings(
+  findings: Array<Record<string, unknown>>
+): PreflightFindingGroup[] {
+  const map = new Map<string, PreflightFindingGroup>();
+  for (const f of findings) {
+    const level = String(f.level ?? "WARNING").toUpperCase();
+    const msg = String(f.message ?? "").trim();
+    const suggestion = typeof f.suggestion === "string" && f.suggestion.trim() ? f.suggestion.trim() : null;
+
+    let key: string;
+    let baseTitle: string;
+
+    if (msg.includes("配图分辨率不足")) {
+      const reqMatch = msg.match(/要求\s*(\d+px)/);
+      const threshold = reqMatch ? reqMatch[1] : "1200px";
+      key = `${level}::low_res::${threshold}`;
+      baseTitle = `配图长边不足 ${threshold}`;
+    } else if (msg.includes("未替换占位符")) {
+      key = `${level}::placeholder`;
+      baseTitle = "存在疑似未替换占位符";
+    } else {
+      const prefix = msg.split(/[：:]/, 1)[0]?.trim() || msg.slice(0, 24) || "预检提示";
+      key = `${level}::${prefix}`;
+      baseTitle = prefix;
+    }
+
+    const existing = map.get(key);
+    if (existing) {
+      existing.items.push(f);
+    } else {
+      map.set(key, {
+        key,
+        level,
+        title: baseTitle,
+        suggestion,
+        items: [f],
+      });
+    }
+  }
+
+  return Array.from(map.values()).map((g) => {
+    if (g.items.length >= 2) {
+      const unit = g.key.includes("::low_res::")
+        ? `共 ${g.items.length} 张${g.title}`
+        : `共 ${g.items.length} 处${g.title}`;
+      return { ...g, title: unit };
+    }
+    return g;
+  });
+}
+
 type SlotType = "cover" | "front_matter" | "toc" | "article";
 type CoverPos = "FULL_SPREAD" | "C1" | "C2" | "C3" | "C4";
 type DeliveryStructureMode = "standard" | "p1_blank_p2_cond_cover";
@@ -110,9 +171,12 @@ export function SubmissionsPage() {
     searchParams.get("submissionId") ? "detail" : "list"
   );
   const [mobileDetailTab, setMobileDetailTab] = useState<"content" | "comments">("content");
-  const [canvasTab, setCanvasTab] = useState<"edit" | "preview" | "diff">("edit");
+  const [canvasTab, setCanvasTab] = useState<"edit" | "preview" | "diff" | "media">("edit");
   const [previewLoading, setPreviewLoading] = useState(false);
   const [downloadingSource, setDownloadingSource] = useState(false);
+  const [expandedPreflightGroups, setExpandedPreflightGroups] = useState<Record<string, boolean>>(
+    {}
+  );
   const [diffBaseVerNum, setDiffBaseVerNum] = useState<number | null>(null);
   const [revisionNotes, setRevisionNotes] = useState("");
   const [commentText, setCommentText] = useState("");
@@ -346,12 +410,22 @@ export function SubmissionsPage() {
       }
       setCanvasTab("edit");
       setPreviewLoading(false);
+      setExpandedPreflightGroups({});
       setLightboxIdx(null);
       setBrokenPreviewKeys({});
     }
   }, [editor, latestVersion?.id, detail?.status, isEditor]);
 
   const latestAttachments = latestVersion?.attachments_meta ?? [];
+  const latestPreflightReport = latestVersion?.preflight_report ?? [];
+  const preflightErrorCount = useMemo(
+    () => latestPreflightReport.filter((f) => String(f.level ?? "").toUpperCase() === "ERROR").length,
+    [latestPreflightReport]
+  );
+  const groupedPreflight = useMemo(
+    () => groupPreflightFindings(latestPreflightReport),
+    [latestPreflightReport]
+  );
   const activeLightboxAtt =
     lightboxIdx !== null && lightboxIdx >= 0 && lightboxIdx < latestAttachments.length
       ? latestAttachments[lightboxIdx]
@@ -894,72 +968,76 @@ export function SubmissionsPage() {
 
   const editorPanelBody = detail ? (
     !latestVersion ? (
-      <div className="rounded-2xl border border-dashed border-border bg-card p-6 sm:p-8 space-y-5">
-        <div className="flex items-start gap-3.5">
-          <div className="h-11 w-11 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
-            <Link2 className="h-5 w-5" />
-          </div>
-          <div className="space-y-1">
-            <h3 className="font-editorial text-xl font-bold">等待外部作者提交首版原稿</h3>
-            <p className="text-sm text-muted-foreground leading-relaxed">
-              该条目已与当前刊期坑位完成绑定。将下方专属免登交稿链接发给作者后，作者上传的{" "}
-              <code className="font-mono">.docx</code> 原稿与高清配图将自动回填至此并转为「待初审 v1」，同时自动同步至电子落版总控台。
-            </p>
-          </div>
-        </div>
-
-        {(detailInvitesQuery.data ?? []).length > 0 ? (
-          <div className="space-y-2.5">
-            <div className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-              本稿专属免登交稿链接（{(detailInvitesQuery.data ?? []).length}）
+      <div className="flex-1 min-h-0 overflow-y-auto">
+        <div className="rounded-2xl border border-dashed border-border bg-card p-6 sm:p-8 space-y-5">
+          <div className="flex items-start gap-3.5">
+            <div className="h-11 w-11 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
+              <Link2 className="h-5 w-5" />
             </div>
-            {(detailInvitesQuery.data ?? []).map((inv) => (
-              <div
-                key={inv.id}
-                className="rounded-xl border border-border bg-background/70 p-3 flex flex-wrap items-center justify-between gap-2.5"
-              >
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="font-mono text-xs text-foreground truncate">{inv.invite_url}</div>
-                  <div className="text-xs text-muted-foreground tabular-nums">
-                    已用 {inv.used_count} / {inv.max_uses} 次 · 有效期至{" "}
-                    {formatDateTime(inv.expires_at)}
+            <div className="space-y-1">
+              <h3 className="font-editorial text-xl font-bold">等待外部作者提交首版原稿</h3>
+              <p className="text-sm text-muted-foreground leading-relaxed">
+                该条目已与当前刊期坑位完成绑定。将下方专属免登交稿链接发给作者后，作者上传的{" "}
+                <code className="font-mono">.docx</code> 原稿与高清配图将自动回填至此并转为「待初审 v1」，同时自动同步至电子落版总控台。
+              </p>
+            </div>
+          </div>
+
+          {(detailInvitesQuery.data ?? []).length > 0 ? (
+            <div className="space-y-2.5">
+              <div className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                本稿专属免登交稿链接（{(detailInvitesQuery.data ?? []).length}）
+              </div>
+              {(detailInvitesQuery.data ?? []).map((inv) => (
+                <div
+                  key={inv.id}
+                  className="rounded-xl border border-border bg-background/70 p-3 flex flex-wrap items-center justify-between gap-2.5"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="font-mono text-xs text-foreground truncate">
+                      {inv.invite_url}
+                    </div>
+                    <div className="text-xs text-muted-foreground tabular-nums">
+                      已用 {inv.used_count} / {inv.max_uses} 次 · 有效期至{" "}
+                      {formatDateTime(inv.expires_at)}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={async () => {
+                        await navigator.clipboard.writeText(inv.invite_url).catch(() => {});
+                        toast.success("已复制本稿专属交稿链接");
+                      }}
+                    >
+                      <Copy className="h-3.5 w-3.5" /> 复制链接
+                    </Button>
+                    <Button size="sm" variant="outline" asChild>
+                      <a href={inv.invite_url} target="_blank" rel="noopener noreferrer">
+                        <ExternalLink className="h-3.5 w-3.5" /> 打开交稿页
+                      </a>
+                    </Button>
                   </div>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={async () => {
-                      await navigator.clipboard.writeText(inv.invite_url).catch(() => {});
-                      toast.success("已复制本稿专属交稿链接");
-                    }}
-                  >
-                    <Copy className="h-3.5 w-3.5" /> 复制链接
-                  </Button>
-                  <Button size="sm" variant="outline" asChild>
-                    <a href={inv.invite_url} target="_blank" rel="noopener noreferrer">
-                      <ExternalLink className="h-3.5 w-3.5" /> 打开交稿页
-                    </a>
-                  </Button>
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : (
-          isEditor && (
-            <div className="pt-1">
-              <Button size="sm" onClick={() => openSubmissionInviteDialog(detail)}>
-                <Link2 className="h-4 w-4" /> 生成本稿专属免登交稿链接
-              </Button>
+              ))}
             </div>
-          )
-        )}
+          ) : (
+            isEditor && (
+              <div className="pt-1">
+                <Button size="sm" onClick={() => openSubmissionInviteDialog(detail)}>
+                  <Link2 className="h-4 w-4" /> 生成本稿专属免登交稿链接
+                </Button>
+              </div>
+            )
+          )}
+        </div>
       </div>
     ) : (
       <>
-        {/* Editor / Original Preview / Diff Mode Switcher */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex rounded-lg border border-border bg-secondary/60 p-0.5">
+        {/* Editor / Original Preview / Diff / Media & Preflight Mode Switcher */}
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex flex-wrap items-center rounded-lg border border-border bg-secondary/60 p-0.5 gap-0.5">
             <button
               type="button"
               onClick={() => setCanvasTab("edit")}
@@ -1001,6 +1079,36 @@ export function SubmissionsPage() {
             >
               <GitCompare className="h-3.5 w-3.5" /> 版本对比 ({detailVersions.length})
             </button>
+            <button
+              type="button"
+              onClick={() => setCanvasTab("media")}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-sm font-medium cursor-pointer transition-colors",
+                canvasTab === "media"
+                  ? "bg-card text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <ImageIcon className="h-3.5 w-3.5" />
+              <span>配图与体检</span>
+              <span className="rounded-full bg-secondary px-1.5 py-0.5 text-xs font-mono leading-none text-foreground/80">
+                {latestAttachments.length}
+              </span>
+              {latestPreflightReport.length > 0 && (
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-xs font-mono leading-none font-semibold",
+                    preflightErrorCount > 0
+                      ? "bg-red-100 text-red-700 dark:bg-red-950/80 dark:text-red-300"
+                      : "bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300"
+                  )}
+                  title={`${latestPreflightReport.length} 条文稿/配图预检告警`}
+                >
+                  <AlertTriangle className="h-3 w-3" />
+                  {latestPreflightReport.length}
+                </span>
+              )}
+            </button>
           </div>
 
           {canvasTab === "preview" && officePreviewUrl && (
@@ -1030,17 +1138,17 @@ export function SubmissionsPage() {
           )}
         </div>
 
-        {/* Manuscript Canvas */}
+        {/* Full-Height Active Tab Canvas */}
         {canvasTab === "edit" ? (
-          <div className="space-y-3">
+          <div className="flex-1 min-h-0 flex flex-col gap-3">
             <div
               onMouseUp={captureSelectedQuote}
-              className="rounded-xl border border-border bg-card p-3.5 sm:p-5 shadow-xs"
+              className="flex-1 min-h-0 overflow-y-auto rounded-xl border border-border bg-card p-4 sm:p-5 shadow-xs"
             >
-              <EditorContent editor={editor} />
+              <EditorContent editor={editor} className="min-h-full" />
             </div>
             {isEditor && detail.status !== "text_locked" && (
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <div className="shrink-0 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                 <Input
                   placeholder="填写本次修改备注（可选）..."
                   value={revisionNotes}
@@ -1060,7 +1168,7 @@ export function SubmissionsPage() {
           </div>
         ) : canvasTab === "preview" ? (
           officePreviewUrl ? (
-            <div className="relative flex flex-col rounded-xl border border-border bg-card overflow-hidden shadow-xs min-h-[68vh] h-[calc(100vh-15.5rem)]">
+            <div className="relative flex-1 min-h-0 flex flex-col rounded-xl border border-border bg-card overflow-hidden shadow-xs">
               {previewLoading && (
                 <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-card/95 backdrop-blur-xs p-6 text-center">
                   <Loader2 className="h-7 w-7 animate-spin text-primary" />
@@ -1078,195 +1186,327 @@ export function SubmissionsPage() {
                 key={officePreviewUrl}
                 src={officePreviewUrl}
                 title={`${detail.title} 原稿预览`}
-                className="w-full flex-1 border-0 bg-white"
+                className="w-full h-full flex-1 border-0 bg-white"
                 onLoad={() => setPreviewLoading(false)}
               />
             </div>
           ) : (
-            <div className="rounded-xl border border-dashed border-border bg-card/50 py-16 px-6 text-center space-y-2.5">
-              <div className="mx-auto h-11 w-11 rounded-xl bg-secondary text-muted-foreground flex items-center justify-center">
-                <FileText className="h-5 w-5" />
+            <div className="flex-1 min-h-0 flex items-center justify-center rounded-xl border border-dashed border-border bg-card/50 p-6 text-center">
+              <div className="space-y-2.5">
+                <div className="mx-auto h-11 w-11 rounded-xl bg-secondary text-muted-foreground flex items-center justify-center">
+                  <FileText className="h-5 w-5" />
+                </div>
+                <div className="text-base font-medium text-foreground">
+                  当前版本无 Word 原稿可预览
+                </div>
+                <p className="text-sm text-muted-foreground max-w-md mx-auto">
+                  仅通过 .doc / .docx 上传的稿件支持嵌入微软原稿预览器；纯 Markdown 或在线粘贴的文稿请在「Tiptap 正文审校」中查看。
+                </p>
               </div>
-              <div className="text-base font-medium text-foreground">
-                当前版本无 Word 原稿可预览
-              </div>
-              <p className="text-sm text-muted-foreground max-w-md mx-auto">
-                仅通过 .doc / .docx 上传的稿件支持嵌入微软原稿预览器；纯 Markdown 或在线粘贴的文稿请在「Tiptap 正文审校」中查看。
-              </p>
             </div>
           )
-        ) : detailVersions.length < 2 ? (
-          <div className="rounded-xl border border-dashed border-border py-12 text-center text-sm text-muted-foreground">
-            当前仅有 1 个版本（v1），保存修订版后即可在此查看红绿逐字差异高亮。
-          </div>
-        ) : (
-          <div className="rounded-xl border border-border bg-card p-4 sm:p-5 text-base leading-relaxed whitespace-pre-wrap font-serif">
-            {(diffChunks ?? []).map(([op, text], i) => {
-              if (op === 1) {
-                return (
-                  <ins
-                    key={i}
-                    className="bg-emerald-200/75 dark:bg-emerald-900/60 text-emerald-950 dark:text-emerald-200 no-underline px-0.5 rounded"
-                  >
-                    {text}
-                  </ins>
-                );
-              }
-              if (op === -1) {
-                return (
-                  <del
-                    key={i}
-                    className="bg-red-200/75 dark:bg-red-900/60 text-red-950 dark:text-red-200 px-0.5 rounded"
-                  >
-                    {text}
-                  </del>
-                );
-              }
-              return <span key={i}>{text}</span>;
-            })}
-          </div>
-        )}
-
-        {/* Bottom Original Images Gallery & Doc Sandbox Preflight */}
-        <div className="rounded-xl border border-border bg-card p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-sm font-semibold flex items-center gap-1.5">
-              <ImageIcon className="h-4 w-4 text-primary shrink-0" />
-              原始高清配图画廊（{latestVersion.attachments_meta.length}）与文稿体检
-            </div>
-            {(latestVersion.preflight_report ?? []).length === 0 ? (
-              <Badge variant="success" className="text-xs">
-                <CheckCircle2 className="h-3.5 w-3.5 mr-1" /> 文稿预检通过
-              </Badge>
-            ) : (
-              <Badge variant="warning" className="text-xs">
-                <AlertTriangle className="h-3.5 w-3.5 mr-1" />{" "}
-                {(latestVersion.preflight_report ?? []).length} 条预检提示
-              </Badge>
-            )}
-          </div>
-
-          {(latestVersion.preflight_report ?? []).length > 0 && (
-            <div className="space-y-1.5">
-              {(latestVersion.preflight_report ?? []).map((f, idx) => (
-                <div
-                  key={idx}
-                  className={cn(
-                    "rounded-lg border px-3 py-2 text-sm flex items-start justify-between gap-2",
-                    f.level === "ERROR"
-                      ? "border-red-200 bg-red-50/70 dark:border-red-900/60 dark:bg-red-950/30"
-                      : "border-amber-200 bg-amber-50/70 dark:border-amber-900/60 dark:bg-amber-950/30"
-                  )}
-                >
-                  <div>
-                    <span className="font-semibold mr-1.5">[{String(f.location ?? "体检")}]</span>
-                    <span>{String(f.message ?? "")}</span>
-                  </div>
-                  <Badge variant={f.level === "ERROR" ? "destructive" : "warning"}>
-                    {String(f.level)}
-                  </Badge>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {latestAttachments.length > 0 ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {latestAttachments.map((att, idx) => {
-                const w = Number(att.width ?? 0);
-                const h = Number(att.height ?? 0);
-                const lowRes = Math.max(w, h) > 0 && Math.max(w, h) < 1200;
-                const filename = String(att.filename ?? "image");
-                const previewUrl =
-                  typeof att.preview_url === "string" && att.preview_url ? att.preview_url : "";
-                const downloadUrl =
-                  typeof att.download_url === "string" && att.download_url
-                    ? att.download_url
-                    : previewUrl;
-                const imgKey = `${latestVersion.id}-${idx}-${String(att.file_key ?? filename)}`;
-                const isBroken = Boolean(brokenPreviewKeys[imgKey]);
-                const caption = typeof att.caption === "string" ? att.caption.trim() : "";
-
-                return (
-                  <div
-                    key={imgKey}
-                    className="rounded-xl border border-border bg-background/60 overflow-hidden flex flex-col hover:border-primary/45 transition-colors"
-                  >
-                    {/* Clickable Thumbnail Preview */}
-                    <button
-                      type="button"
-                      onClick={() => setLightboxIdx(idx)}
-                      className="group relative aspect-[16/10] w-full bg-muted/50 border-b border-border/70 overflow-hidden flex items-center justify-center cursor-zoom-in"
-                      title={`点击放大预览：${filename}`}
-                    >
-                      {previewUrl && !isBroken ? (
-                        <>
-                          <img
-                            src={previewUrl}
-                            alt={filename}
-                            loading="lazy"
-                            onError={() =>
-                              setBrokenPreviewKeys((prev) => ({ ...prev, [imgKey]: true }))
-                            }
-                            className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
-                          />
-                          <div className="absolute inset-0 bg-black/0 group-hover:bg-black/25 transition-colors flex items-center justify-center">
-                            <span className="opacity-0 group-hover:opacity-100 transition-opacity inline-flex items-center gap-1 rounded-full bg-black/70 text-white px-2.5 py-1 text-xs font-medium shadow-sm">
-                              <ZoomIn className="h-3.5 w-3.5" /> 预览大图
-                            </span>
-                          </div>
-                        </>
-                      ) : (
-                        <div className="flex flex-col items-center justify-center gap-1 text-muted-foreground p-3 text-center">
-                          <ImageIcon className="h-6 w-6 opacity-50" />
-                          <span className="text-xs">暂不支持内嵌预览</span>
-                        </div>
-                      )}
-                      <Badge
-                        variant={lowRes ? "destructive" : "success"}
-                        className="absolute top-2 right-2 text-xs shadow-xs"
-                      >
-                        {lowRes ? "低清" : "达标"}
-                      </Badge>
-                    </button>
-
-                    {/* Metadata & Quick Download */}
-                    <div className="p-2.5 text-sm space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium truncate" title={filename}>
-                          {filename}
-                        </span>
-                        {downloadUrl && (
-                          <a
-                            href={downloadUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={(e) => e.stopPropagation()}
-                            className="rounded p-1 text-muted-foreground hover:text-primary hover:bg-accent transition-colors shrink-0"
-                            title="下载原始高清图"
-                          >
-                            <Download className="h-3.5 w-3.5" />
-                          </a>
-                        )}
-                      </div>
-                      <div className="font-mono text-xs text-muted-foreground">
-                        {w}×{h}px · {String(att.mode ?? "RGB")} ·{" "}
-                        {formatBytes(Number(att.file_size ?? 0))}
-                      </div>
-                      {caption && (
-                        <div className="text-xs text-muted-foreground line-clamp-1" title={caption}>
-                          图注：{caption}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
+        ) : canvasTab === "diff" ? (
+          detailVersions.length < 2 ? (
+            <div className="flex-1 min-h-0 flex items-center justify-center rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
+              当前仅有 1 个版本（v1），保存修订版后即可在此查看红绿逐字差异高亮。
             </div>
           ) : (
-            <div className="text-sm text-muted-foreground">本版本未附带配图文件</div>
-          )}
-        </div>
+            <div className="flex-1 min-h-0 overflow-y-auto rounded-xl border border-border bg-card p-4 sm:p-5 text-base leading-relaxed whitespace-pre-wrap font-serif">
+              {(diffChunks ?? []).map(([op, text], i) => {
+                if (op === 1) {
+                  return (
+                    <ins
+                      key={i}
+                      className="bg-emerald-200/75 dark:bg-emerald-900/60 text-emerald-950 dark:text-emerald-200 no-underline px-0.5 rounded"
+                    >
+                      {text}
+                    </ins>
+                  );
+                }
+                if (op === -1) {
+                  return (
+                    <del
+                      key={i}
+                      className="bg-red-200/75 dark:bg-red-900/60 text-red-950 dark:text-red-200 px-0.5 rounded"
+                    >
+                      {text}
+                    </del>
+                  );
+                }
+                return <span key={i}>{text}</span>;
+              })}
+            </div>
+          )
+        ) : (
+          /* Tab 4: Original High-Res Images Gallery & Deduplicated Collapsible Preflight */
+          <div className="flex-1 min-h-0 overflow-y-auto space-y-4 pr-0.5">
+            {/* Preflight Summary Section */}
+            <div className="rounded-xl border border-border bg-card p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-sm font-semibold flex items-center gap-1.5">
+                  <AlertTriangle className="h-4 w-4 text-primary shrink-0" />
+                  文稿与配图预检结果
+                </div>
+                {latestPreflightReport.length === 0 ? (
+                  <Badge variant="success" className="text-xs">
+                    <CheckCircle2 className="h-3.5 w-3.5 mr-1" /> 全部预检通过
+                  </Badge>
+                ) : (
+                  <Badge
+                    variant={preflightErrorCount > 0 ? "destructive" : "warning"}
+                    className="text-xs tabular-nums"
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5 mr-1" /> 共{" "}
+                    {latestPreflightReport.length} 条告警
+                  </Badge>
+                )}
+              </div>
+
+              {latestPreflightReport.length === 0 ? (
+                <div className="rounded-lg border border-emerald-200/80 bg-emerald-50/60 dark:border-emerald-900/60 dark:bg-emerald-950/25 px-3.5 py-2.5 text-sm text-emerald-900 dark:text-emerald-200 flex items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>字数、占位符与全部配图清晰度均通过自动预检。</span>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {groupedPreflight.map((group) => {
+                    const isError = group.level === "ERROR";
+                    const isFoldable = group.items.length >= 2;
+                    const isExpanded = Boolean(expandedPreflightGroups[group.key]);
+
+                    if (!isFoldable) {
+                      const f = group.items[0];
+                      return (
+                        <div
+                          key={group.key}
+                          className={cn(
+                            "rounded-lg border px-3 py-2 text-sm flex items-start justify-between gap-2",
+                            isError
+                              ? "border-red-200 bg-red-50/70 dark:border-red-900/60 dark:bg-red-950/30"
+                              : "border-amber-200 bg-amber-50/70 dark:border-amber-900/60 dark:bg-amber-950/30"
+                          )}
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div>
+                              <span className="font-semibold mr-1.5">
+                                [{String(f.location ?? "体检")}]
+                              </span>
+                              <span>{String(f.message ?? "")}</span>
+                            </div>
+                            {group.suggestion && (
+                              <div className="text-xs text-muted-foreground">
+                                建议：{group.suggestion}
+                              </div>
+                            )}
+                          </div>
+                          <Badge
+                            variant={isError ? "destructive" : "warning"}
+                            className="shrink-0"
+                          >
+                            {group.level}
+                          </Badge>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <div
+                        key={group.key}
+                        className={cn(
+                          "rounded-lg border overflow-hidden",
+                          isError
+                            ? "border-red-200 bg-red-50/65 dark:border-red-900/60 dark:bg-red-950/25"
+                            : "border-amber-200 bg-amber-50/65 dark:border-amber-900/60 dark:bg-amber-950/25"
+                        )}
+                      >
+                        {/* Collapsed Summary Strip */}
+                        <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <Badge variant={isError ? "destructive" : "warning"} className="text-xs">
+                                {group.level}
+                              </Badge>
+                              <span className="text-sm font-semibold text-foreground">
+                                {group.title}
+                              </span>
+                            </div>
+                            {group.suggestion && (
+                              <div className="text-xs text-muted-foreground">
+                                建议：{group.suggestion}
+                              </div>
+                            )}
+                          </div>
+
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2.5 text-xs bg-card/85 shrink-0"
+                            onClick={() =>
+                              setExpandedPreflightGroups((prev) => ({
+                                ...prev,
+                                [group.key]: !prev[group.key],
+                              }))
+                            }
+                          >
+                            {isExpanded ? (
+                              <>
+                                <ChevronUp className="h-3.5 w-3.5" /> 收起详情
+                              </>
+                            ) : (
+                              <>
+                                <ChevronDown className="h-3.5 w-3.5" /> 展开详情 ({group.items.length})
+                              </>
+                            )}
+                          </Button>
+                        </div>
+
+                        {/* Independent Scrollable Detail List */}
+                        {isExpanded && (
+                          <div className="max-h-60 overflow-y-auto border-t border-border/70 bg-card/90 divide-y divide-border/60">
+                            {group.items.map((item, idx) => (
+                              <div
+                                key={`${group.key}-${idx}`}
+                                className="px-3.5 py-2 text-xs flex items-start justify-between gap-2"
+                              >
+                                <div className="min-w-0 leading-relaxed">
+                                  <span className="font-semibold text-foreground mr-1.5">
+                                    [{String(item.location ?? `#${idx + 1}`)}]
+                                  </span>
+                                  <span className="text-muted-foreground">
+                                    {String(item.message ?? "")}
+                                  </span>
+                                </div>
+                                <span className="font-mono text-muted-foreground shrink-0">
+                                  #{idx + 1}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Original High-Res Images Gallery */}
+            <div className="rounded-xl border border-border bg-card p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-sm font-semibold flex items-center gap-1.5">
+                  <ImageIcon className="h-4 w-4 text-primary shrink-0" />
+                  原始高清配图画廊（{latestAttachments.length} 张）
+                </div>
+                {latestAttachments.length > 0 && (
+                  <span className="text-xs text-muted-foreground">
+                    点击缩略图可放大预览，支持键盘 ← / → 切换
+                  </span>
+                )}
+              </div>
+
+              {latestAttachments.length > 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {latestAttachments.map((att, idx) => {
+                    const w = Number(att.width ?? 0);
+                    const h = Number(att.height ?? 0);
+                    const lowRes = Math.max(w, h) > 0 && Math.max(w, h) < 1200;
+                    const filename = String(att.filename ?? "image");
+                    const previewUrl =
+                      typeof att.preview_url === "string" && att.preview_url ? att.preview_url : "";
+                    const downloadUrl =
+                      typeof att.download_url === "string" && att.download_url
+                        ? att.download_url
+                        : previewUrl;
+                    const imgKey = `${latestVersion.id}-${idx}-${String(att.file_key ?? filename)}`;
+                    const isBroken = Boolean(brokenPreviewKeys[imgKey]);
+                    const caption = typeof att.caption === "string" ? att.caption.trim() : "";
+
+                    return (
+                      <div
+                        key={imgKey}
+                        className="rounded-xl border border-border bg-background/60 overflow-hidden flex flex-col hover:border-primary/45 transition-colors"
+                      >
+                        {/* Clickable Thumbnail Preview */}
+                        <button
+                          type="button"
+                          onClick={() => setLightboxIdx(idx)}
+                          className="group relative aspect-[16/10] w-full bg-muted/50 border-b border-border/70 overflow-hidden flex items-center justify-center cursor-zoom-in"
+                          title={`点击放大预览：${filename}`}
+                        >
+                          {previewUrl && !isBroken ? (
+                            <>
+                              <img
+                                src={previewUrl}
+                                alt={filename}
+                                loading="lazy"
+                                onError={() =>
+                                  setBrokenPreviewKeys((prev) => ({ ...prev, [imgKey]: true }))
+                                }
+                                className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                              />
+                              <div className="absolute inset-0 bg-black/0 group-hover:bg-black/25 transition-colors flex items-center justify-center">
+                                <span className="opacity-0 group-hover:opacity-100 transition-opacity inline-flex items-center gap-1 rounded-full bg-black/70 text-white px-2.5 py-1 text-xs font-medium shadow-sm">
+                                  <ZoomIn className="h-3.5 w-3.5" /> 预览大图
+                                </span>
+                              </div>
+                            </>
+                          ) : (
+                            <div className="flex flex-col items-center justify-center gap-1 text-muted-foreground p-3 text-center">
+                              <ImageIcon className="h-6 w-6 opacity-50" />
+                              <span className="text-xs">暂不支持内嵌预览</span>
+                            </div>
+                          )}
+                          <Badge
+                            variant={lowRes ? "destructive" : "success"}
+                            className="absolute top-2 right-2 text-xs shadow-xs"
+                          >
+                            {lowRes ? "低清" : "达标"}
+                          </Badge>
+                        </button>
+
+                        {/* Metadata & Quick Download */}
+                        <div className="p-2.5 text-sm space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-medium truncate" title={filename}>
+                              {filename}
+                            </span>
+                            {downloadUrl && (
+                              <a
+                                href={downloadUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={(e) => e.stopPropagation()}
+                                className="rounded p-1 text-muted-foreground hover:text-primary hover:bg-accent transition-colors shrink-0"
+                                title="下载原始高清图"
+                              >
+                                <Download className="h-3.5 w-3.5" />
+                              </a>
+                            )}
+                          </div>
+                          <div className="font-mono text-xs text-muted-foreground">
+                            {w}×{h}px · {String(att.mode ?? "RGB")} ·{" "}
+                            {formatBytes(Number(att.file_size ?? 0))}
+                          </div>
+                          {caption && (
+                            <div
+                              className="text-xs text-muted-foreground line-clamp-1"
+                              title={caption}
+                            >
+                              图注：{caption}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="text-sm text-muted-foreground py-4">本版本未附带配图文件</div>
+              )}
+            </div>
+          </div>
+        )}
       </>
     )
   ) : null;
@@ -1493,7 +1733,9 @@ export function SubmissionsPage() {
             {detailTopBar}
 
             {mobileDetailTab === "content" ? (
-              <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-4">{editorPanelBody}</div>
+              <div className="flex-1 min-h-0 flex flex-col overflow-hidden p-3.5 gap-3">
+                {editorPanelBody}
+              </div>
             ) : (
               <div className="flex-1 min-h-0 flex flex-col bg-card/70 overflow-hidden">
                 {commentsPanelBody}
@@ -1538,12 +1780,12 @@ export function SubmissionsPage() {
                   orientation="horizontal"
                   className="flex-1 min-h-0"
                 >
-                  {/* Center Manuscript + Diff + Bottom Images Gallery (default 68%) */}
+                  {/* Center Full-Height Tabbed Manuscript / Preview / Diff / Media Workspace (default 68%) */}
                   <ResizablePanel
                     id="subs-editor"
                     defaultSize="68%"
                     minSize="45%"
-                    className="overflow-y-auto p-5 space-y-5"
+                    className="flex flex-col min-h-0 overflow-hidden p-4 sm:p-5 gap-3.5"
                   >
                     {editorPanelBody}
                   </ResizablePanel>
