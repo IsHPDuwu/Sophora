@@ -487,29 +487,9 @@ export function PublicMagicSubmitPage() {
           <div className="text-sm text-muted-foreground truncate">外部作者免登交稿工作台</div>
         )}
 
-        {/* Right: Immersive Toggle + Finish Revision CTA (when revision_needed) or Quota & Expiry */}
+        {/* Right: Finish Revision CTA (when revision_needed) or Quota & Expiry */}
         {invite ? (
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-            {hasActiveDocViewer && (
-              <Button
-                type="button"
-                size="sm"
-                variant={isImmersive ? "secondary" : "outline"}
-                className="h-8 text-xs"
-                onClick={() => setIsImmersive((v) => !v)}
-                title={isImmersive ? "退出沉浸审校 (Esc)" : "铺满浏览器窗口沉浸审校"}
-              >
-                {isImmersive ? (
-                  <>
-                    <Minimize2 className="h-3.5 w-3.5" /> 退出沉浸 (Esc)
-                  </>
-                ) : (
-                  <>
-                    <Maximize2 className="h-3.5 w-3.5" /> 沉浸审校
-                  </>
-                )}
-              </Button>
-            )}
             {canOnlineRevise ? (
               <>
                 <span className="hidden lg:inline-flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -909,7 +889,7 @@ export function PublicMagicSubmitPage() {
                           : "Word 原稿在线查阅（只读模式）"
                         : "Word 原稿与在线预览（仅限 .docx）*"}
                     </h3>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       {hasSubmitted && latestVersion?.source_file_url && !stagedDocx && (
                         <div className="inline-flex items-center rounded-lg border border-border bg-secondary/50 p-0.5 gap-0.5">
                           <button
@@ -938,11 +918,29 @@ export function PublicMagicSubmitPage() {
                           </button>
                         </div>
                       )}
-                      {!hasSubmitted && (
+                      {hasActiveDocViewer && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={isImmersive ? "secondary" : "outline"}
+                          className="h-7 px-2.5 text-xs"
+                          onClick={() => setIsImmersive((v) => !v)}
+                          title={isImmersive ? "退出沉浸审校 (Esc)" : "铺满浏览器窗口沉浸审校"}
+                        >
+                          {isImmersive ? (
+                            <>
+                              <Minimize2 className="h-3.5 w-3.5" /> 退出沉浸 (Esc)
+                            </>
+                          ) : (
+                            <>
+                              <Maximize2 className="h-3.5 w-3.5" /> 沉浸审校
+                            </>
+                          )}
+                        </Button>
+                      )}
+                      {!hasSubmitted && !hasActiveDocViewer && (
                         <span className="text-xs text-muted-foreground">
-                          {stagedDocx
-                            ? `正在预览待提交的 v${nextVersionNum} 原稿`
-                            : "选中后自动暂存并生成在线预览"}
+                          选中后自动暂存并生成在线预览
                         </span>
                       )}
                     </div>
@@ -1147,7 +1145,7 @@ export function PublicMagicSubmitPage() {
                           className={cn(
                             isImmersive
                               ? "fixed inset-0 z-50 w-screen h-screen bg-background flex flex-col p-2.5 sm:p-3 gap-2.5 overflow-hidden"
-                              : "flex flex-col min-h-[600px] h-[68vh]"
+                              : "flex flex-col min-h-[640px] h-[74vh]"
                           )}
                         >
                           {isImmersive && (
@@ -1553,90 +1551,28 @@ export function PublicMagicSubmitPage() {
                 </section>
               </div>
 
-              {/* Sticky Bottom Action Bar */}
-              <div className="sticky bottom-0 z-20 border-t border-border bg-card/95 backdrop-blur-xs px-4 sm:px-6 lg:px-7 py-3">
-                <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2 flex-wrap text-xs sm:text-sm text-muted-foreground">
-                    {isLocked ? (
-                      <>
-                        <Badge variant="secondary" className="text-xs">
-                          已定稿 v{currentVerNum}
-                        </Badge>
-                        <span>该稿件已终审锁定定稿，当前仅供只读查看已提交原稿</span>
-                      </>
-                    ) : isInReview && hasSubmitted ? (
-                      <>
-                        <Badge variant="secondary" className="text-xs">
-                          已提交 v{currentVerNum} · 只读
-                        </Badge>
-                        <span>稿件正在编辑部审校中，可查看编辑批注与修订痕迹，等待退修或终审通知</span>
-                      </>
-                    ) : isExhausted && !isRevisionNeeded ? (
-                      <>
-                        <Badge variant="secondary" className="text-xs">
-                          已提交 v{currentVerNum}
-                        </Badge>
-                        <span>本链接提交次数已用完，当前仅供回看已提交原稿</span>
-                      </>
-                    ) : canOnlineRevise ? (
-                      <>
-                        <Badge variant="warning" className="text-xs">
-                          退修中 v{currentVerNum}
-                        </Badge>
-                        <span>
-                          在线修订完毕后请点击「确认完成退修并提交」生成 v{nextVersionNum} 并提交编辑复审
-                        </span>
-                      </>
-                    ) : !hasTitle ? (
-                      <span>请填写「文章标题」后提交</span>
-                    ) : !hasAuthor ? (
-                      <span>请填写「作者署名」后提交</span>
-                    ) : !hasNewDocxReady ? (
-                      <span>请先上传 .docx 格式的 Word 原稿</span>
-                    ) : (
-                      <span className="text-foreground font-medium">
-                        {hasSubmitted
-                          ? `已就绪：将以新原稿「${stagedDocx?.filename}」提交为 v${nextVersionNum}${galleryImages.length > 0 ? ` + ${galleryImages.length} 张配图` : ""}`
-                          : `交付材料已就绪：1 份 .docx 原稿${galleryImages.length > 0 ? ` + ${galleryImages.length} 张配图` : ""}`}
-                      </span>
-                    )}
-                  </div>
-
-                  {!isReadOnly && (
-                    <div className="flex items-center gap-2 shrink-0">
-                      {canOnlineRevise ? (
-                        <>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="lg"
-                            disabled={stageDocxMutation.isPending}
-                            onClick={() => docxInputRef.current?.click()}
-                          >
-                            <RefreshCw className="h-4 w-4" /> 上传本地新 .docx
-                          </Button>
-                          <Button
-                            type="button"
-                            size="lg"
-                            className="min-w-44 bg-emerald-600 hover:bg-emerald-700 text-white"
-                            disabled={finishRevisionMutation.isPending}
-                            onClick={() => {
-                              setRevisionSummaryNote(notes);
-                              setFinishRevisionOpen(true);
-                            }}
-                          >
-                            {finishRevisionMutation.isPending ? (
-                              <>
-                                <Loader2 className="h-4 w-4 animate-spin" /> 正在同步并提交...
-                              </>
-                            ) : (
-                              <>
-                                <Send className="h-4 w-4" /> 确认完成退修并提交
-                              </>
-                            )}
-                          </Button>
-                        </>
+              {/* Sticky Bottom Action Bar: only shown during initial upload or staged local .docx replacement */}
+              {(!hasSubmitted || Boolean(stagedDocx)) && (
+                <div className="sticky bottom-0 z-20 border-t border-border bg-card/95 backdrop-blur-xs px-4 sm:px-6 lg:px-7 py-3">
+                  <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 flex-wrap text-xs sm:text-sm text-muted-foreground">
+                      {!hasTitle ? (
+                        <span>请填写「文章标题」后提交</span>
+                      ) : !hasAuthor ? (
+                        <span>请填写「作者署名」后提交</span>
+                      ) : !hasNewDocxReady ? (
+                        <span>请先上传 .docx 格式的 Word 原稿</span>
                       ) : (
+                        <span className="text-foreground font-medium">
+                          {hasSubmitted
+                            ? `已就绪：将以新原稿「${stagedDocx?.filename}」提交为 v${nextVersionNum}${galleryImages.length > 0 ? ` + ${galleryImages.length} 张配图` : ""}`
+                            : `交付材料已就绪：1 份 .docx 原稿${galleryImages.length > 0 ? ` + ${galleryImages.length} 张配图` : ""}`}
+                        </span>
+                      )}
+                    </div>
+
+                    {!isReadOnly && (
+                      <div className="flex items-center gap-2 shrink-0">
                         <Button
                           type="submit"
                           size="lg"
@@ -1657,11 +1593,11 @@ export function PublicMagicSubmitPage() {
                             </>
                           )}
                         </Button>
-                      )}
-                    </div>
-                  )}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
+              )}
             </form>
           </main>
         </div>
