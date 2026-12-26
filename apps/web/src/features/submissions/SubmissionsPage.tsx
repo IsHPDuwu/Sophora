@@ -135,8 +135,13 @@ export function SubmissionsPage() {
   const [alsoCreateInvite, setAlsoCreateInvite] = useState(true);
   const [slotInviteeName, setSlotInviteeName] = useState("");
 
-  // Invite Generator dialog
+  // Invite Generator dialog (global or scoped to a single submission)
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [inviteScope, setInviteScope] = useState<{
+    submissionId: string;
+    title: string;
+    authorName: string;
+  } | null>(null);
   const [invName, setInvName] = useState("");
   const [invSection, setInvSection] = useState("");
   const [invDays, setInvDays] = useState("14");
@@ -144,6 +149,32 @@ export function SubmissionsPage() {
   const [editingInviteId, setEditingInviteId] = useState<string | null>(null);
   const [editingMaxUses, setEditingMaxUses] = useState("");
   const [confirmDeleteInviteId, setConfirmDeleteInviteId] = useState<string | null>(null);
+
+  const openGlobalInviteDialog = () => {
+    setInviteScope(null);
+    setInvName("");
+    setInvSection("");
+    setEditingInviteId(null);
+    setConfirmDeleteInviteId(null);
+    setInviteOpen(true);
+  };
+
+  const openSubmissionInviteDialog = (sub: {
+    id: string;
+    title: string;
+    author_name: string;
+  }) => {
+    setInviteScope({
+      submissionId: sub.id,
+      title: sub.title,
+      authorName: sub.author_name,
+    });
+    setInvName(sub.author_name || "");
+    setInvSection("");
+    setEditingInviteId(null);
+    setConfirmDeleteInviteId(null);
+    setInviteOpen(true);
+  };
 
   // React to deep-link URL params (?submissionId=... / ?action=new-invite)
   useEffect(() => {
@@ -155,6 +186,9 @@ export function SubmissionsPage() {
       setMobileView("detail");
     }
     if (action === "new-invite" && isEditor) {
+      setInviteScope(null);
+      setInvName("");
+      setInvSection("");
       setInviteOpen(true);
       searchParams.delete("action");
       setSearchParams(searchParams, { replace: true });
@@ -172,10 +206,14 @@ export function SubmissionsPage() {
   });
 
   const invitesQuery = useQuery({
-    queryKey: ["submission-invites", activePublicationId],
-    enabled: Boolean(activePublicationId && isEditor),
+    queryKey: ["submission-invites", activePublicationId, inviteScope?.submissionId ?? "all"],
+    enabled: Boolean(activePublicationId && isEditor && inviteOpen),
     queryFn: async () => {
-      const { data, error } = await apiClient.GET("/api/v1/submissions/invites");
+      const { data, error } = await apiClient.GET("/api/v1/submission-invites", {
+        params: {
+          query: inviteScope ? { submission_id: inviteScope.submissionId } : {},
+        },
+      });
       if (error || !data) throw new Error(extractErrorMessage(error));
       return data;
     },
@@ -493,10 +531,11 @@ export function SubmissionsPage() {
 
   const createInviteMutation = useMutation({
     mutationFn: async () => {
-      const { data, error } = await apiClient.POST("/api/v1/submissions/invites", {
+      const { data, error } = await apiClient.POST("/api/v1/submission-invites", {
         body: {
           invitee_name: invName.trim() || null,
-          target_section: invSection.trim() || null,
+          target_section: inviteScope ? null : invSection.trim() || null,
+          submission_id: inviteScope?.submissionId ?? null,
           expires_in_days: Number(invDays) || 14,
           max_uses: Number(invMaxUses) || 5,
         },
@@ -506,8 +545,12 @@ export function SubmissionsPage() {
     },
     onSuccess: async (inv) => {
       await navigator.clipboard.writeText(inv.invite_url).catch(() => {});
-      toast.success("已生成外部免登约稿链接并复制到剪贴板");
-      setInvName("");
+      toast.success(
+        inviteScope
+          ? `已生成《${inviteScope.title}》专属退修链接并复制到剪贴板`
+          : "已生成外部免登约稿链接并复制到剪贴板"
+      );
+      setInvName(inviteScope?.authorName ?? "");
       setInvSection("");
       queryClient.invalidateQueries({ queryKey: ["submission-invites"] });
     },
@@ -680,6 +723,16 @@ export function SubmissionsPage() {
                 )}{" "}
                 下载 DOCX
               </Button>
+              {isEditor && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => openSubmissionInviteDialog(detail)}
+                  title="查看或生成仅绑定本稿件的专属约稿/退修链接"
+                >
+                  <Link2 className="h-3.5 w-3.5" /> 约稿/退修链接
+                </Button>
+              )}
             </>
           ) : (
             <>
@@ -713,6 +766,16 @@ export function SubmissionsPage() {
                   onClick={() => updateStatusMutation.mutate("revision_needed")}
                 >
                   <RotateCcw className="h-3.5 w-3.5" /> 退修作者
+                </Button>
+              )}
+              {isEditor && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => openSubmissionInviteDialog(detail)}
+                  title="查看或生成仅绑定本稿件的专属约稿/退修链接"
+                >
+                  <Link2 className="h-3.5 w-3.5" /> 约稿/退修链接
                 </Button>
               )}
               {isChief && (
@@ -1180,7 +1243,12 @@ export function SubmissionsPage() {
 
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {isEditor && (
-            <Button variant="outline" size="sm" className="h-8 text-sm" onClick={() => setInviteOpen(true)}>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 text-sm"
+              onClick={openGlobalInviteDialog}
+            >
               <Link2 className="h-3.5 w-3.5" /> 约稿链接
             </Button>
           )}
@@ -1210,7 +1278,7 @@ export function SubmissionsPage() {
                 </Button>
               )}
               {isEditor && (
-                <Button variant="outline" onClick={() => setInviteOpen(true)}>
+                <Button variant="outline" onClick={openGlobalInviteDialog}>
                   <Link2 className="h-4 w-4" /> 管理约稿链接
                 </Button>
               )}
@@ -1657,12 +1725,13 @@ export function SubmissionsPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Invite Generator & Management Dialog */}
+      {/* Invite Generator & Management Dialog (Global or Single-Submission Scoped) */}
       <Dialog
         open={inviteOpen}
         onOpenChange={(open) => {
           setInviteOpen(open);
           if (!open) {
+            setInviteScope(null);
             setEditingInviteId(null);
             setEditingMaxUses("");
             setConfirmDeleteInviteId(null);
@@ -1671,11 +1740,28 @@ export function SubmissionsPage() {
       >
         <DialogContent className="max-w-2xl">
           <DialogHeader>
-            <DialogTitle>生成免登约稿链接</DialogTitle>
+            <DialogTitle>
+              {inviteScope ? "本稿专属约稿 / 退修链接" : "生成免登约稿链接"}
+            </DialogTitle>
             <DialogDescription>
-              外部作者无需注册账号，凭链接直接提交 .docx 原稿与高清原图；退修时沿用同一链接上传修订版。
+              {inviteScope
+                ? "生成的链接将直接绑定当前稿件，作者打开后即可回看最新版本并免登上传修订稿。"
+                : "外部作者无需注册账号，凭链接直接提交 .docx 原稿与高清原图；退修时沿用同一链接上传修订版。"}
             </DialogDescription>
           </DialogHeader>
+
+          {inviteScope && (
+            <div className="rounded-lg border border-primary/25 bg-primary/5 px-3.5 py-2.5 flex items-center justify-between gap-2 text-sm">
+              <div className="flex items-center gap-2 min-w-0">
+                <FileText className="h-4 w-4 text-primary shrink-0" />
+                <span className="font-semibold truncate">《{inviteScope.title}》</span>
+              </div>
+              <span className="text-xs text-muted-foreground shrink-0">
+                作者：{inviteScope.authorName}
+              </span>
+            </div>
+          )}
+
           <form
             className="grid grid-cols-1 sm:grid-cols-2 gap-3 pb-4 border-b border-border"
             onSubmit={(e) => {
@@ -1683,7 +1769,7 @@ export function SubmissionsPage() {
               createInviteMutation.mutate();
             }}
           >
-            <div>
+            <div className={cn(inviteScope && "sm:col-span-2")}>
               <Label>约稿对象备注</Label>
               <Input
                 placeholder="例如：特约作者-林先生"
@@ -1691,14 +1777,16 @@ export function SubmissionsPage() {
                 onChange={(e) => setInvName(e.target.value)}
               />
             </div>
-            <div>
-              <Label>预设栏目</Label>
-              <Input
-                placeholder="例如：风物志"
-                value={invSection}
-                onChange={(e) => setInvSection(e.target.value)}
-              />
-            </div>
+            {!inviteScope && (
+              <div>
+                <Label>预设栏目</Label>
+                <Input
+                  placeholder="例如：风物志"
+                  value={invSection}
+                  onChange={(e) => setInvSection(e.target.value)}
+                />
+              </div>
+            )}
             <div>
               <Label>有效天数</Label>
               <Input
@@ -1721,7 +1809,8 @@ export function SubmissionsPage() {
             </div>
             <div className="sm:col-span-2 flex justify-end">
               <Button type="submit" size="sm" disabled={createInviteMutation.isPending}>
-                <Link2 className="h-4 w-4" /> 生成并复制免登链接
+                <Link2 className="h-4 w-4" />{" "}
+                {inviteScope ? "生成并复制本稿退修链接" : "生成并复制免登链接"}
               </Button>
             </div>
           </form>
@@ -1730,7 +1819,8 @@ export function SubmissionsPage() {
           <div className="space-y-2.5 pt-1">
             <div className="flex items-center justify-between">
               <h4 className="text-sm font-semibold text-foreground">
-                已生成的链接 ({(invitesQuery.data ?? []).length})
+                {inviteScope ? "本稿已生成的链接" : "已生成的链接"} (
+                {(invitesQuery.data ?? []).length})
               </h4>
               <span className="text-xs text-muted-foreground">
                 支持随时调整提交次数、预览交稿页或作废链接
@@ -1738,9 +1828,15 @@ export function SubmissionsPage() {
             </div>
 
             <div className="space-y-2.5 max-h-80 overflow-y-auto pr-0.5">
-              {(invitesQuery.data ?? []).length === 0 ? (
+              {invitesQuery.isLoading ? (
+                <div className="rounded-lg border border-dashed border-border py-8 text-center text-sm text-muted-foreground flex items-center justify-center gap-2">
+                  <Loader2 className="h-4 w-4 animate-spin" /> 正在加载约稿链接...
+                </div>
+              ) : (invitesQuery.data ?? []).length === 0 ? (
                 <div className="rounded-lg border border-dashed border-border py-8 text-center text-sm text-muted-foreground">
-                  暂无已生成的免登约稿链接
+                  {inviteScope
+                    ? "本稿暂无专属约稿或退修链接，可点击上方一键生成"
+                    : "暂无已生成的免登约稿链接"}
                 </div>
               ) : (
                 (invitesQuery.data ?? []).map((inv) => {
@@ -1768,14 +1864,15 @@ export function SubmissionsPage() {
                         <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-semibold truncate">
-                              {inv.invitee_name || "未命名约稿"} · {inv.target_section || "不限栏目"}
+                              {inv.invitee_name || "未命名约稿"}
+                              {!inviteScope && ` · ${inv.target_section || "不限栏目"}`}
                             </span>
                             <Badge variant={statusBadge.variant} className="text-xs shrink-0">
                               {statusBadge.label}
                             </Badge>
                           </div>
 
-                          {inv.submission_id && (
+                          {!inviteScope && inv.submission_id && (
                             <button
                               type="button"
                               onClick={() => {

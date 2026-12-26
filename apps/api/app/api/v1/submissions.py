@@ -219,18 +219,18 @@ async def _serialize_submission_detail(
 # === Magic Upload Invites ===
 
 
-@router.get("/submissions/invites", response_model=list[InviteResponse])
-async def list_invites(
-    ctx: PublicationContext = Depends(require_pub_roles("chief_editor", "text_editor")),
-    db: AsyncSession = Depends(get_db),
+async def _list_invites_impl(
+    ctx: PublicationContext,
+    db: AsyncSession,
+    submission_id: UUID | None = None,
 ) -> list[InviteResponse]:
-    invites = (
-        await db.execute(
-            select(SubmissionInvite)
-            .where(SubmissionInvite.publication_id == ctx.publication.id)
-            .order_by(SubmissionInvite.created_at.desc())
-        )
-    ).scalars().all()
+    stmt = select(SubmissionInvite).where(
+        SubmissionInvite.publication_id == ctx.publication.id
+    )
+    if submission_id is not None:
+        stmt = stmt.where(SubmissionInvite.submission_id == submission_id)
+    stmt = stmt.order_by(SubmissionInvite.created_at.desc())
+    invites = (await db.execute(stmt)).scalars().all()
 
     sub_ids = {i.submission_id for i in invites if i.submission_id}
     sub_titles: dict[UUID, str] = {}
@@ -248,24 +248,44 @@ async def list_invites(
     ]
 
 
-@router.post("/submissions/invites", response_model=InviteResponse, status_code=status.HTTP_201_CREATED)
-async def create_invite(
-    body: InviteCreateRequest,
+@router.get("/submission-invites", response_model=list[InviteResponse])
+async def list_submission_invites(
+    submission_id: UUID | None = Query(default=None),
     ctx: PublicationContext = Depends(require_pub_roles("chief_editor", "text_editor")),
     db: AsyncSession = Depends(get_db),
+) -> list[InviteResponse]:
+    return await _list_invites_impl(ctx, db, submission_id=submission_id)
+
+
+@router.get("/submissions/invites", response_model=list[InviteResponse])
+async def list_invites(
+    submission_id: UUID | None = Query(default=None),
+    ctx: PublicationContext = Depends(require_pub_roles("chief_editor", "text_editor")),
+    db: AsyncSession = Depends(get_db),
+) -> list[InviteResponse]:
+    return await _list_invites_impl(ctx, db, submission_id=submission_id)
+
+
+async def _create_invite_impl(
+    body: InviteCreateRequest,
+    ctx: PublicationContext,
+    db: AsyncSession,
 ) -> InviteResponse:
     sub_title: str | None = None
+    invitee_name = body.invitee_name.strip() if body.invitee_name else None
     if body.submission_id:
         sub = await db.get(Submission, body.submission_id)
         if not sub or sub.publication_id != ctx.publication.id:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="关联稿件不存在")
         sub_title = sub.title
+        if not invitee_name:
+            invitee_name = sub.author_name
 
     invite = SubmissionInvite(
         publication_id=ctx.publication.id,
         token=generate_magic_token(),
-        invitee_name=body.invitee_name,
-        target_section=body.target_section,
+        invitee_name=invitee_name,
+        target_section=body.target_section.strip() if body.target_section else None,
         submission_id=body.submission_id,
         max_uses=body.max_uses,
         used_count=0,
@@ -276,6 +296,24 @@ async def create_invite(
     await db.commit()
     await db.refresh(invite)
     return _invite_to_response(invite, sub_title)
+
+
+@router.post("/submission-invites", response_model=InviteResponse, status_code=status.HTTP_201_CREATED)
+async def create_submission_invite(
+    body: InviteCreateRequest,
+    ctx: PublicationContext = Depends(require_pub_roles("chief_editor", "text_editor")),
+    db: AsyncSession = Depends(get_db),
+) -> InviteResponse:
+    return await _create_invite_impl(body, ctx, db)
+
+
+@router.post("/submissions/invites", response_model=InviteResponse, status_code=status.HTTP_201_CREATED)
+async def create_invite(
+    body: InviteCreateRequest,
+    ctx: PublicationContext = Depends(require_pub_roles("chief_editor", "text_editor")),
+    db: AsyncSession = Depends(get_db),
+) -> InviteResponse:
+    return await _create_invite_impl(body, ctx, db)
 
 
 async def _update_invite_impl(

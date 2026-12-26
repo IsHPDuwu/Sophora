@@ -386,6 +386,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/submission-invites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Submission Invites */
+        get: operations["list_submission_invites_api_v1_submission_invites_get"];
+        put?: never;
+        /** Create Submission Invite */
+        post: operations["create_submission_invite_api_v1_submission_invites_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/submissions/invites": {
         parameters: {
             query?: never;
@@ -3629,9 +3647,79 @@ export interface operations {
             };
         };
     };
-    list_invites_api_v1_submissions_invites_get: {
+    list_submission_invites_api_v1_submission_invites_get: {
+        parameters: {
+            query?: {
+                submission_id?: string | null;
+            };
+            header?: {
+                "X-Publication-ID"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InviteResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_submission_invite_api_v1_submission_invites_post: {
         parameters: {
             query?: never;
+            header?: {
+                "X-Publication-ID"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InviteCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InviteResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_invites_api_v1_submissions_invites_get: {
+        parameters: {
+            query?: {
+                submission_id?: string | null;
+            };
             header?: {
                 "X-Publication-ID"?: string | null;
             };
