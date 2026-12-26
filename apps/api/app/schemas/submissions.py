@@ -197,3 +197,10 @@ class AnnotatedDocxResponse(BaseModel):
     filename: str
     comments_count: int
     cache_key: str
+
+
+class OnlyOfficeConfigResponse(BaseModel):
+    document_server_url: str
+    config: dict[str, Any]
+    mode: Literal["edit", "view"]
+    document_key: str

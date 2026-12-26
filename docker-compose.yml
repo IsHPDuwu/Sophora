@@ -57,3 +57,25 @@ services:
       - "127.0.0.1:19001:9001"
     volumes:
       - /srv/sophora-data/minio:/data
+
+  onlyoffice:
+    image: onlyoffice/documentserver:latest
+    container_name: sophora-onlyoffice
+    restart: unless-stopped
+    environment:
+      JWT_ENABLED: "true"
+      JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:?ONLYOFFICE_JWT_SECRET is required}
+      JWT_HEADER: Authorization
+      JWT_IN_BODY: "true"
+      ALLOW_PRIVATE_IP_ADDRESS: "true"
+      ALLOW_META_IP_ADDRESS: "true"
+      USE_UNAUTHORIZED_STORAGE: "true"
+      WOPI_ENABLED: "false"
+      METRICS_ENABLED: "false"
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:8088:80"
+    volumes:
+      - /srv/sophora-data/onlyoffice/logs:/var/log/onlyoffice
+      - /srv/sophora-data/onlyoffice/data:/var/www/onlyoffice/Data
+      - /srv/sophora-data/onlyoffice/cache:/var/lib/onlyoffice

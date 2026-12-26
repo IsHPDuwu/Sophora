@@ -766,6 +766,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/submissions/{submission_id}/versions/{version_id}/onlyoffice-config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Onlyoffice Config */
+        get: operations["get_onlyoffice_config_api_v1_submissions__submission_id__versions__version_id__onlyoffice_config_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/submissions/{submission_id}/versions/{version_id}/onlyoffice-file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stream Onlyoffice Source File */
+        get: operations["stream_onlyoffice_source_file_api_v1_submissions__submission_id__versions__version_id__onlyoffice_file_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/submissions/{submission_id}/versions/{version_id}/onlyoffice-callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Onlyoffice Save Callback */
+        post: operations["onlyoffice_save_callback_api_v1_submissions__submission_id__versions__version_id__onlyoffice_callback_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/issues": {
         parameters: {
             query?: never;
@@ -1896,6 +1947,22 @@ export interface components {
         MessageResponse: {
             /** Message */
             message: string;
+        };
+        /** OnlyOfficeConfigResponse */
+        OnlyOfficeConfigResponse: {
+            /** Document Server Url */
+            document_server_url: string;
+            /** Config */
+            config: {
+                [key: string]: unknown;
+            };
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "edit" | "view";
+            /** Document Key */
+            document_key: string;
         };
         /** PreflightFinding */
         PreflightFinding: {
@@ -4685,6 +4752,110 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AnnotatedDocxResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_onlyoffice_config_api_v1_submissions__submission_id__versions__version_id__onlyoffice_config_get: {
+        parameters: {
+            query?: {
+                theme?: "light" | "dark";
+            };
+            header?: {
+                "X-Publication-ID"?: string | null;
+            };
+            path: {
+                submission_id: string;
+                version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OnlyOfficeConfigResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stream_onlyoffice_source_file_api_v1_submissions__submission_id__versions__version_id__onlyoffice_file_get: {
+        parameters: {
+            query: {
+                sig: string;
+            };
+            header?: never;
+            path: {
+                submission_id: string;
+                version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    onlyoffice_save_callback_api_v1_submissions__submission_id__versions__version_id__onlyoffice_callback_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                submission_id: string;
+                version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: number;
+                    };
                 };
             };
             /** @description Validation Error */

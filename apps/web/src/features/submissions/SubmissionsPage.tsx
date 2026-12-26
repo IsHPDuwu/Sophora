@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEditor, EditorContent } from "@tiptap/react";
-import StarterKit from "@tiptap/starter-kit";
 import DiffMatchPatch from "diff-match-patch";
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowLeftRight,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -18,19 +17,20 @@ import {
   ExternalLink,
   Eye,
   FileDown,
+  FilePenLine,
   FileText,
-  GitCompare,
   Image as ImageIcon,
   Link2,
   Loader2,
   Lock,
   LockOpen,
-  MessageSquarePlus,
-  MessageSquareText,
+  Maximize2,
+  Minimize2,
+  Moon,
   Pencil,
   Plus,
   RotateCcw,
-  Send,
+  Sun,
   Trash2,
   X,
   ZoomIn,
@@ -40,6 +40,7 @@ import { apiClient, apiDownloadFile, extractErrorMessage } from "@/lib/api";
 import { cn, formatBytes, formatDateTime, SUBMISSION_STATUS_META } from "@/lib/utils";
 import { useIsMobile } from "@/lib/useIsMobile";
 import { useActiveRoles, useAppStore } from "@/stores/appStore";
+import { OnlyOfficeEditor } from "@/features/submissions/OnlyOfficeEditor";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input, Label } from "@/components/ui/input";
@@ -55,37 +56,6 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
-
-function markdownToBasicHtml(md: string): string {
-  return md
-    .split(/\n\n+/)
-    .map((block) => {
-      const trimmed = block.trim();
-      if (!trimmed) return "";
-      if (trimmed.startsWith("### ")) return `<h3>${trimmed.slice(4)}</h3>`;
-      if (trimmed.startsWith("## ")) return `<h2>${trimmed.slice(3)}</h2>`;
-      if (trimmed.startsWith("# ")) return `<h1>${trimmed.slice(2)}</h1>`;
-      return `<p>${trimmed.replace(/\n/g, "<br/>")}</p>`;
-    })
-    .join("");
-}
-
-function htmlToCleanText(htmlStr: string): string {
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(htmlStr, "text/html");
-  const blocks: string[] = [];
-  doc.body.childNodes.forEach((node) => {
-    const el = node as HTMLElement;
-    const txt = (el.textContent ?? "").trim();
-    if (!txt) return;
-    const tag = el.tagName?.toLowerCase();
-    if (tag === "h1") blocks.push(`# ${txt}`);
-    else if (tag === "h2") blocks.push(`## ${txt}`);
-    else if (tag === "h3") blocks.push(`### ${txt}`);
-    else blocks.push(txt);
-  });
-  return blocks.join("\n\n");
-}
 
 function estimatePages(words: number | null | undefined): number {
   if (!words || words <= 0) return 1;
@@ -107,7 +77,8 @@ function groupPreflightFindings(
   for (const f of findings) {
     const level = String(f.level ?? "WARNING").toUpperCase();
     const msg = String(f.message ?? "").trim();
-    const suggestion = typeof f.suggestion === "string" && f.suggestion.trim() ? f.suggestion.trim() : null;
+    const suggestion =
+      typeof f.suggestion === "string" && f.suggestion.trim() ? f.suggestion.trim() : null;
 
     let key: string;
     let baseTitle: string;
@@ -159,7 +130,7 @@ export function SubmissionsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const isMobile = useIsMobile();
-  const { activePublicationId, activeIssueId } = useAppStore();
+  const { activePublicationId, activeIssueId, resolvedTheme } = useAppStore();
   const roles = useActiveRoles();
   const isChief = roles.has("chief_editor");
   const isEditor = roles.has("chief_editor") || roles.has("text_editor");
@@ -171,23 +142,25 @@ export function SubmissionsPage() {
   const [mobileView, setMobileView] = useState<"list" | "detail">(() =>
     searchParams.get("submissionId") ? "detail" : "list"
   );
-  const [mobileDetailTab, setMobileDetailTab] = useState<"content" | "comments">("content");
-  const [canvasTab, setCanvasTab] = useState<"edit" | "preview" | "annotated" | "diff" | "media">(
-    "edit"
-  );
-  const [previewLoading, setPreviewLoading] = useState(false);
-  const [annotatedIframeLoading, setAnnotatedIframeLoading] = useState(false);
+
+  // Converged 2-Tab State: "word" (OnlyOffice / MS Preview) | "media" (Images & Preflight)
+  const [canvasTab, setCanvasTab] = useState<"word" | "media">("word");
+  const [wordViewMode, setWordViewMode] = useState<"onlyoffice" | "ms">("onlyoffice");
+  const [msDarkFilter, setMsDarkFilter] = useState(false);
+  const [msPreviewLoading, setMsPreviewLoading] = useState(false);
+  const [onlyOfficeDirty, setOnlyOfficeDirty] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // Version Diff Modal state
+  const [diffOpen, setDiffOpen] = useState(false);
+  const [diffBaseVerNum, setDiffBaseVerNum] = useState<number | null>(null);
+
+  // Downloads & Preflight Folding
   const [downloadingSource, setDownloadingSource] = useState(false);
-  const [downloadingAnnotated, setDownloadingAnnotated] = useState(false);
   const [downloadingAttachmentsZip, setDownloadingAttachmentsZip] = useState(false);
   const [expandedPreflightGroups, setExpandedPreflightGroups] = useState<Record<string, boolean>>(
     {}
   );
-  const [diffBaseVerNum, setDiffBaseVerNum] = useState<number | null>(null);
-  const [revisionNotes, setRevisionNotes] = useState("");
-  const [commentText, setCommentText] = useState("");
-  const [commentParaIdx, setCommentParaIdx] = useState("");
-  const [commentQuote, setCommentQuote] = useState("");
 
   // Image Gallery Lightbox state
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
@@ -252,6 +225,18 @@ export function SubmissionsPage() {
     setConfirmDeleteInviteId(null);
     setInviteOpen(true);
   };
+
+  // Exit fullscreen via Escape key
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !diffOpen && !inviteOpen && !unlockOpen && lightboxIdx === null) {
+        setIsFullscreen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isFullscreen, diffOpen, inviteOpen, unlockOpen, lightboxIdx]);
 
   // React to deep-link URL params (?submissionId=... / ?action=new-invite)
   useEffect(() => {
@@ -380,64 +365,41 @@ export function SubmissionsPage() {
   const detail = detailQuery.data ?? null;
   const detailVersions = detail?.versions ?? [];
   const latestVersion = detailVersions[0] ?? null;
-  const latestComments = latestVersion?.comments ?? [];
   const sourceFileUrl = latestVersion?.source_file_url ?? null;
   const hasWordSource = Boolean(sourceFileUrl);
-  const isDocxSource = Boolean(latestVersion?.source_file_key?.toLowerCase().endsWith(".docx"));
-  const officePreviewUrl = sourceFileUrl
+  const msPreviewUrl = sourceFileUrl
     ? `https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(sourceFileUrl)}`
     : null;
 
-  const commentsFingerprint = useMemo(
-    () =>
-      latestComments
-        .map((c) => `${c.id}:${c.paragraph_index ?? ""}:${c.is_resolved ? 1 : 0}`)
-        .join("|"),
-    [latestComments]
-  );
-
-  const annotatedDocxQuery = useQuery({
+  // Fetch signed OnlyOffice Docs config when editing/viewing a Word submission
+  const onlyOfficeConfigQuery = useQuery({
     queryKey: [
-      "submission-annotated-docx",
+      "submission-onlyoffice-config",
       detail?.id ?? "none",
       latestVersion?.id ?? "none",
-      commentsFingerprint,
+      detail?.status ?? "",
+      resolvedTheme,
     ],
-    enabled: Boolean(detail && latestVersion && isDocxSource && canvasTab === "annotated"),
-    staleTime: 30_000,
+    enabled: Boolean(
+      detail && latestVersion && hasWordSource && canvasTab === "word" && wordViewMode === "onlyoffice"
+    ),
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     queryFn: async () => {
       const { data, error } = await apiClient.GET(
-        "/api/v1/submissions/{submission_id}/versions/{version_id}/annotated-docx",
+        "/api/v1/submissions/{submission_id}/versions/{version_id}/onlyoffice-config",
         {
-          params: { path: { submission_id: detail!.id, version_id: latestVersion!.id } },
+          params: {
+            path: { submission_id: detail!.id, version_id: latestVersion!.id },
+            query: { theme: resolvedTheme },
+          },
         }
       );
       if (error || !data) throw new Error(extractErrorMessage(error));
       return data;
     },
   });
-
-  const annotatedOfficeUrl = annotatedDocxQuery.data?.preview_url
-    ? `https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(
-        annotatedDocxQuery.data.preview_url
-      )}`
-    : null;
-
-  useEffect(() => {
-    if (annotatedOfficeUrl) {
-      setAnnotatedIframeLoading(true);
-    } else {
-      setAnnotatedIframeLoading(false);
-    }
-  }, [annotatedOfficeUrl]);
-
-  const showCommentsSidebar = Boolean(detail && latestVersion && canvasTab === "edit");
-
-  useEffect(() => {
-    if (!showCommentsSidebar && mobileDetailTab === "comments") {
-      setMobileDetailTab("content");
-    }
-  }, [showCommentsSidebar, mobileDetailTab]);
 
   const detailInvitesQuery = useQuery({
     queryKey: ["submission-invites", activePublicationId, detail?.id ?? "none"],
@@ -451,33 +413,34 @@ export function SubmissionsPage() {
     },
   });
 
-  const editor = useEditor({
-    extensions: [StarterKit],
-    content: "",
-    editable: isEditor && detail?.status !== "text_locked",
-  });
-
   useEffect(() => {
-    if (editor && latestVersion) {
-      editor.setEditable(isEditor && detail?.status !== "text_locked");
-      editor.commands.setContent(markdownToBasicHtml(latestVersion.clean_markdown));
+    if (latestVersion) {
       if (detailVersions.length > 1) {
         setDiffBaseVerNum(detailVersions[1].version_num);
       } else {
         setDiffBaseVerNum(null);
       }
-      setCanvasTab("edit");
-      setPreviewLoading(false);
+      setCanvasTab("word");
+      setWordViewMode("onlyoffice");
+      setOnlyOfficeDirty(false);
+      setMsPreviewLoading(false);
       setExpandedPreflightGroups({});
       setLightboxIdx(null);
       setBrokenPreviewKeys({});
     }
-  }, [editor, latestVersion?.id, detail?.status, isEditor]);
+  }, [latestVersion?.id]);
+
+  useEffect(() => {
+    if (canvasTab === "word" && wordViewMode === "ms" && msPreviewUrl) {
+      setMsPreviewLoading(true);
+    }
+  }, [canvasTab, wordViewMode, msPreviewUrl]);
 
   const latestAttachments = latestVersion?.attachments_meta ?? [];
   const latestPreflightReport = latestVersion?.preflight_report ?? [];
   const preflightErrorCount = useMemo(
-    () => latestPreflightReport.filter((f) => String(f.level ?? "").toUpperCase() === "ERROR").length,
+    () =>
+      latestPreflightReport.filter((f) => String(f.level ?? "").toUpperCase() === "ERROR").length,
     [latestPreflightReport]
   );
   const groupedPreflight = useMemo(
@@ -521,7 +484,6 @@ export function SubmissionsPage() {
       if (!trimmedSection) throw new Error("请填写所属栏目名");
       const trimmedInvitee = slotInviteeName.trim();
 
-      // 1. Create a placeholder "draft" (待交稿) submission so the article immediately appears in /submissions
       const { data: createdSub, error: subError } = await apiClient.POST("/api/v1/submissions", {
         body: {
           title: trimmedSection,
@@ -532,7 +494,6 @@ export function SubmissionsPage() {
       });
       if (subError || !createdSub) throw new Error(extractErrorMessage(subError));
 
-      // 2. Create the IssueSlot in Flatplan bound directly to this submission
       const { data: createdSlot, error } = await apiClient.POST("/api/v1/issues/{issue_id}/slots", {
         params: { path: { issue_id: activeIssueId } },
         body: {
@@ -549,7 +510,6 @@ export function SubmissionsPage() {
       });
       if (error || !createdSlot) throw new Error(extractErrorMessage(error));
 
-      // 3. Optionally generate an exclusive invite link bound directly to this submission
       let inviteUrl: string | null = null;
       if (alsoCreateInvite) {
         const { data: createdInvite, error: invError } = await apiClient.POST(
@@ -565,7 +525,9 @@ export function SubmissionsPage() {
           }
         );
         if (invError || !createdInvite) {
-          throw new Error(`坑位与待交稿条目已创建，但生成约稿链接失败：${extractErrorMessage(invError)}`);
+          throw new Error(
+            `坑位与待交稿条目已创建，但生成约稿链接失败：${extractErrorMessage(invError)}`
+          );
         }
         inviteUrl = createdInvite.invite_url;
       }
@@ -613,29 +575,6 @@ export function SubmissionsPage() {
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
 
-  const saveNewVersionMutation = useMutation({
-    mutationFn: async () => {
-      if (!detail || !editor) throw new Error("未加载文稿");
-      const md = htmlToCleanText(editor.getHTML());
-      const { data, error } = await apiClient.POST("/api/v1/submissions/{submission_id}/versions", {
-        params: { path: { submission_id: detail.id } },
-        body: {
-          clean_markdown: md,
-          editor_notes: revisionNotes.trim() || null,
-        },
-      });
-      if (error || !data) throw new Error(extractErrorMessage(error));
-      return data;
-    },
-    onSuccess: (updated) => {
-      toast.success(`已保存修订版本 v${updated.latest_version_num}`);
-      setRevisionNotes("");
-      queryClient.invalidateQueries({ queryKey: ["submission-detail", detail?.id] });
-      queryClient.invalidateQueries({ queryKey: ["submissions"] });
-    },
-    onError: (err) => toast.error(extractErrorMessage(err)),
-  });
-
   const updateStatusMutation = useMutation({
     mutationFn: async (nextStatus: "submitted" | "revision_needed" | "under_review" | "rejected") => {
       if (!detail) return;
@@ -667,6 +606,7 @@ export function SubmissionsPage() {
       toast.success("已终审定稿锁定并生成《排版素材包》ZIP");
       queryClient.invalidateQueries({ queryKey: ["submission-detail", detail?.id] });
       queryClient.invalidateQueries({ queryKey: ["submissions"] });
+      queryClient.invalidateQueries({ queryKey: ["submission-onlyoffice-config"] });
       queryClient.invalidateQueries({ queryKey: ["issue-dashboard"] });
       queryClient.invalidateQueries({ queryKey: ["issue-slots"] });
     },
@@ -689,48 +629,11 @@ export function SubmissionsPage() {
       setUnlockOpen(false);
       queryClient.invalidateQueries({ queryKey: ["submission-detail", detail?.id] });
       queryClient.invalidateQueries({ queryKey: ["submissions"] });
+      queryClient.invalidateQueries({ queryKey: ["submission-onlyoffice-config"] });
       queryClient.invalidateQueries({ queryKey: ["issue-dashboard"] });
       queryClient.invalidateQueries({ queryKey: ["issue-slots"] });
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
-  });
-
-  const addCommentMutation = useMutation({
-    mutationFn: async () => {
-      if (!detail || !latestVersion || !commentText.trim()) return;
-      const { error } = await apiClient.POST(
-        "/api/v1/submissions/{submission_id}/versions/{version_id}/comments",
-        {
-          params: { path: { submission_id: detail.id, version_id: latestVersion.id } },
-          body: {
-            paragraph_index: commentParaIdx ? Number(commentParaIdx) : null,
-            quote_text: commentQuote.trim() || null,
-            comment: commentText.trim(),
-          },
-        }
-      );
-      if (error) throw new Error(extractErrorMessage(error));
-    },
-    onSuccess: () => {
-      toast.success("已添加段落审校批注");
-      setCommentText("");
-      setCommentParaIdx("");
-      setCommentQuote("");
-      queryClient.invalidateQueries({ queryKey: ["submission-detail", detail?.id] });
-    },
-    onError: (err) => toast.error(extractErrorMessage(err)),
-  });
-
-  const toggleCommentMutation = useMutation({
-    mutationFn: async (commentId: string) => {
-      const { error } = await apiClient.PATCH("/api/v1/submissions/comments/{comment_id}/toggle", {
-        params: { path: { comment_id: commentId } },
-      });
-      if (error) throw new Error(extractErrorMessage(error));
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["submission-detail", detail?.id] });
-    },
   });
 
   const createInviteMutation = useMutation({
@@ -825,25 +728,6 @@ export function SubmissionsPage() {
     }
   };
 
-  const handleDownloadAnnotatedDocx = async (subId: string, versionId: string) => {
-    setDownloadingAnnotated(true);
-    try {
-      const { data, error } = await apiClient.GET(
-        "/api/v1/submissions/{submission_id}/versions/{version_id}/annotated-docx",
-        {
-          params: { path: { submission_id: subId, version_id: versionId } },
-        }
-      );
-      if (error || !data) {
-        toast.error(extractErrorMessage(error));
-        return;
-      }
-      window.open(data.download_url, "_blank", "noopener,noreferrer");
-    } finally {
-      setDownloadingAnnotated(false);
-    }
-  };
-
   const handleDownloadAttachmentsZip = async (subId: string, versionId: string) => {
     setDownloadingAttachmentsZip(true);
     try {
@@ -860,11 +744,12 @@ export function SubmissionsPage() {
     }
   };
 
-  const captureSelectedQuote = () => {
-    const sel = window.getSelection()?.toString().trim();
-    if (sel) {
-      setCommentQuote(sel.slice(0, 120));
-      toast.info("已引用划选原文片段");
+  const handleSwitchWordViewMode = (mode: "onlyoffice" | "ms") => {
+    setWordViewMode(mode);
+    if (mode === "ms") {
+      // Refresh detail so MS preview always gets the newest presigned URL after OnlyOffice edits
+      queryClient.invalidateQueries({ queryKey: ["submission-detail", detail?.id] });
+      setMsPreviewLoading(true);
     }
   };
 
@@ -939,7 +824,7 @@ export function SubmissionsPage() {
         </div>
       </div>
 
-      {/* Editorial Action Buttons */}
+      {/* Unified Editorial Action Bar */}
       <div className="flex flex-wrap items-center gap-2 shrink-0">
         {!latestVersion ? (
           isEditor && (
@@ -963,32 +848,14 @@ export function SubmissionsPage() {
               variant="outline"
               disabled={!hasWordSource || downloadingSource}
               onClick={() => handleDownloadSourceDocx(detail.id, latestVersion.id)}
-              title={hasWordSource ? "下载作者原始 Word 文稿" : "当前版本无 Word 原稿"}
+              title={hasWordSource ? "下载当前最新版本真 .docx 文件" : "当前版本无 Word 原稿"}
             >
               {downloadingSource ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
                 <FileDown className="h-3.5 w-3.5" />
               )}{" "}
-              下载原稿 DOCX
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={!isDocxSource || downloadingAnnotated}
-              onClick={() => handleDownloadAnnotatedDocx(detail.id, latestVersion.id)}
-              title={
-                isDocxSource
-                  ? `下载注入 ${latestComments.length} 条原生 Word 批注的修订版 DOCX`
-                  : "当前版本无 .docx 原稿"
-              }
-            >
-              {downloadingAnnotated ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <MessageSquareText className="h-3.5 w-3.5" />
-              )}{" "}
-              下载带批注 DOCX
+              下载 DOCX
             </Button>
             {isEditor && (
               <Button
@@ -1022,32 +889,14 @@ export function SubmissionsPage() {
               variant="outline"
               disabled={!hasWordSource || downloadingSource}
               onClick={() => handleDownloadSourceDocx(detail.id, latestVersion.id)}
-              title={hasWordSource ? "下载作者原始 Word 文稿" : "当前版本无 Word 原稿"}
+              title={hasWordSource ? "下载当前最新版本真 .docx 文件" : "当前版本无 Word 原稿"}
             >
               {downloadingSource ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
                 <FileDown className="h-3.5 w-3.5" />
               )}{" "}
-              下载原稿 DOCX
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={!isDocxSource || downloadingAnnotated}
-              onClick={() => handleDownloadAnnotatedDocx(detail.id, latestVersion.id)}
-              title={
-                isDocxSource
-                  ? `下载注入 ${latestComments.length} 条原生 Word 批注的修订版 DOCX`
-                  : "当前版本无 .docx 原稿"
-              }
-            >
-              {downloadingAnnotated ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <MessageSquareText className="h-3.5 w-3.5" />
-              )}{" "}
-              下载带批注 DOCX
+              下载 DOCX
             </Button>
             {isEditor && detail.status === "submitted" && (
               <Button
@@ -1095,10 +944,11 @@ export function SubmissionsPage() {
     </div>
   ) : null;
 
-  const editorPanelBody = detail ? (
+  // Full-width 2-Tab Editorial Stage (elevates smoothly to 100vw × 100vh in fullscreen without remounting OnlyOffice)
+  const editorStage = detail ? (
     !latestVersion ? (
-      <div className="flex-1 min-h-0 overflow-y-auto">
-        <div className="rounded-2xl border border-dashed border-border bg-card p-6 sm:p-8 space-y-5">
+      <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5">
+        <div className="rounded-2xl border border-dashed border-border bg-card p-6 sm:p-8 space-y-5 max-w-3xl">
           <div className="flex items-start gap-3.5">
             <div className="h-11 w-11 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
               <Link2 className="h-5 w-5" />
@@ -1163,289 +1013,267 @@ export function SubmissionsPage() {
         </div>
       </div>
     ) : (
-      <>
-        {/* Editor / Original Preview / Diff / Media & Preflight Mode Switcher */}
+      <div
+        className={cn(
+          isFullscreen
+            ? "fixed inset-0 z-40 w-screen h-screen bg-background flex flex-col p-2.5 sm:p-3 gap-2.5 overflow-hidden"
+            : "flex-1 min-h-0 flex flex-col overflow-hidden p-3.5 sm:p-4 gap-3"
+        )}
+      >
+        {/* Minimalist 2-Tab Bar + Mode Switcher + Diff + Fullscreen Controls */}
         <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex flex-wrap items-center rounded-lg border border-border bg-secondary/60 p-0.5 gap-0.5">
-            <button
-              type="button"
-              onClick={() => setCanvasTab("edit")}
-              className={cn(
-                "rounded-md px-3 py-1 text-sm font-medium cursor-pointer transition-colors",
-                canvasTab === "edit"
-                  ? "bg-card text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              Tiptap 正文审校
-            </button>
-            <button
-              type="button"
-              onClick={() => setCanvasTab("annotated")}
-              className={cn(
-                "inline-flex items-center gap-1 rounded-md px-3 py-1 text-sm font-medium cursor-pointer transition-colors",
-                canvasTab === "annotated"
-                  ? "bg-card text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              <Eye className="h-3.5 w-3.5" /> 预览
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (officePreviewUrl && canvasTab !== "preview") {
-                  setPreviewLoading(true);
-                }
-                setCanvasTab("preview");
-              }}
-              className={cn(
-                "inline-flex items-center gap-1 rounded-md px-3 py-1 text-sm font-medium cursor-pointer transition-colors",
-                canvasTab === "preview"
-                  ? "bg-card text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              <FileText className="h-3.5 w-3.5" /> 原稿预览
-            </button>
-            <button
-              type="button"
-              onClick={() => setCanvasTab("diff")}
-              className={cn(
-                "inline-flex items-center gap-1 rounded-md px-3 py-1 text-sm font-medium cursor-pointer transition-colors",
-                canvasTab === "diff"
-                  ? "bg-card text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              <GitCompare className="h-3.5 w-3.5" /> 版本对比 ({detailVersions.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setCanvasTab("media")}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-sm font-medium cursor-pointer transition-colors",
-                canvasTab === "media"
-                  ? "bg-card text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              <ImageIcon className="h-3.5 w-3.5" />
-              <span>配图与体检</span>
-              <span className="rounded-full bg-secondary px-1.5 py-0.5 text-xs font-mono leading-none text-foreground/80">
-                {latestAttachments.length}
-              </span>
-              {latestPreflightReport.length > 0 && (
-                <span
-                  className={cn(
-                    "inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-xs font-mono leading-none font-semibold",
-                    preflightErrorCount > 0
-                      ? "bg-red-100 text-red-700 dark:bg-red-950/80 dark:text-red-300"
-                      : "bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300"
-                  )}
-                  title={`${latestPreflightReport.length} 条文稿/配图预检告警`}
-                >
-                  <AlertTriangle className="h-3 w-3" />
-                  {latestPreflightReport.length}
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Fullscreen Context Pill */}
+            {isFullscreen && (
+              <span className="hidden md:inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1 text-sm font-editorial font-bold max-w-[240px] truncate">
+                《{detail.title}》
+                <span className="font-mono text-xs text-muted-foreground font-normal">
+                  v{latestVersion.version_num}
                 </span>
-              )}
-            </button>
+              </span>
+            )}
+
+            {/* 2-Tab Main Switcher */}
+            <div className="inline-flex items-center rounded-lg border border-border bg-secondary/60 p-0.5 gap-0.5">
+              <button
+                type="button"
+                onClick={() => setCanvasTab("word")}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-sm font-medium cursor-pointer transition-colors",
+                  canvasTab === "word"
+                    ? "bg-card text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <FilePenLine className="h-3.5 w-3.5" />
+                <span>在线审校 (Word)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCanvasTab("media")}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-sm font-medium cursor-pointer transition-colors",
+                  canvasTab === "media"
+                    ? "bg-card text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <ImageIcon className="h-3.5 w-3.5" />
+                <span>配图与体检</span>
+                <span className="rounded-full bg-secondary px-1.5 py-0.5 text-xs font-mono leading-none text-foreground/80">
+                  {latestAttachments.length}
+                </span>
+                {latestPreflightReport.length > 0 && (
+                  <span
+                    className={cn(
+                      "inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-xs font-mono leading-none font-semibold",
+                      preflightErrorCount > 0
+                        ? "bg-red-100 text-red-700 dark:bg-red-950/80 dark:text-red-300"
+                        : "bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300"
+                    )}
+                    title={`${latestPreflightReport.length} 条文稿/配图预检告警`}
+                  >
+                    <AlertTriangle className="h-3 w-3" />
+                    {latestPreflightReport.length}
+                  </span>
+                )}
+              </button>
+            </div>
+
+            {/* Word Sub-mode Pill: [ OnlyOffice 编辑 | MS 预览 ] */}
+            {canvasTab === "word" && hasWordSource && (
+              <div className="inline-flex items-center rounded-lg border border-border bg-secondary/45 p-0.5 gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => handleSwitchWordViewMode("onlyoffice")}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors",
+                    wordViewMode === "onlyoffice"
+                      ? "bg-primary text-primary-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  OnlyOffice 编辑
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSwitchWordViewMode("ms")}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors",
+                    wordViewMode === "ms"
+                      ? "bg-primary text-primary-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  <Eye className="h-3.5 w-3.5" /> MS 预览
+                </button>
+              </div>
+            )}
+
+            {/* Live Save Indicator for OnlyOffice */}
+            {canvasTab === "word" && wordViewMode === "onlyoffice" && hasWordSource && (
+              <span className="hidden lg:inline-flex items-center gap-1 text-xs text-muted-foreground">
+                {onlyOfficeDirty ? (
+                  <>
+                    <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse" />
+                    有未保存修改（Ctrl+S 立即同步）
+                  </>
+                ) : detail.status === "text_locked" ? (
+                  <>
+                    <Lock className="h-3 w-3" /> 已定稿只读
+                  </>
+                ) : (
+                  <>
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                    实时同步就绪
+                  </>
+                )}
+              </span>
+            )}
           </div>
 
-          {canvasTab === "preview" && officePreviewUrl && (
-            <span className="text-xs text-muted-foreground">
-              Microsoft Office Online 原稿只读预览
-            </span>
-          )}
-
-          {canvasTab === "annotated" && isDocxSource && (
-            <span className="text-xs text-muted-foreground">
-              Microsoft Office Online 在线预览
-            </span>
-          )}
-
-          {canvasTab === "diff" && detailVersions.length > 1 && (
-            <div className="flex items-center gap-2 text-sm flex-wrap">
-              <span className="text-muted-foreground">基准版本：</span>
-              <select
-                value={diffBaseVerNum ?? ""}
-                onChange={(e) => setDiffBaseVerNum(Number(e.target.value))}
-                className="h-8 rounded border border-input bg-card px-2 font-mono text-xs"
+          {/* Right Toolbar Actions: Eye-Care Dark (MS only) | Version Diff | Fullscreen */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {canvasTab === "word" && wordViewMode === "ms" && hasWordSource && (
+              <Button
+                type="button"
+                size="sm"
+                variant={msDarkFilter ? "secondary" : "outline"}
+                className="h-8 text-xs"
+                onClick={() => setMsDarkFilter((v) => !v)}
+                title="切换 MS 预览器护眼暗色滤镜"
               >
-                {detailVersions.slice(1).map((v) => (
-                  <option key={v.id} value={v.version_num}>
-                    v{v.version_num} ({formatDateTime(v.created_at)})
-                  </option>
-                ))}
-              </select>
-              <span className="font-mono text-muted-foreground">
-                → v{latestVersion.version_num}
-              </span>
-            </div>
-          )}
+                {msDarkFilter ? (
+                  <>
+                    <Sun className="h-3.5 w-3.5" /> 退出护眼暗色
+                  </>
+                ) : (
+                  <>
+                    <Moon className="h-3.5 w-3.5" /> 护眼暗色
+                  </>
+                )}
+              </Button>
+            )}
+
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-8 text-xs"
+              onClick={() => setDiffOpen(true)}
+              title="查看各版本纯文本红绿逐字差异"
+            >
+              <ArrowLeftRight className="h-3.5 w-3.5" /> 历史版本对比 ({detailVersions.length})
+            </Button>
+
+            <Button
+              type="button"
+              size="sm"
+              variant={isFullscreen ? "secondary" : "outline"}
+              className="h-8 text-xs"
+              onClick={() => setIsFullscreen((v) => !v)}
+              title={isFullscreen ? "退出全屏审校 (Esc)" : "全屏铺满整个视窗审校"}
+            >
+              {isFullscreen ? (
+                <>
+                  <Minimize2 className="h-3.5 w-3.5" /> 退出全屏 (Esc)
+                </>
+              ) : (
+                <>
+                  <Maximize2 className="h-3.5 w-3.5" /> 全屏审校
+                </>
+              )}
+            </Button>
+          </div>
         </div>
 
         {/* Full-Height Active Tab Canvas */}
-        {canvasTab === "edit" ? (
-          <div className="flex-1 min-h-0 flex flex-col gap-3">
-            <div
-              onMouseUp={captureSelectedQuote}
-              className="flex-1 min-h-0 overflow-y-auto rounded-xl border border-border bg-card p-4 sm:p-5 shadow-xs"
-            >
-              <EditorContent editor={editor} className="min-h-full" />
-            </div>
-            {isEditor && detail.status !== "text_locked" && (
-              <div className="shrink-0 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                <Input
-                  placeholder="填写本次修改备注（可选）..."
-                  value={revisionNotes}
-                  onChange={(e) => setRevisionNotes(e.target.value)}
-                  className="flex-1 h-9"
-                />
-                <Button
-                  size="sm"
-                  className="shrink-0"
-                  onClick={() => saveNewVersionMutation.mutate()}
-                  disabled={saveNewVersionMutation.isPending}
-                >
-                  <Send className="h-3.5 w-3.5" /> 保存为 v{latestVersion.version_num + 1}
-                </Button>
+        {canvasTab === "word" ? (
+          !hasWordSource ? (
+            <div className="flex-1 min-h-0 flex flex-col rounded-xl border border-border bg-card overflow-hidden">
+              <div className="shrink-0 border-b border-border bg-secondary/40 px-4 py-2 text-xs text-muted-foreground flex items-center justify-between gap-2">
+                <span>该稿件未附带 .docx Word 原稿，当前展示纯文本只读视图</span>
+                <span>如需在线 Word 审校，请让作者通过约稿链接上传 .docx 原稿</span>
               </div>
-            )}
-          </div>
-        ) : canvasTab === "preview" ? (
-          officePreviewUrl ? (
-            <div className="relative flex-1 min-h-0 flex flex-col rounded-xl border border-border bg-card overflow-hidden shadow-xs">
-              {previewLoading && (
-                <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-card/95 backdrop-blur-xs p-6 text-center">
-                  <Loader2 className="h-7 w-7 animate-spin text-primary" />
-                  <div className="space-y-1">
-                    <div className="text-sm font-medium text-foreground">
-                      正在通过 Microsoft Office Online 加载 Word 原稿预览...
-                    </div>
-                    <div className="text-xs text-muted-foreground">
-                      首次加载可能需要数秒；如网络受限，可点击右上角「下载原稿 DOCX」本地查看
-                    </div>
-                  </div>
-                </div>
-              )}
-              <iframe
-                key={officePreviewUrl}
-                src={officePreviewUrl}
-                title={`${detail.title} 原稿预览`}
-                className="w-full h-full flex-1 border-0 bg-white"
-                onLoad={() => setPreviewLoading(false)}
-              />
-            </div>
-          ) : (
-            <div className="flex-1 min-h-0 flex items-center justify-center rounded-xl border border-dashed border-border bg-card/50 p-6 text-center">
-              <div className="space-y-2.5">
-                <div className="mx-auto h-11 w-11 rounded-xl bg-secondary text-muted-foreground flex items-center justify-center">
-                  <FileText className="h-5 w-5" />
-                </div>
-                <div className="text-base font-medium text-foreground">
-                  当前版本无 Word 原稿可预览
-                </div>
-                <p className="text-sm text-muted-foreground max-w-md mx-auto">
-                  仅通过 .doc / .docx 上传的稿件支持嵌入微软原稿预览器；纯 Markdown 或在线粘贴的文稿请在「Tiptap 正文审校」中查看。
-                </p>
+              <div className="flex-1 min-h-0 overflow-y-auto p-5 text-base leading-relaxed whitespace-pre-wrap font-serif">
+                {latestVersion.clean_markdown || "（正文为空）"}
               </div>
             </div>
-          )
-        ) : canvasTab === "annotated" ? (
-          !isDocxSource ? (
-            <div className="flex-1 min-h-0 flex items-center justify-center rounded-xl border border-dashed border-border bg-card/50 p-6 text-center">
-              <div className="space-y-2.5">
-                <div className="mx-auto h-11 w-11 rounded-xl bg-secondary text-muted-foreground flex items-center justify-center">
-                  <FileText className="h-5 w-5" />
-                </div>
-                <div className="text-base font-medium text-foreground">
-                  当前版本无 Word 文档可预览
-                </div>
-                <p className="text-sm text-muted-foreground max-w-md mx-auto">
-                  仅通过 .docx 上传的稿件支持嵌入微软在线预览器。
-                </p>
+          ) : wordViewMode === "onlyoffice" ? (
+            onlyOfficeConfigQuery.isPending ? (
+              <div className="flex-1 min-h-0 flex flex-col items-center justify-center gap-3 rounded-xl border border-border bg-card p-6 text-center">
+                <Loader2 className="h-7 w-7 animate-spin text-primary" />
+                <div className="text-sm font-medium">正在签发 OnlyOffice 安全编辑会话...</div>
               </div>
-            </div>
-          ) : annotatedDocxQuery.isError ? (
-            <div className="flex-1 min-h-0 flex items-center justify-center rounded-xl border border-dashed border-border bg-card/50 p-6 text-center">
-              <div className="space-y-3">
-                <AlertTriangle className="h-8 w-8 mx-auto text-destructive" />
+            ) : onlyOfficeConfigQuery.isError ? (
+              <div className="flex-1 min-h-0 flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border bg-card/60 p-6 text-center">
+                <AlertTriangle className="h-8 w-8 text-destructive" />
                 <div className="text-sm font-medium text-destructive">
-                  加载文档预览失败：{extractErrorMessage(annotatedDocxQuery.error)}
+                  获取 OnlyOffice 配置失败：{extractErrorMessage(onlyOfficeConfigQuery.error)}
                 </div>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => annotatedDocxQuery.refetch()}
-                >
-                  <RotateCcw className="h-3.5 w-3.5" /> 重试加载
-                </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => onlyOfficeConfigQuery.refetch()}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" /> 重试
+                  </Button>
+                  <Button size="sm" onClick={() => handleSwitchWordViewMode("ms")}>
+                    <Eye className="h-3.5 w-3.5" /> 切换至 MS 预览
+                  </Button>
+                </div>
               </div>
-            </div>
+            ) : (
+              <OnlyOfficeEditor
+                documentServerUrl={onlyOfficeConfigQuery.data.document_server_url}
+                config={onlyOfficeConfigQuery.data.config}
+                documentKey={onlyOfficeConfigQuery.data.document_key}
+                onDirtyChange={(dirty) => {
+                  setOnlyOfficeDirty((prev) => {
+                    if (prev && !dirty && detail?.id) {
+                      queryClient.invalidateQueries({ queryKey: ["submission-detail", detail.id] });
+                    }
+                    return dirty;
+                  });
+                }}
+                onFallbackMsPreview={() => handleSwitchWordViewMode("ms")}
+              />
+            )
           ) : (
+            /* MS Office Online High-Fidelity Read-Only Preview + Optional Eye-Care Dark Filter */
             <div className="relative flex-1 min-h-0 flex flex-col rounded-xl border border-border bg-card overflow-hidden shadow-xs">
-              {(annotatedDocxQuery.isPending ||
-                annotatedDocxQuery.isFetching ||
-                annotatedIframeLoading ||
-                !annotatedOfficeUrl) && (
+              {msPreviewLoading && (
                 <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-card/95 backdrop-blur-xs p-6 text-center">
                   <Loader2 className="h-7 w-7 animate-spin text-primary" />
                   <div className="space-y-1">
                     <div className="text-sm font-medium text-foreground">
-                      正在通过 Microsoft Office Online 加载文档预览...
+                      正在通过 Microsoft Office Online 加载高保真对照预览...
                     </div>
                     <div className="text-xs text-muted-foreground">
-                      首次加载可能需要数秒；如网络受限，可点击右上角下载 DOCX 本地查看
+                      适用于核对极复杂的 Word 公式与微软原生排版；编辑改字请切回「OnlyOffice 编辑」
                     </div>
                   </div>
                 </div>
               )}
-              {annotatedOfficeUrl && (
+              {msPreviewUrl && (
                 <iframe
-                  key={annotatedOfficeUrl}
-                  src={annotatedOfficeUrl}
-                  title={`${detail.title} 预览`}
-                  className="w-full h-full flex-1 border-0 bg-white"
-                  onLoad={() => setAnnotatedIframeLoading(false)}
+                  key={msPreviewUrl}
+                  src={msPreviewUrl}
+                  title={`${detail.title} MS 对照预览`}
+                  style={
+                    msDarkFilter
+                      ? { filter: "invert(0.88) hue-rotate(180deg) contrast(0.95)" }
+                      : undefined
+                  }
+                  className="w-full h-full flex-1 border-0 bg-white transition-[filter] duration-200"
+                  onLoad={() => setMsPreviewLoading(false)}
                 />
               )}
-            </div>
-          )
-        ) : canvasTab === "diff" ? (
-          detailVersions.length < 2 ? (
-            <div className="flex-1 min-h-0 flex items-center justify-center rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
-              当前仅有 1 个版本（v1），保存修订版后即可在此查看红绿逐字差异高亮。
-            </div>
-          ) : (
-            <div className="flex-1 min-h-0 overflow-y-auto rounded-xl border border-border bg-card p-4 sm:p-5 text-base leading-relaxed whitespace-pre-wrap font-serif">
-              {(diffChunks ?? []).map(([op, text], i) => {
-                if (op === 1) {
-                  return (
-                    <ins
-                      key={i}
-                      className="bg-emerald-200/75 dark:bg-emerald-900/60 text-emerald-950 dark:text-emerald-200 no-underline px-0.5 rounded"
-                    >
-                      {text}
-                    </ins>
-                  );
-                }
-                if (op === -1) {
-                  return (
-                    <del
-                      key={i}
-                      className="bg-red-200/75 dark:bg-red-900/60 text-red-950 dark:text-red-200 px-0.5 rounded"
-                    >
-                      {text}
-                    </del>
-                  );
-                }
-                return <span key={i}>{text}</span>;
-              })}
             </div>
           )
         ) : (
-          /* Tab 4: Original High-Res Images Gallery & Deduplicated Collapsible Preflight */
+          /* Tab 2: Original High-Res Images Gallery & Deduplicated Collapsible Preflight */
           <div className="flex-1 min-h-0 overflow-y-auto space-y-4 pr-0.5">
             {/* Preflight Summary Section */}
             <div className="rounded-xl border border-border bg-card p-4 space-y-3">
@@ -1526,11 +1354,13 @@ export function SubmissionsPage() {
                             : "border-amber-200 bg-amber-50/65 dark:border-amber-900/60 dark:bg-amber-950/25"
                         )}
                       >
-                        {/* Collapsed Summary Strip */}
                         <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
                           <div className="min-w-0 flex-1 space-y-0.5">
                             <div className="flex items-center gap-2 flex-wrap">
-                              <Badge variant={isError ? "destructive" : "warning"} className="text-xs">
+                              <Badge
+                                variant={isError ? "destructive" : "warning"}
+                                className="text-xs"
+                              >
                                 {group.level}
                               </Badge>
                               <span className="text-sm font-semibold text-foreground">
@@ -1562,13 +1392,13 @@ export function SubmissionsPage() {
                               </>
                             ) : (
                               <>
-                                <ChevronDown className="h-3.5 w-3.5" /> 展开详情 ({group.items.length})
+                                <ChevronDown className="h-3.5 w-3.5" /> 展开详情 (
+                                {group.items.length})
                               </>
                             )}
                           </Button>
                         </div>
 
-                        {/* Independent Scrollable Detail List */}
                         {isExpanded && (
                           <div className="max-h-60 overflow-y-auto border-t border-border/70 bg-card/90 divide-y divide-border/60">
                             {group.items.map((item, idx) => (
@@ -1635,7 +1465,7 @@ export function SubmissionsPage() {
               </div>
 
               {latestAttachments.length > 0 ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
                   {latestAttachments.map((att, idx) => {
                     const w = Number(att.width ?? 0);
                     const h = Number(att.height ?? 0);
@@ -1656,7 +1486,6 @@ export function SubmissionsPage() {
                         key={imgKey}
                         className="rounded-xl border border-border bg-background/60 overflow-hidden flex flex-col hover:border-primary/45 transition-colors"
                       >
-                        {/* Clickable Thumbnail Preview (light neutral backdrop for transparent black formulas/line-art) */}
                         <button
                           type="button"
                           onClick={() => setLightboxIdx(idx)}
@@ -1694,7 +1523,6 @@ export function SubmissionsPage() {
                           </Badge>
                         </button>
 
-                        {/* Metadata & Quick Download */}
                         <div className="p-2.5 text-sm space-y-1">
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-medium truncate" title={filename}>
@@ -1736,110 +1564,13 @@ export function SubmissionsPage() {
             </div>
           </div>
         )}
-      </>
+      </div>
     )
   ) : null;
 
-  const commentsPanelBody = (
-    <>
-      <div className="px-3.5 py-2.5 border-b border-border flex items-center justify-between shrink-0">
-        <span className="text-sm font-semibold">
-          段落 / 划词审校批注 ({latestComments.length})
-        </span>
-        <span className="text-xs text-muted-foreground">划选正文自动引用</span>
-      </div>
-
-      <div className="p-3 border-b border-border space-y-2 shrink-0">
-        {commentQuote && (
-          <div className="rounded bg-accent/60 border-l-2 border-primary px-2 py-1 text-xs text-muted-foreground flex items-center justify-between gap-1">
-            <span className="truncate">「{commentQuote}」</span>
-            <button
-              type="button"
-              onClick={() => setCommentQuote("")}
-              className="text-xs hover:text-foreground cursor-pointer shrink-0"
-            >
-              清除
-            </button>
-          </div>
-        )}
-        <div className="flex gap-1.5">
-          <Input
-            type="number"
-            min={1}
-            placeholder="段号"
-            className="w-18 h-9 text-sm"
-            value={commentParaIdx}
-            onChange={(e) => setCommentParaIdx(e.target.value)}
-          />
-          <Input
-            placeholder="输入审校修改意见..."
-            className="flex-1 h-9 text-sm"
-            value={commentText}
-            onChange={(e) => setCommentText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && commentText.trim()) {
-                e.preventDefault();
-                addCommentMutation.mutate();
-              }
-            }}
-          />
-        </div>
-        <Button
-          size="sm"
-          className="w-full h-8 text-sm"
-          onClick={() => addCommentMutation.mutate()}
-          disabled={!latestVersion || !commentText.trim() || addCommentMutation.isPending}
-        >
-          <MessageSquarePlus className="h-3.5 w-3.5" /> 添加批注
-        </Button>
-      </div>
-
-      <div className="flex-1 overflow-y-auto p-3 space-y-2">
-        {latestComments.map((c) => (
-          <div
-            key={c.id}
-            className={cn(
-              "rounded-lg border border-border p-3 text-sm space-y-1.5 bg-background/60",
-              c.is_resolved && "opacity-60"
-            )}
-          >
-            <div className="flex items-center justify-between gap-1">
-              <div className="flex items-center gap-1.5 min-w-0">
-                {c.paragraph_index && (
-                  <Badge variant="outline" className="font-mono text-xs px-1.5 py-0">
-                    P{c.paragraph_index}
-                  </Badge>
-                )}
-                <span className="font-medium truncate">{c.author_name || "责编"}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => toggleCommentMutation.mutate(c.id)}
-                className="text-xs text-primary hover:underline cursor-pointer shrink-0"
-              >
-                {c.is_resolved ? "已销项 ✓" : "标为已处理"}
-              </button>
-            </div>
-            {c.quote_text && (
-              <div className="border-l-2 border-primary/50 pl-2 text-xs text-muted-foreground italic line-clamp-2">
-                {c.quote_text}
-              </div>
-            )}
-            <p className={cn("leading-relaxed", c.is_resolved && "line-through")}>{c.comment}</p>
-          </div>
-        ))}
-        {latestComments.length === 0 && (
-          <div className="py-10 text-center text-xs text-muted-foreground">
-            暂无段落批注，划选正文可快速引用原文。
-          </div>
-        )}
-      </div>
-    </>
-  );
-
   return (
     <div className="h-full flex flex-col">
-      {/* Top Filter & Action Toolbar (responsive wrap on mobile portrait) */}
+      {/* Top Filter & Action Toolbar */}
       <div className="min-h-12 shrink-0 border-b border-border bg-card/60 px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 overflow-x-auto max-w-full pb-0.5 sm:pb-0 whitespace-nowrap">
           {[
@@ -1922,7 +1653,6 @@ export function SubmissionsPage() {
           </div>
         ) : (
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            {/* Mobile Back + Detail Sub-Tabs */}
             <div className="shrink-0 border-b border-border bg-secondary/40 px-3 py-1.5 flex items-center justify-between gap-2">
               <button
                 type="button"
@@ -1931,62 +1661,23 @@ export function SubmissionsPage() {
               >
                 <ArrowLeft className="h-4 w-4" /> 返回列表
               </button>
-              {showCommentsSidebar && (
-                <div className="inline-flex rounded-md border border-border bg-card p-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setMobileDetailTab("content")}
-                    className={cn(
-                      "px-2.5 py-1 text-xs rounded font-medium cursor-pointer",
-                      mobileDetailTab === "content"
-                        ? "bg-primary text-primary-foreground"
-                        : "text-muted-foreground"
-                    )}
-                  >
-                    正文审校
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMobileDetailTab("comments")}
-                    className={cn(
-                      "px-2.5 py-1 text-xs rounded font-medium cursor-pointer",
-                      mobileDetailTab === "comments"
-                        ? "bg-primary text-primary-foreground"
-                        : "text-muted-foreground"
-                    )}
-                  >
-                    审校批注 ({latestComments.length})
-                  </button>
-                </div>
-              )}
             </div>
-
             {detailTopBar}
-
-            {!showCommentsSidebar || mobileDetailTab === "content" ? (
-              <div className="flex-1 min-h-0 flex flex-col overflow-hidden p-3.5 gap-3">
-                {editorPanelBody}
-              </div>
-            ) : (
-              <div className="flex-1 min-h-0 flex flex-col bg-card/70 overflow-hidden">
-                {commentsPanelBody}
-              </div>
-            )}
+            {editorStage}
           </div>
         )
       ) : (
-        /* Desktop Fluid Resizable Master-Detail Split Workspace (26% : 74%) */
+        /* Desktop Fluid Resizable Master-Detail Split Workspace (24% : 76%, 100% full-width Word stage) */
         <ResizablePanelGroup
           storageId="sophora-submissions-outer"
           orientation="horizontal"
           className="flex-1 min-h-0"
         >
-          {/* Left Dense List (default 26%, draggable) */}
           <ResizablePanel
             id="subs-list"
-            defaultSize="26%"
-            minSize="18%"
-            maxSize="40%"
+            defaultSize="24%"
+            minSize="17%"
+            maxSize="38%"
             className="bg-card/50 overflow-y-auto divide-y divide-border/70"
           >
             {listPanelBody}
@@ -1994,52 +1685,16 @@ export function SubmissionsPage() {
 
           <ResizableHandle />
 
-          {/* Right Immersive Review Workspace (default 74%) */}
           <ResizablePanel
             id="subs-detail"
-            defaultSize="74%"
-            minSize="55%"
+            defaultSize="76%"
+            minSize="58%"
             className="flex flex-col min-w-0 overflow-hidden"
           >
             {detail ? (
               <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
                 {detailTopBar}
-
-                {showCommentsSidebar ? (
-                  /* Tiptap Editorial Mode: Inner Resizable Split (68% Editor | 32% Paragraph Comments) */
-                  <ResizablePanelGroup
-                    storageId="sophora-submissions-inner"
-                    orientation="horizontal"
-                    className="flex-1 min-h-0"
-                  >
-                    <ResizablePanel
-                      id="subs-editor"
-                      defaultSize="68%"
-                      minSize="45%"
-                      className="flex flex-col min-h-0 overflow-hidden p-4 sm:p-5 gap-3.5"
-                    >
-                      {editorPanelBody}
-                    </ResizablePanel>
-
-                    <ResizableHandle />
-
-                    {/* Right Paragraph / Quote Comments Sidebar (only shown in Tiptap edit tab) */}
-                    <ResizablePanel
-                      id="subs-comments"
-                      defaultSize="32%"
-                      minSize="22%"
-                      maxSize="48%"
-                      className="bg-card/70 flex flex-col overflow-hidden"
-                    >
-                      {commentsPanelBody}
-                    </ResizablePanel>
-                  </ResizablePanelGroup>
-                ) : (
-                  /* Full-Width 100% Canvas for Original Preview / Annotated Preview / Diff / Media & Preflight */
-                  <div className="flex-1 min-h-0 flex flex-col overflow-hidden p-4 sm:p-5 gap-3.5">
-                    {editorPanelBody}
-                  </div>
-                )}
+                {editorStage}
               </div>
             ) : (
               <div className="flex-1 flex items-center justify-center text-sm text-muted-foreground">
@@ -2050,6 +1705,90 @@ export function SubmissionsPage() {
         </ResizablePanelGroup>
       )}
 
+      {/* Historical Version Plain-Text Diff Modal */}
+      <Dialog open={diffOpen} onOpenChange={setDiffOpen}>
+        <DialogContent className="max-w-4xl">
+          <DialogHeader>
+            <DialogTitle className="flex flex-wrap items-center gap-2">
+              <ArrowLeftRight className="h-4.5 w-4.5 text-primary" />
+              <span>历史版本纯文本差异对比</span>
+              {detail && (
+                <span className="text-sm font-normal text-muted-foreground truncate">
+                  《{detail.title}》
+                </span>
+              )}
+            </DialogTitle>
+            <DialogDescription>
+              使用逐字差异比对快速核对各版本正文增删（绿色为新增，红色删除线为移除）；如需文档级排版对比，也可在 OnlyOffice 顶部「协作 → 比较」中使用。
+            </DialogDescription>
+          </DialogHeader>
+
+          {!latestVersion || detailVersions.length < 2 ? (
+            <div className="rounded-xl border border-dashed border-border py-12 text-center text-sm text-muted-foreground">
+              当前仅有 {detailVersions.length} 个版本（v{latestVersion?.version_num ?? 1}），作者上传新修订版后即可在此查看红绿逐字差异高亮。
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-muted-foreground">基准版本：</span>
+                  <select
+                    value={diffBaseVerNum ?? ""}
+                    onChange={(e) => setDiffBaseVerNum(Number(e.target.value))}
+                    className="h-8 rounded border border-input bg-card px-2 font-mono text-xs"
+                  >
+                    {detailVersions.slice(1).map((v) => (
+                      <option key={v.id} value={v.version_num}>
+                        v{v.version_num} ({formatDateTime(v.created_at)})
+                      </option>
+                    ))}
+                  </select>
+                  <span className="font-mono text-muted-foreground">
+                    → 最新版 v{latestVersion.version_num}
+                  </span>
+                </div>
+                <div className="flex items-center gap-3 text-xs">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-xs bg-emerald-300 dark:bg-emerald-800" />
+                    新增内容
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-xs bg-red-300 dark:bg-red-800" />
+                    删除内容
+                  </span>
+                </div>
+              </div>
+
+              <div className="max-h-[60dvh] overflow-y-auto rounded-xl border border-border bg-card p-4 sm:p-5 text-base leading-relaxed whitespace-pre-wrap font-serif">
+                {(diffChunks ?? []).map(([op, text], i) => {
+                  if (op === 1) {
+                    return (
+                      <ins
+                        key={i}
+                        className="bg-emerald-200/75 dark:bg-emerald-900/60 text-emerald-950 dark:text-emerald-200 no-underline px-0.5 rounded"
+                      >
+                        {text}
+                      </ins>
+                    );
+                  }
+                  if (op === -1) {
+                    return (
+                      <del
+                        key={i}
+                        className="bg-red-200/75 dark:bg-red-900/60 text-red-950 dark:text-red-200 px-0.5 rounded"
+                      >
+                        {text}
+                      </del>
+                    );
+                  }
+                  return <span key={i}>{text}</span>;
+                })}
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
       {/* Attachment Image Lightbox Preview Dialog */}
       <Dialog
         open={Boolean(activeLightboxAtt)}
@@ -2058,125 +1797,129 @@ export function SubmissionsPage() {
         }}
       >
         <DialogContent className="max-w-4xl">
-          {activeLightboxAtt && (() => {
-            const w = Number(activeLightboxAtt.width ?? 0);
-            const h = Number(activeLightboxAtt.height ?? 0);
-            const lowRes = Math.max(w, h) > 0 && Math.max(w, h) < 1200;
-            const filename = String(activeLightboxAtt.filename ?? "image");
-            const previewUrl =
-              typeof activeLightboxAtt.preview_url === "string"
-                ? activeLightboxAtt.preview_url
-                : "";
-            const downloadUrl =
-              typeof activeLightboxAtt.download_url === "string" && activeLightboxAtt.download_url
-                ? activeLightboxAtt.download_url
-                : previewUrl;
-            const imgKey = `${latestVersion?.id ?? ""}-${lightboxIdx}-${String(
-              activeLightboxAtt.file_key ?? filename
-            )}`;
-            const isBroken = Boolean(brokenPreviewKeys[imgKey]);
-            const caption =
-              typeof activeLightboxAtt.caption === "string" ? activeLightboxAtt.caption.trim() : "";
+          {activeLightboxAtt &&
+            (() => {
+              const w = Number(activeLightboxAtt.width ?? 0);
+              const h = Number(activeLightboxAtt.height ?? 0);
+              const lowRes = Math.max(w, h) > 0 && Math.max(w, h) < 1200;
+              const filename = String(activeLightboxAtt.filename ?? "image");
+              const previewUrl =
+                typeof activeLightboxAtt.preview_url === "string"
+                  ? activeLightboxAtt.preview_url
+                  : "";
+              const downloadUrl =
+                typeof activeLightboxAtt.download_url === "string" &&
+                activeLightboxAtt.download_url
+                  ? activeLightboxAtt.download_url
+                  : previewUrl;
+              const imgKey = `${latestVersion?.id ?? ""}-${lightboxIdx}-${String(
+                activeLightboxAtt.file_key ?? filename
+              )}`;
+              const isBroken = Boolean(brokenPreviewKeys[imgKey]);
+              const caption =
+                typeof activeLightboxAtt.caption === "string"
+                  ? activeLightboxAtt.caption.trim()
+                  : "";
 
-            return (
-              <>
-                <DialogHeader>
-                  <DialogTitle className="flex flex-wrap items-center gap-2 pr-8">
-                    <span className="truncate">{filename}</span>
-                    <Badge variant={lowRes ? "destructive" : "success"}>
-                      {lowRes ? "低清警示 (<1200px)" : "清晰度达标"}
-                    </Badge>
-                    {latestAttachments.length > 1 && lightboxIdx !== null && (
-                      <span className="text-xs font-mono font-normal text-muted-foreground">
-                        {lightboxIdx + 1} / {latestAttachments.length}
-                      </span>
+              return (
+                <>
+                  <DialogHeader>
+                    <DialogTitle className="flex flex-wrap items-center gap-2 pr-8">
+                      <span className="truncate">{filename}</span>
+                      <Badge variant={lowRes ? "destructive" : "success"}>
+                        {lowRes ? "低清警示 (<1200px)" : "清晰度达标"}
+                      </Badge>
+                      {latestAttachments.length > 1 && lightboxIdx !== null && (
+                        <span className="text-xs font-mono font-normal text-muted-foreground">
+                          {lightboxIdx + 1} / {latestAttachments.length}
+                        </span>
+                      )}
+                    </DialogTitle>
+                    <DialogDescription className="font-mono">
+                      {w}×{h}px · {String(activeLightboxAtt.mode ?? "RGB")} ·{" "}
+                      {formatBytes(Number(activeLightboxAtt.file_size ?? 0))}
+                    </DialogDescription>
+                  </DialogHeader>
+
+                  <div className="relative rounded-xl border border-border bg-neutral-100 flex items-center justify-center min-h-[260px] max-h-[70dvh] overflow-hidden p-3 sm:p-5">
+                    {previewUrl && !isBroken ? (
+                      <img
+                        src={previewUrl}
+                        alt={filename}
+                        onError={() =>
+                          setBrokenPreviewKeys((prev) => ({ ...prev, [imgKey]: true }))
+                        }
+                        className="max-h-[64dvh] max-w-full w-auto h-auto object-contain bg-neutral-100 rounded-lg shadow-sm"
+                      />
+                    ) : (
+                      <div className="py-12 text-center space-y-2 text-muted-foreground">
+                        <ImageIcon className="h-10 w-10 mx-auto opacity-45" />
+                        <div className="text-sm">该图片格式暂不支持浏览器内嵌预览</div>
+                        <div className="text-xs">可点击下方按钮下载原始高清文件本地查验</div>
+                      </div>
                     )}
-                  </DialogTitle>
-                  <DialogDescription className="font-mono">
-                    {w}×{h}px · {String(activeLightboxAtt.mode ?? "RGB")} ·{" "}
-                    {formatBytes(Number(activeLightboxAtt.file_size ?? 0))}
-                  </DialogDescription>
-                </DialogHeader>
 
-                <div className="relative rounded-xl border border-border bg-neutral-100 flex items-center justify-center min-h-[260px] max-h-[70dvh] overflow-hidden p-3 sm:p-5">
-                  {previewUrl && !isBroken ? (
-                    <img
-                      src={previewUrl}
-                      alt={filename}
-                      onError={() =>
-                        setBrokenPreviewKeys((prev) => ({ ...prev, [imgKey]: true }))
-                      }
-                      className="max-h-[64dvh] max-w-full w-auto h-auto object-contain bg-neutral-100 rounded-lg shadow-sm"
-                    />
-                  ) : (
-                    <div className="py-12 text-center space-y-2 text-muted-foreground">
-                      <ImageIcon className="h-10 w-10 mx-auto opacity-45" />
-                      <div className="text-sm">该图片格式暂不支持浏览器内嵌预览</div>
-                      <div className="text-xs">可点击下方按钮下载原始高清文件本地查验</div>
+                    {latestAttachments.length > 1 && (
+                      <>
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="secondary"
+                          className="absolute left-2 sm:left-3 top-1/2 -translate-y-1/2 h-9 w-9 rounded-full shadow-md opacity-90 hover:opacity-100"
+                          onClick={() =>
+                            setLightboxIdx((i) =>
+                              i === null
+                                ? 0
+                                : (i - 1 + latestAttachments.length) % latestAttachments.length
+                            )
+                          }
+                          title="上一张 (←)"
+                        >
+                          <ChevronLeft className="h-5 w-5" />
+                        </Button>
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="secondary"
+                          className="absolute right-2 sm:right-3 top-1/2 -translate-y-1/2 h-9 w-9 rounded-full shadow-md opacity-90 hover:opacity-100"
+                          onClick={() =>
+                            setLightboxIdx((i) =>
+                              i === null ? 0 : (i + 1) % latestAttachments.length
+                            )
+                          }
+                          title="下一张 (→)"
+                        >
+                          <ChevronRight className="h-5 w-5" />
+                        </Button>
+                      </>
+                    )}
+                  </div>
+
+                  {caption && (
+                    <div className="text-sm text-muted-foreground bg-secondary/40 rounded-lg px-3 py-2">
+                      图注：{caption}
                     </div>
                   )}
 
-                  {latestAttachments.length > 1 && (
-                    <>
-                      <Button
-                        type="button"
-                        size="icon"
-                        variant="secondary"
-                        className="absolute left-2 sm:left-3 top-1/2 -translate-y-1/2 h-9 w-9 rounded-full shadow-md opacity-90 hover:opacity-100"
-                        onClick={() =>
-                          setLightboxIdx((i) =>
-                            i === null
-                              ? 0
-                              : (i - 1 + latestAttachments.length) % latestAttachments.length
-                          )
-                        }
-                        title="上一张 (←)"
-                      >
-                        <ChevronLeft className="h-5 w-5" />
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                    {previewUrl && (
+                      <Button variant="outline" size="sm" asChild>
+                        <a href={previewUrl} target="_blank" rel="noopener noreferrer">
+                          <ExternalLink className="h-3.5 w-3.5" /> 新标签页打开原图
+                        </a>
                       </Button>
-                      <Button
-                        type="button"
-                        size="icon"
-                        variant="secondary"
-                        className="absolute right-2 sm:right-3 top-1/2 -translate-y-1/2 h-9 w-9 rounded-full shadow-md opacity-90 hover:opacity-100"
-                        onClick={() =>
-                          setLightboxIdx((i) =>
-                            i === null ? 0 : (i + 1) % latestAttachments.length
-                          )
-                        }
-                        title="下一张 (→)"
-                      >
-                        <ChevronRight className="h-5 w-5" />
+                    )}
+                    {downloadUrl && (
+                      <Button size="sm" asChild>
+                        <a href={downloadUrl} target="_blank" rel="noopener noreferrer">
+                          <Download className="h-3.5 w-3.5" /> 下载原始高清图
+                        </a>
                       </Button>
-                    </>
-                  )}
-                </div>
-
-                {caption && (
-                  <div className="text-sm text-muted-foreground bg-secondary/40 rounded-lg px-3 py-2">
-                    图注：{caption}
+                    )}
                   </div>
-                )}
-
-                <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                  {previewUrl && (
-                    <Button variant="outline" size="sm" asChild>
-                      <a href={previewUrl} target="_blank" rel="noopener noreferrer">
-                        <ExternalLink className="h-3.5 w-3.5" /> 新标签页打开原图
-                      </a>
-                    </Button>
-                  )}
-                  {downloadUrl && (
-                    <Button size="sm" asChild>
-                      <a href={downloadUrl} target="_blank" rel="noopener noreferrer">
-                        <Download className="h-3.5 w-3.5" /> 下载原始高清图
-                      </a>
-                    </Button>
-                  )}
-                </div>
-              </>
-            );
-          })()}
+                </>
+              );
+            })()}
         </DialogContent>
       </Dialog>
 
@@ -2304,7 +2047,6 @@ export function SubmissionsPage() {
                 </select>
               </div>
 
-              {/* Optional One-Click Invite Generation */}
               <div className="rounded-xl border border-border bg-secondary/35 p-3.5 space-y-2.5">
                 <label className="flex items-start gap-2.5 cursor-pointer select-none">
                   <input
@@ -2498,7 +2240,6 @@ export function SubmissionsPage() {
                       key={inv.id}
                       className="rounded-xl border border-border bg-card/70 p-3 space-y-2 text-sm"
                     >
-                      {/* Row 1: Invitee / Section + Status Badge + Actions */}
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex items-center gap-2 flex-wrap">
@@ -2599,12 +2340,10 @@ export function SubmissionsPage() {
                         </div>
                       </div>
 
-                      {/* Row 2: URL */}
                       <div className="font-mono text-xs text-muted-foreground truncate">
                         {inv.invite_url}
                       </div>
 
-                      {/* Row 3: Quota (inline editable) + Expiry */}
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs text-muted-foreground">
                         {isEditing ? (
                           <div className="flex items-center gap-1.5 flex-wrap">
@@ -2619,11 +2358,19 @@ export function SubmissionsPage() {
                                 if (e.key === "Enter") {
                                   e.preventDefault();
                                   const nextVal = Number(editingMaxUses);
-                                  if (!Number.isInteger(nextVal) || nextVal < Math.max(1, inv.used_count)) {
-                                    toast.error(`最大次数须为不小于 ${Math.max(1, inv.used_count)} 的整数`);
+                                  if (
+                                    !Number.isInteger(nextVal) ||
+                                    nextVal < Math.max(1, inv.used_count)
+                                  ) {
+                                    toast.error(
+                                      `最大次数须为不小于 ${Math.max(1, inv.used_count)} 的整数`
+                                    );
                                     return;
                                   }
-                                  updateInviteMutation.mutate({ inviteId: inv.id, maxUses: nextVal });
+                                  updateInviteMutation.mutate({
+                                    inviteId: inv.id,
+                                    maxUses: nextVal,
+                                  });
                                 } else if (e.key === "Escape") {
                                   setEditingInviteId(null);
                                 }
@@ -2651,11 +2398,19 @@ export function SubmissionsPage() {
                               disabled={updateInviteMutation.isPending}
                               onClick={() => {
                                 const nextVal = Number(editingMaxUses);
-                                if (!Number.isInteger(nextVal) || nextVal < Math.max(1, inv.used_count)) {
-                                  toast.error(`最大次数须为不小于 ${Math.max(1, inv.used_count)} 的整数`);
+                                if (
+                                  !Number.isInteger(nextVal) ||
+                                  nextVal < Math.max(1, inv.used_count)
+                                ) {
+                                  toast.error(
+                                    `最大次数须为不小于 ${Math.max(1, inv.used_count)} 的整数`
+                                  );
                                   return;
                                 }
-                                updateInviteMutation.mutate({ inviteId: inv.id, maxUses: nextVal });
+                                updateInviteMutation.mutate({
+                                  inviteId: inv.id,
+                                  maxUses: nextVal,
+                                });
                               }}
                             >
                               <Check className="h-3 w-3" /> 保存
@@ -2728,7 +2483,7 @@ export function SubmissionsPage() {
               确认解锁终审定稿？
             </DialogTitle>
             <DialogDescription>
-              解锁后《{detail?.title}》将恢复正文编辑与外部作者重传权限，旧版《排版素材包》将失效，修订完成后需重新终审定稿打包。
+              解锁后《{detail?.title}》将恢复 OnlyOffice 在线 Word 编辑与外部作者重传权限，旧版《排版素材包》将失效，修订完成后需重新终审定稿打包。
             </DialogDescription>
           </DialogHeader>
 
@@ -2761,7 +2516,7 @@ export function SubmissionsPage() {
                   <div className="text-sm">
                     <div className="font-medium">退回「审校中」</div>
                     <div className="text-xs text-muted-foreground">
-                      编辑部内部直接在 Tiptap 修订正文并保存新版本，随后重新定稿
+                      编辑部直接在 OnlyOffice 中继续修改正文与修订批注，随后重新定稿
                     </div>
                   </div>
                 </label>

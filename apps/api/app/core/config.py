@@ -62,6 +62,11 @@ class Settings(BaseSettings):
     # Fonts
     sophora_fonts_dir: str = "/usr/local/share/fonts/sophora"
 
+    # OnlyOffice Docs
+    onlyoffice_public_url: str = "https://sop.hpdnya.com/onlyoffice"
+    onlyoffice_internal_url: str = "http://127.0.0.1:8088"
+    onlyoffice_jwt_secret: str = "dev-insecure-onlyoffice-secret"
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]

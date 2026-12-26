@@ -3,14 +3,18 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import logging
 import mimetypes
+import re
 import zipfile
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+import httpx
+import jwt
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import RedirectResponse, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,6 +39,7 @@ from app.schemas.submissions import (
     InviteResponse,
     InviteUpdateRequest,
     LockSubmissionRequest,
+    OnlyOfficeConfigResponse,
     PublicInviteInfoResponse,
     PublicSubmittedVersionInfo,
     StageDocxResponse,
@@ -48,7 +53,7 @@ from app.schemas.submissions import (
     SubmissionVersionResponse,
     UnlockSubmissionRequest,
 )
-from app.services.doc_extractor import count_editorial_words, inspect_image_bytes
+from app.services.doc_extractor import count_editorial_words, inspect_image_bytes, parse_docx_bytes
 from app.services.docx_annotator import WordCommentInput, inject_comments_into_docx
 from app.services.submission_service import (
     build_locked_asset_bundle,
@@ -58,6 +63,7 @@ from app.services.submission_service import (
 from app.workers.tasks_preflight import run_submission_preflight
 
 router = APIRouter(tags=["submissions"])
+logger = logging.getLogger(__name__)
 
 
 def _invite_to_response(
@@ -1451,3 +1457,317 @@ async def get_annotated_docx(
         comments_count=len(comments),
         cache_key=cache_key,
     )
+
+
+@router.get(
+    "/submissions/{submission_id}/versions/{version_id}/onlyoffice-config",
+    response_model=OnlyOfficeConfigResponse,
+)
+async def get_onlyoffice_config(
+    submission_id: UUID,
+    version_id: UUID,
+    theme: Literal["light", "dark"] = Query(default="light"),
+    ctx: PublicationContext = Depends(get_publication_context),
+    db: AsyncSession = Depends(get_db),
+) -> OnlyOfficeConfigResponse:
+    sub = await db.get(Submission, submission_id)
+    if not sub or sub.publication_id != ctx.publication.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="稿件不存在")
+
+    version = await db.get(SubmissionVersion, version_id)
+    if not version or version.submission_id != sub.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本不存在")
+    if not version.source_file_key:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="当前版本无 Word 原稿文件，无法启动 OnlyOffice 在线审校",
+        )
+
+    lower_key = version.source_file_key.lower()
+    if lower_key.endswith(".docx"):
+        file_type = "docx"
+        ctype = DOCX_CONTENT_TYPE
+    elif lower_key.endswith(".doc"):
+        file_type = "doc"
+        ctype = "application/msword"
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="当前版本不是 Word 文档（.docx / .doc），无法启动 OnlyOffice 在线审校",
+        )
+
+    storage = get_storage()
+    try:
+        head = storage.head_object(storage.bucket_drafts, version.source_file_key)
+    except Exception:  # noqa: BLE001
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="原始 Word 文件在对象存储中不存在",
+        ) from None
+
+    settings = get_settings()
+    can_edit = (
+        file_type == "docx"
+        and sub.status != "text_locked"
+        and ctx.has_any_role("chief_editor", "text_editor")
+    )
+    mode: Literal["edit", "view"] = "edit" if can_edit else "view"
+
+    raw_etag = re.sub(r"[^A-Za-z0-9]", "", str(head.get("ETag") or ""))[:16]
+    if not raw_etag:
+        raw_etag = hashlib.md5(version.source_file_key.encode("utf-8")).hexdigest()[:12]
+    document_key = f"{version.id.hex[:12]}_{raw_etag}_{mode}"
+
+    file_sig = jwt.encode(
+        {
+            "purpose": "onlyoffice_file",
+            "sub_id": str(sub.id),
+            "ver_id": str(version.id),
+            "exp": datetime.now(UTC) + timedelta(hours=2),
+        },
+        settings.onlyoffice_jwt_secret,
+        algorithm="HS256",
+    )
+    # Serve via FastAPI proxy endpoint so OnlyOffice's outbox `Authorization: Bearer <jwt>`
+    # header never clashes with MinIO AWS4 query-string authentication (400 InvalidRequest).
+    doc_url = (
+        f"{settings.app_url.rstrip('/')}/api/v1/submissions/{sub.id}/versions/{version.id}/onlyoffice-file"
+        f"?sig={quote(file_sig, safe='')}"
+    )
+    callback_url = (
+        f"{settings.app_url.rstrip('/')}/api/v1/submissions/{sub.id}/versions/{version.id}/onlyoffice-callback"
+    )
+    doc_title = f"{safe_filename(sub.title)}_v{version.version_num}.{file_type}"
+
+    config: dict[str, Any] = {
+        "documentType": "word",
+        "width": "100%",
+        "height": "100%",
+        "document": {
+            "fileType": file_type,
+            "key": document_key,
+            "title": doc_title,
+            "url": doc_url,
+            "permissions": {
+                "edit": can_edit,
+                "review": can_edit,
+                "comment": True,
+                "download": True,
+                "print": True,
+                "copy": True,
+                "chat": False,
+                "modifyFilter": can_edit,
+                "modifyContentControl": can_edit,
+            },
+        },
+        "editorConfig": {
+            "mode": mode,
+            "lang": "zh-CN",
+            "callbackUrl": callback_url,
+            "user": {
+                "id": str(ctx.user.id),
+                "name": ctx.user.display_name or ctx.user.username,
+            },
+            "customization": {
+                "autosave": True,
+                "forcesave": True,
+                "compactHeader": True,
+                "compactToolbar": True,
+                "comments": True,
+                "help": False,
+                "hideRightMenu": False,
+                "uiTheme": "theme-dark" if theme == "dark" else "theme-classic-light",
+                "review": {
+                    "showReviewChanges": True,
+                    "trackChanges": can_edit,
+                    "reviewDisplay": "markup",
+                },
+            },
+        },
+    }
+
+    signed_token = jwt.encode(config, settings.onlyoffice_jwt_secret, algorithm="HS256")
+    config["token"] = signed_token
+
+    return OnlyOfficeConfigResponse(
+        document_server_url=settings.onlyoffice_public_url.rstrip("/"),
+        config=config,
+        mode=mode,
+        document_key=document_key,
+    )
+
+
+@router.get("/submissions/{submission_id}/versions/{version_id}/onlyoffice-file")
+async def stream_onlyoffice_source_file(
+    submission_id: UUID,
+    version_id: UUID,
+    request: Request,
+    sig: str = Query(...),
+    db: AsyncSession = Depends(get_db),
+) -> StreamingResponse:
+    settings = get_settings()
+    try:
+        sig_payload = jwt.decode(sig, settings.onlyoffice_jwt_secret, algorithms=["HS256"])
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid or expired file signature") from None
+
+    if (
+        sig_payload.get("purpose") != "onlyoffice_file"
+        or sig_payload.get("sub_id") != str(submission_id)
+        or sig_payload.get("ver_id") != str(version_id)
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="File signature scope mismatch")
+
+    auth_header = request.headers.get("Authorization") or ""
+    if auth_header.lower().startswith("bearer "):
+        outbox_token = auth_header[7:].strip()
+        try:
+            jwt.decode(outbox_token, settings.onlyoffice_jwt_secret, algorithms=["HS256"])
+        except jwt.PyJWTError:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid OnlyOffice outbox JWT") from None
+
+    sub = await db.get(Submission, submission_id)
+    version = await db.get(SubmissionVersion, version_id)
+    if not sub or not version or version.submission_id != sub.id or not version.source_file_key:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Word 原稿不存在")
+
+    lower_key = version.source_file_key.lower()
+    if lower_key.endswith(".docx"):
+        ext = ".docx"
+        ctype = DOCX_CONTENT_TYPE
+    elif lower_key.endswith(".doc"):
+        ext = ".doc"
+        ctype = "application/msword"
+    else:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="非 Word 原稿文件")
+
+    storage = get_storage()
+    if not storage.object_exists(storage.bucket_drafts, version.source_file_key):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="原始 Word 文件在对象存储中不存在")
+
+    raw_bytes = storage.get_bytes(storage.bucket_drafts, version.source_file_key)
+    fname = f"{safe_filename(sub.title)}_v{version.version_num}{ext}"
+    ascii_fallback = f"manuscript_v{version.version_num}{ext}"
+    disposition = f'inline; filename="{ascii_fallback}"; filename*=UTF-8\'\'{quote(fname)}'
+
+    return StreamingResponse(
+        io.BytesIO(raw_bytes),
+        media_type=ctype,
+        headers={
+            "Content-Disposition": disposition,
+            "Content-Length": str(len(raw_bytes)),
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.post("/submissions/{submission_id}/versions/{version_id}/onlyoffice-callback")
+async def onlyoffice_save_callback(
+    submission_id: UUID,
+    version_id: UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, int]:
+    settings = get_settings()
+    try:
+        body: dict[str, Any] = await request.json()
+    except Exception:  # noqa: BLE001
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON callback") from None
+
+    # Verify OnlyOffice JWT from Authorization header or request body
+    auth_header = request.headers.get("Authorization") or ""
+    raw_token = ""
+    if auth_header.lower().startswith("bearer "):
+        raw_token = auth_header[7:].strip()
+    elif isinstance(body.get("token"), str):
+        raw_token = body["token"].strip()
+
+    if not raw_token:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Missing OnlyOffice JWT")
+
+    try:
+        decoded = jwt.decode(raw_token, settings.onlyoffice_jwt_secret, algorithms=["HS256"])
+    except jwt.PyJWTError as exc:
+        logger.warning("Invalid OnlyOffice callback JWT: %s", exc)
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid OnlyOffice JWT") from None
+
+    payload = decoded.get("payload") if isinstance(decoded.get("payload"), dict) else decoded
+    cb_status = int(payload.get("status", body.get("status", 0)))
+
+    # status 2 = document ready for saving (MustSave), status 6 = ForceSave (Ctrl+S)
+    if cb_status in (2, 6):
+        file_url = str(payload.get("url") or body.get("url") or "").strip()
+        if not file_url:
+            return {"error": 0}
+
+        sub = await db.get(Submission, submission_id)
+        version = await db.get(SubmissionVersion, version_id)
+        if not sub or not version or version.submission_id != sub.id:
+            logger.warning("OnlyOffice callback target not found: sub=%s ver=%s", submission_id, version_id)
+            return {"error": 0}
+        if sub.status == "text_locked":
+            logger.info("Ignoring OnlyOffice callback for text_locked submission %s", submission_id)
+            return {"error": 0}
+        if not version.source_file_key or not version.source_file_key.lower().endswith(".docx"):
+            return {"error": 0}
+
+        # Prefer fast internal loopback URL when OnlyOffice returns its public proxy prefix
+        pub_prefix = settings.onlyoffice_public_url.rstrip("/")
+        int_prefix = settings.onlyoffice_internal_url.rstrip("/")
+        candidate_urls: list[str] = []
+        if file_url.startswith(pub_prefix):
+            candidate_urls.append(int_prefix + file_url[len(pub_prefix):])
+        else:
+            rewritten = re.sub(r"^https?://[^/]+/onlyoffice/", int_prefix + "/", file_url, count=1)
+            if rewritten != file_url:
+                candidate_urls.append(rewritten)
+        candidate_urls.append(file_url)
+
+        new_docx_bytes: bytes | None = None
+        async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
+            for candidate in candidate_urls:
+                try:
+                    resp = await client.get(candidate)
+                    if resp.status_code == 200 and resp.content:
+                        new_docx_bytes = resp.content
+                        break
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Failed fetching OnlyOffice saved file from %s: %s", candidate, exc)
+
+        if not new_docx_bytes:
+            logger.error("Could not download saved .docx from OnlyOffice callback url=%s", file_url)
+            return {"error": 1}
+
+        try:
+            _validate_docx_bytes(new_docx_bytes)
+        except HTTPException as exc:
+            logger.error("Invalid .docx bytes from OnlyOffice callback: %s", exc.detail)
+            return {"error": 1}
+
+        storage = get_storage()
+        storage.put_bytes(
+            bucket=storage.bucket_drafts,
+            key=version.source_file_key,
+            data=new_docx_bytes,
+            content_type=DOCX_CONTENT_TYPE,
+        )
+
+        # Re-extract clean_markdown & word_count so locked asset bundles stay 100% in sync with Word
+        try:
+            parsed_md, _ = parse_docx_bytes(new_docx_bytes)
+            version.clean_markdown = parsed_md
+            version.word_count = count_editorial_words(parsed_md)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed re-extracting markdown after OnlyOffice save: %s", exc)
+
+        await db.commit()
+        logger.info(
+            "OnlyOffice saved sub=%s v%s (status=%s, words=%s, bytes=%s)",
+            sub.id,
+            version.version_num,
+            cb_status,
+            version.word_count,
+            len(new_docx_bytes),
+        )
+
+    return {"error": 0}

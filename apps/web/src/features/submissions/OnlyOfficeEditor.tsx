@@ -1,0 +1,221 @@
+import { useEffect, useId, useRef, useState } from "react";
+import { AlertTriangle, Eye, Loader2, RefreshCw } from "lucide-react";
+import { Button } from "@/components/ui/button";
+
+interface DocEditorInstance {
+  destroyEditor: () => void;
+}
+
+interface DocsAPIGlobal {
+  DocEditor: new (placeholderId: string, config: Record<string, unknown>) => DocEditorInstance;
+}
+
+declare global {
+  interface Window {
+    DocsAPI?: DocsAPIGlobal;
+  }
+}
+
+const scriptLoadPromises = new Map<string, Promise<void>>();
+
+function loadOnlyOfficeScript(scriptUrl: string): Promise<void> {
+  if (typeof window !== "undefined" && window.DocsAPI?.DocEditor) {
+    return Promise.resolve();
+  }
+  const existing = scriptLoadPromises.get(scriptUrl);
+  if (existing) return existing;
+
+  const promise = new Promise<void>((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = scriptUrl;
+    script.async = true;
+    script.onload = () => {
+      if (window.DocsAPI?.DocEditor) {
+        resolve();
+      } else {
+        scriptLoadPromises.delete(scriptUrl);
+        reject(new Error("OnlyOffice DocsAPI 未初始化，请检查代理路径 /onlyoffice/"));
+      }
+    };
+    script.onerror = () => {
+      scriptLoadPromises.delete(scriptUrl);
+      script.remove();
+      reject(new Error("无法加载 OnlyOffice Docs 脚本，请确认文档服务已启动"));
+    };
+    document.head.appendChild(script);
+  });
+
+  scriptLoadPromises.set(scriptUrl, promise);
+  return promise;
+}
+
+function resolveDocumentServerBase(configuredUrl: string): string {
+  const trimmed = configuredUrl.replace(/\/+$/, "");
+  if (typeof window !== "undefined") {
+    try {
+      const parsed = new URL(trimmed, window.location.origin);
+      if (parsed.pathname === "/onlyoffice") {
+        return `${window.location.origin}/onlyoffice`;
+      }
+    } catch {
+      // fall through
+    }
+  }
+  return trimmed;
+}
+
+interface OnlyOfficeEditorProps {
+  documentServerUrl: string;
+  config: Record<string, unknown>;
+  documentKey: string;
+  onDirtyChange?: (isDirty: boolean) => void;
+  onFallbackMsPreview?: () => void;
+}
+
+export function OnlyOfficeEditor({
+  documentServerUrl,
+  config,
+  documentKey,
+  onDirtyChange,
+  onFallbackMsPreview,
+}: OnlyOfficeEditorProps) {
+  const rawId = useId();
+  const containerId = `sophora-onlyoffice-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  const editorRef = useRef<DocEditorInstance | null>(null);
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const onDirtyRef = useRef(onDirtyChange);
+  onDirtyRef.current = onDirtyChange;
+
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
+
+  const configJson = JSON.stringify(config);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setErrorMsg(null);
+
+    const serverBase = resolveDocumentServerBase(documentServerUrl);
+    const scriptUrl = `${serverBase}/web-apps/apps/api/documents/api.js`;
+
+    // Recreate a fresh mount target inside hostRef so DocEditor never clashes with React's DOM node
+    const hostEl = hostRef.current;
+    if (!hostEl) return;
+    hostEl.innerHTML = "";
+    const mountEl = document.createElement("div");
+    mountEl.id = containerId;
+    mountEl.style.width = "100%";
+    mountEl.style.height = "100%";
+    hostEl.appendChild(mountEl);
+
+    loadOnlyOfficeScript(scriptUrl)
+      .then(() => {
+        if (cancelled) return;
+        const parsedConfig = JSON.parse(configJson) as Record<string, unknown>;
+        const fullConfig: Record<string, unknown> = {
+          ...parsedConfig,
+          width: "100%",
+          height: "100%",
+          events: {
+            onAppReady: () => {
+              if (!cancelled) setLoading(false);
+            },
+            onDocumentReady: () => {
+              if (!cancelled) setLoading(false);
+            },
+            onDocumentStateChange: (ev: { data?: boolean }) => {
+              if (!cancelled && onDirtyRef.current) {
+                onDirtyRef.current(Boolean(ev?.data));
+              }
+            },
+            onError: (ev: { data?: { errorCode?: number; errorDescription?: string } | string }) => {
+              if (cancelled) return;
+              const desc =
+                typeof ev?.data === "string"
+                  ? ev.data
+                  : ev?.data?.errorDescription ||
+                    (ev?.data?.errorCode ? `错误码 ${ev.data.errorCode}` : "文档加载失败");
+              setLoading(false);
+              setErrorMsg(`OnlyOffice 编辑器报错：${desc}`);
+            },
+          },
+        };
+
+        if (!window.DocsAPI?.DocEditor) {
+          throw new Error("OnlyOffice DocsAPI 不可用");
+        }
+        editorRef.current = new window.DocsAPI.DocEditor(containerId, fullConfig);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setLoading(false);
+        setErrorMsg(err instanceof Error ? err.message : "加载 OnlyOffice 文档服务失败");
+      });
+
+    return () => {
+      cancelled = true;
+      if (editorRef.current) {
+        try {
+          editorRef.current.destroyEditor();
+        } catch {
+          // ignore destroy errors during unmount
+        }
+        editorRef.current = null;
+      }
+      if (hostEl) {
+        hostEl.innerHTML = "";
+      }
+    };
+  }, [containerId, documentServerUrl, documentKey, configJson, retryTick]);
+
+  return (
+    <div className="relative flex-1 min-h-0 w-full h-full rounded-xl border border-border bg-card overflow-hidden shadow-xs">
+      <div ref={hostRef} className="w-full h-full" />
+
+      {loading && !errorMsg && (
+        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-card/95 backdrop-blur-xs p-6 text-center">
+          <Loader2 className="h-7 w-7 animate-spin text-primary" />
+          <div className="space-y-1">
+            <div className="text-sm font-medium text-foreground">
+              正在启动 OnlyOffice Docs 在线审校工作台...
+            </div>
+            <div className="text-xs text-muted-foreground">
+              支持原生 Word 排版编辑、修订追踪与批注气泡（Ctrl+S 实时同步至对象存储）
+            </div>
+          </div>
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3.5 bg-card/98 p-6 text-center">
+          <div className="h-11 w-11 rounded-xl bg-destructive/10 text-destructive flex items-center justify-center">
+            <AlertTriangle className="h-5 w-5" />
+          </div>
+          <div className="space-y-1 max-w-md">
+            <div className="text-sm font-semibold text-foreground">{errorMsg}</div>
+            <div className="text-xs text-muted-foreground">
+              OnlyOffice 首次冷启动可能需要 20～40 秒；您可点击重试，或临时切至「MS 预览」查看原稿。
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setRetryTick((t) => t + 1)}
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> 重新连接
+            </Button>
+            {onFallbackMsPreview && (
+              <Button type="button" size="sm" onClick={onFallbackMsPreview}>
+                <Eye className="h-3.5 w-3.5" /> 切换至 MS 预览
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
