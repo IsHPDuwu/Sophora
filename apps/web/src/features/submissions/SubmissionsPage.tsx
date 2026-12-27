@@ -62,6 +62,34 @@ function estimatePages(words: number | null | undefined): number {
   return Math.max(1, Math.ceil(words / 1200));
 }
 
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // fall back to legacy execCommand copy below
+    }
+  }
+  if (typeof document === "undefined") return false;
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand("copy");
+    textarea.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+const AUTO_SLOT_SECTION_NAMES = new Set(["跨页外封", "扉页与版权页", "总目录"]);
+
 interface PreflightFindingGroup {
   key: string;
   level: string;
@@ -130,7 +158,7 @@ export function SubmissionsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const isMobile = useIsMobile();
-  const { activePublicationId, activeIssueId, resolvedTheme } = useAppStore();
+  const { activePublicationId, activeIssueId, resolvedTheme, commandPaletteOpen } = useAppStore();
   const roles = useActiveRoles();
   const isChief = roles.has("chief_editor");
   const isEditor = roles.has("chief_editor") || roles.has("text_editor");
@@ -142,6 +170,9 @@ export function SubmissionsPage() {
   const [mobileView, setMobileView] = useState<"list" | "detail">(() =>
     searchParams.get("submissionId") ? "detail" : "list"
   );
+  const lastInternalSubIdRef = useRef<string | null>(searchParams.get("submissionId"));
+  const lastPubIdRef = useRef<string | null>(activePublicationId);
+  const leavingOnlyOfficeRef = useRef(false);
 
   // Converged 2-Tab State: "word" (OnlyOffice / MS Preview) | "media" (Images & Preflight)
   const [canvasTab, setCanvasTab] = useState<"word" | "media">("word");
@@ -158,6 +189,7 @@ export function SubmissionsPage() {
   const [diffBaseVerNum, setDiffBaseVerNum] = useState<number | null>(null);
 
   // Downloads & Preflight Folding
+  const [downloadingBundle, setDownloadingBundle] = useState(false);
   const [downloadingSource, setDownloadingSource] = useState(false);
   const [downloadingAttachmentsZip, setDownloadingAttachmentsZip] = useState(false);
   const [expandedPreflightGroups, setExpandedPreflightGroups] = useState<Record<string, boolean>>(
@@ -206,7 +238,10 @@ export function SubmissionsPage() {
     setInviteScope(null);
     setInvName("");
     setInvSection("");
+    setInvDays("14");
+    setInvMaxUses("5");
     setEditingInviteId(null);
+    setEditingMaxUses("");
     setConfirmDeleteInviteId(null);
     setInviteOpen(true);
   };
@@ -221,30 +256,79 @@ export function SubmissionsPage() {
       title: sub.title,
       authorName: sub.author_name,
     });
-    setInvName(sub.author_name || "");
+    setInvName(sub.author_name && sub.author_name !== "待定作者" ? sub.author_name : "");
     setInvSection("");
+    setInvDays("14");
+    setInvMaxUses("5");
     setEditingInviteId(null);
+    setEditingMaxUses("");
     setConfirmDeleteInviteId(null);
     setInviteOpen(true);
   };
 
-  // Exit fullscreen via Escape key
+  // Reset local workspace selection & overlays cleanly when switching publication
+  useEffect(() => {
+    if (lastPubIdRef.current === activePublicationId) return;
+    lastPubIdRef.current = activePublicationId;
+    lastInternalSubIdRef.current = null;
+    onlyOfficeDirtyRef.current = false;
+    setSelectedId(null);
+    setStatusFilter("");
+    setMobileView("list");
+    setOnlyOfficeDirty(false);
+    setIsFullscreen(false);
+    setDiffOpen(false);
+    setDiffBaseVerNum(null);
+    setLightboxIdx(null);
+    setInviteOpen(false);
+    setInviteScope(null);
+    setUnlockOpen(false);
+    setCreateSlotOpen(false);
+    setExpandedPreflightGroups({});
+    setBrokenPreviewKeys({});
+    setSearchParams(
+      (prev) => {
+        if (!prev.has("submissionId")) return prev;
+        const next = new URLSearchParams(prev);
+        next.delete("submissionId");
+        return next;
+      },
+      { replace: true }
+    );
+  }, [activePublicationId, setSearchParams]);
+
+  // Exit fullscreen via Escape key & lock background page scroll while active
   useEffect(() => {
     if (!isFullscreen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !diffOpen && !inviteOpen && !unlockOpen && lightboxIdx === null) {
+      if (
+        e.key === "Escape" &&
+        !e.defaultPrevented &&
+        !diffOpen &&
+        !inviteOpen &&
+        !unlockOpen &&
+        !createSlotOpen &&
+        !commandPaletteOpen &&
+        lightboxIdx === null
+      ) {
         setIsFullscreen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isFullscreen, diffOpen, inviteOpen, unlockOpen, lightboxIdx]);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [isFullscreen, diffOpen, inviteOpen, unlockOpen, createSlotOpen, commandPaletteOpen, lightboxIdx]);
 
-  // React to deep-link URL params (?submissionId=... / ?action=new-invite)
+  // React to external deep-link URL params (?submissionId=... / ?action=new-invite)
   useEffect(() => {
     const paramSubId = searchParams.get("submissionId");
     const action = searchParams.get("action");
-    if (paramSubId) {
+    if (paramSubId && paramSubId !== lastInternalSubIdRef.current) {
+      lastInternalSubIdRef.current = paramSubId;
       setSelectedId(paramSubId);
       setStatusFilter("");
       setMobileView("detail");
@@ -253,9 +337,19 @@ export function SubmissionsPage() {
       setInviteScope(null);
       setInvName("");
       setInvSection("");
+      setInvDays("14");
+      setInvMaxUses("5");
+      setEditingInviteId(null);
+      setConfirmDeleteInviteId(null);
       setInviteOpen(true);
-      searchParams.delete("action");
-      setSearchParams(searchParams, { replace: true });
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.delete("action");
+          return next;
+        },
+        { replace: true }
+      );
     }
   }, [searchParams, isEditor, setSearchParams]);
 
@@ -310,26 +404,29 @@ export function SubmissionsPage() {
 
   const applySlotTypeDefaults = (nextType: SlotType) => {
     setSlotType(nextType);
+    const trimmedName = slotSectionName.trim();
+    const canReplaceName = !trimmedName || AUTO_SLOT_SECTION_NAMES.has(trimmedName);
     if (nextType !== "article") setSlotStructureMode("standard");
     if (nextType === "cover") {
       setSlotExpectedPages("1");
       setSlotSuppressPg(true);
       setSlotIncludeToc(false);
-      if (!slotSectionName) setSlotSectionName("跨页外封");
+      if (canReplaceName) setSlotSectionName("跨页外封");
     } else if (nextType === "front_matter") {
       setSlotExpectedPages("2");
       setSlotSuppressPg(true);
       setSlotIncludeToc(false);
-      if (!slotSectionName) setSlotSectionName("扉页与版权页");
+      if (canReplaceName) setSlotSectionName("扉页与版权页");
     } else if (nextType === "toc") {
       setSlotExpectedPages("2");
       setSlotSuppressPg(true);
       setSlotIncludeToc(false);
-      if (!slotSectionName) setSlotSectionName("总目录");
+      if (canReplaceName) setSlotSectionName("总目录");
     } else {
       setSlotExpectedPages("2");
       setSlotSuppressPg(false);
       setSlotIncludeToc(true);
+      if (AUTO_SLOT_SECTION_NAMES.has(trimmedName)) setSlotSectionName("");
     }
   };
 
@@ -353,15 +450,21 @@ export function SubmissionsPage() {
           params: { path: { submission_id: subId, version_id: versionId } },
         }
       );
-      if (error || !data || !data.ok) {
+      if (error || !data || !data.ok || !data.synced) {
         toast.warning(
-          `同步在线编辑内容遇到异常：${data?.message || extractErrorMessage(error)}`
+          `同步在线编辑内容未确认落盘：${
+            data?.message ||
+            (data?.ok && !data.synced
+              ? "等待落盘超时，请稍候或在文档中按 Ctrl+S 保存后重试"
+              : extractErrorMessage(error))
+          }`
         );
         return false;
       }
       onlyOfficeDirtyRef.current = false;
       setOnlyOfficeDirty(false);
       await queryClient.invalidateQueries({ queryKey: ["submission-detail", subId] });
+      queryClient.invalidateQueries({ queryKey: ["submissions", activePublicationId] });
       return true;
     } catch (err) {
       toast.warning(`同步在线编辑内容失败：${extractErrorMessage(err)}`);
@@ -369,35 +472,6 @@ export function SubmissionsPage() {
     } finally {
       setForcingSave(false);
     }
-  };
-
-  const selectSubmission = async (id: string) => {
-    if (
-      id !== activeSubId &&
-      onlyOfficeDirtyRef.current &&
-      detail &&
-      latestVersion &&
-      hasWordSource &&
-      canvasTab === "word" &&
-      wordViewMode === "onlyoffice"
-    ) {
-      const toastId = toast.loading("正在自动同步当前稿件未保存修改...");
-      const ok = await triggerOnlyOfficeForceSave(detail.id, latestVersion.id);
-      toast.dismiss(toastId);
-      if (!ok) {
-        const proceed = window.confirm(
-          "当前稿件在 OnlyOffice 中有未保存修改且自动落盘未成功，确定仍要切换稿件吗？"
-        );
-        if (!proceed) return;
-      } else {
-        toast.success("已自动同步当前稿件修改");
-      }
-    }
-    setSelectedId(id);
-    setMobileView("detail");
-    const next = new URLSearchParams(searchParams);
-    next.set("submissionId", id);
-    setSearchParams(next, { replace: true });
   };
 
   const detailQuery = useQuery({
@@ -421,13 +495,71 @@ export function SubmissionsPage() {
     ? `https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(sourceFileUrl)}`
     : null;
 
-  // Fetch signed OnlyOffice Docs config when editing/viewing a Word submission
+  const ensureOnlyOfficeSavedBeforeLeave = async (
+    loadingMsg: string,
+    confirmMsg: string
+  ): Promise<boolean> => {
+    if (
+      !onlyOfficeDirtyRef.current ||
+      !detail ||
+      !latestVersion ||
+      !hasWordSource ||
+      canvasTab !== "word" ||
+      wordViewMode !== "onlyoffice"
+    ) {
+      return true;
+    }
+    if (leavingOnlyOfficeRef.current) return false;
+    leavingOnlyOfficeRef.current = true;
+    const toastId = toast.loading(loadingMsg);
+    try {
+      const ok = await triggerOnlyOfficeForceSave(detail.id, latestVersion.id);
+      toast.dismiss(toastId);
+      if (!ok) {
+        const proceed = window.confirm(confirmMsg);
+        if (!proceed) return false;
+        onlyOfficeDirtyRef.current = false;
+        setOnlyOfficeDirty(false);
+      } else {
+        toast.success("已自动同步当前稿件修改");
+      }
+      return true;
+    } finally {
+      toast.dismiss(toastId);
+      leavingOnlyOfficeRef.current = false;
+    }
+  };
+
+  const selectSubmission = async (id: string) => {
+    if (id !== activeSubId) {
+      const canLeave = await ensureOnlyOfficeSavedBeforeLeave(
+        "正在自动同步当前稿件未保存修改...",
+        "当前稿件在 OnlyOffice 中有未保存修改且自动落盘未成功，确定仍要切换稿件吗？"
+      );
+      if (!canLeave) return;
+    }
+    lastInternalSubIdRef.current = id;
+    setSelectedId(id);
+    setMobileView("detail");
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.set("submissionId", id);
+        return next;
+      },
+      { replace: true }
+    );
+  };
+
+  // Fetch signed OnlyOffice Docs config when editing/viewing a Word submission.
+  // Only text_locked toggles edit/view permissions; keep intermediate review transitions seamless.
+  const isDetailLocked = detail?.status === "text_locked";
   const onlyOfficeConfigQuery = useQuery({
     queryKey: [
       "submission-onlyoffice-config",
       detail?.id ?? "none",
       latestVersion?.id ?? "none",
-      detail?.status ?? "",
+      isDetailLocked ? "locked" : "editable",
       resolvedTheme,
     ],
     enabled: Boolean(
@@ -464,26 +596,30 @@ export function SubmissionsPage() {
   });
 
   useEffect(() => {
+    onlyOfficeDirtyRef.current = false;
+    setOnlyOfficeDirty(false);
+    setMsPreviewLoading(false);
+    setExpandedPreflightGroups({});
+    setLightboxIdx(null);
+    setBrokenPreviewKeys({});
+
     if (latestVersion) {
-      if (detailVersions.length > 1) {
-        setDiffBaseVerNum(detailVersions[1].version_num);
-      } else {
-        setDiffBaseVerNum(null);
-      }
+      setDiffBaseVerNum(detailVersions.length > 1 ? detailVersions[1].version_num : null);
       setCanvasTab("word");
       setWordViewMode("onlyoffice");
-      onlyOfficeDirtyRef.current = false;
-      setOnlyOfficeDirty(false);
-      setMsPreviewLoading(false);
-      setExpandedPreflightGroups({});
-      setLightboxIdx(null);
-      setBrokenPreviewKeys({});
+    } else {
+      setDiffBaseVerNum(null);
+      setIsFullscreen(false);
+      setDiffOpen(false);
+      setUnlockOpen(false);
     }
-  }, [latestVersion?.id]);
+  }, [activeSubId, latestVersion?.id]);
 
   useEffect(() => {
     if (canvasTab === "word" && wordViewMode === "ms" && msPreviewUrl) {
       setMsPreviewLoading(true);
+    } else {
+      setMsPreviewLoading(false);
     }
   }, [canvasTab, wordViewMode, msPreviewUrl]);
 
@@ -506,11 +642,23 @@ export function SubmissionsPage() {
   useEffect(() => {
     if (lightboxIdx === null || latestAttachments.length <= 1) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
       if (e.key === "ArrowLeft") {
+        e.preventDefault();
         setLightboxIdx((i) =>
           i === null ? null : (i - 1 + latestAttachments.length) % latestAttachments.length
         );
       } else if (e.key === "ArrowRight") {
+        e.preventDefault();
         setLightboxIdx((i) => (i === null ? null : (i + 1) % latestAttachments.length));
       }
     };
@@ -518,21 +666,47 @@ export function SubmissionsPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [lightboxIdx, latestAttachments.length]);
 
-  const diffChunks = useMemo(() => {
-    if (!detail || !latestVersion || !diffBaseVerNum) return null;
-    const baseVer = detailVersions.find((v) => v.version_num === diffBaseVerNum);
+  const effectiveDiffBaseVerNum = useMemo(() => {
+    if (detailVersions.length < 2) return null;
+    if (
+      diffBaseVerNum !== null &&
+      detailVersions.slice(1).some((v) => v.version_num === diffBaseVerNum)
+    ) {
+      return diffBaseVerNum;
+    }
+    return detailVersions[1].version_num;
+  }, [detailVersions, diffBaseVerNum]);
+
+  const diffResult = useMemo(() => {
+    if (!diffOpen || !detail || !latestVersion || effectiveDiffBaseVerNum === null) return null;
+    const baseVer = detailVersions.find((v) => v.version_num === effectiveDiffBaseVerNum);
     if (!baseVer) return null;
     const dmp = new DiffMatchPatch();
-    const diffs = dmp.diff_main(baseVer.clean_markdown, latestVersion.clean_markdown);
+    const diffs = dmp.diff_main(baseVer.clean_markdown ?? "", latestVersion.clean_markdown ?? "");
     dmp.diff_cleanupSemantic(diffs);
-    return diffs;
-  }, [detail, detailVersions, latestVersion, diffBaseVerNum]);
+    let addedChars = 0;
+    let removedChars = 0;
+    for (const [op, text] of diffs) {
+      if (op === 1) addedChars += text.length;
+      else if (op === -1) removedChars += text.length;
+    }
+    return {
+      chunks: diffs,
+      addedChars,
+      removedChars,
+      hasChanges: addedChars > 0 || removedChars > 0,
+    };
+  }, [diffOpen, detail, detailVersions, latestVersion, effectiveDiffBaseVerNum]);
 
   const createSlotMutation = useMutation({
     mutationFn: async () => {
       if (!activeIssueId) throw new Error("请先在顶部栏新建或选择当前在编刊期");
       const trimmedSection = slotSectionName.trim();
       if (!trimmedSection) throw new Error("请填写所属栏目名");
+      const parsedPages = slotType === "cover" ? 1 : Number(slotExpectedPages);
+      if (!Number.isInteger(parsedPages) || parsedPages < 1 || parsedPages > 200) {
+        throw new Error("预计占页数须为 1～200 之间的整数");
+      }
       const trimmedInvitee = slotInviteeName.trim();
 
       const { data: createdSub, error: subError } = await apiClient.POST("/api/v1/submissions", {
@@ -552,7 +726,7 @@ export function SubmissionsPage() {
           slot_type: slotType,
           cover_position: slotType === "cover" ? slotCoverPos : null,
           delivery_structure_mode: slotType === "article" ? slotStructureMode : "standard",
-          expected_pages: Number(slotExpectedPages) || 1,
+          expected_pages: parsedPages,
           suppress_page_number: slotType === "cover" ? true : slotSuppressPg,
           include_in_toc: slotType === "article" ? slotIncludeToc : false,
           submission_id: createdSub.id,
@@ -562,6 +736,7 @@ export function SubmissionsPage() {
       if (error || !createdSlot) throw new Error(extractErrorMessage(error));
 
       let inviteUrl: string | null = null;
+      let inviteErrorMsg: string | null = null;
       if (alsoCreateInvite) {
         const { data: createdInvite, error: invError } = await apiClient.POST(
           "/api/v1/submission-invites",
@@ -576,16 +751,15 @@ export function SubmissionsPage() {
           }
         );
         if (invError || !createdInvite) {
-          throw new Error(
-            `坑位与待交稿条目已创建，但生成约稿链接失败：${extractErrorMessage(invError)}`
-          );
+          inviteErrorMsg = extractErrorMessage(invError, "生成约稿链接失败");
+        } else {
+          inviteUrl = createdInvite.invite_url;
         }
-        inviteUrl = createdInvite.invite_url;
       }
 
-      return { createdSub, createdSlot, inviteUrl };
+      return { createdSub, createdSlot, inviteUrl, inviteErrorMsg };
     },
-    onSuccess: async ({ createdSub, createdSlot, inviteUrl }) => {
+    onSuccess: async ({ createdSub, createdSlot, inviteUrl, inviteErrorMsg }) => {
       setCreateSlotOpen(false);
       setSlotSectionName("");
       setSlotType("article");
@@ -597,7 +771,6 @@ export function SubmissionsPage() {
       setSlotIncludeToc(true);
       setSlotInviteeName("");
       setStatusFilter("");
-      selectSubmission(createdSub.id);
 
       queryClient.invalidateQueries({ queryKey: ["issue-dashboard"] });
       queryClient.invalidateQueries({ queryKey: ["issue-slots"] });
@@ -606,14 +779,14 @@ export function SubmissionsPage() {
       queryClient.invalidateQueries({ queryKey: ["submission-detail", createdSub.id] });
       queryClient.invalidateQueries({ queryKey: ["submission-invites"] });
 
-      if (inviteUrl) {
-        let copied = false;
-        try {
-          await navigator.clipboard.writeText(inviteUrl);
-          copied = true;
-        } catch {
-          copied = false;
-        }
+      await selectSubmission(createdSub.id);
+
+      if (inviteErrorMsg) {
+        toast.warning(
+          `已创建坑位与待交稿条目「${createdSlot.section_name}」，但自动生成约稿链接失败（${inviteErrorMsg}），请在右侧重新生成`
+        );
+      } else if (inviteUrl) {
+        const copied = await copyTextToClipboard(inviteUrl);
         toast.success(
           copied
             ? `已创建坑位与待交稿条目「${createdSlot.section_name}」，专属约稿链接已复制`
@@ -623,43 +796,75 @@ export function SubmissionsPage() {
         toast.success(`已创建坑位与待交稿条目「${createdSlot.section_name}」`);
       }
     },
-    onError: (err) => toast.error(extractErrorMessage(err)),
+    onError: (err) => {
+      queryClient.invalidateQueries({ queryKey: ["submissions"] });
+      queryClient.invalidateQueries({ queryKey: ["issue-slots"] });
+      toast.error(extractErrorMessage(err));
+    },
   });
 
   const updateStatusMutation = useMutation({
     mutationFn: async (nextStatus: "submitted" | "revision_needed" | "under_review" | "rejected") => {
-      if (!detail) return;
+      if (!detail) throw new Error("当前未选中稿件");
+      const subId = detail.id;
+      const verId = latestVersion?.id ?? null;
+      if (
+        verId &&
+        hasWordSource &&
+        canvasTab === "word" &&
+        wordViewMode === "onlyoffice" &&
+        (onlyOfficeDirtyRef.current || nextStatus === "revision_needed")
+      ) {
+        const wasDirty = onlyOfficeDirtyRef.current;
+        const saved = await triggerOnlyOfficeForceSave(subId, verId);
+        if (!saved && wasDirty) {
+          throw new Error(
+            "同步在线修改失败，已中止状态流转以避免丢失未落盘修改，请先在文档中按 Ctrl+S 保存后重试"
+          );
+        }
+      }
       const { error } = await apiClient.PATCH("/api/v1/submissions/{submission_id}", {
-        params: { path: { submission_id: detail.id } },
+        params: { path: { submission_id: subId } },
         body: { status: nextStatus },
       });
       if (error) throw new Error(extractErrorMessage(error));
+      return { subId, nextStatus };
     },
-    onSuccess: () => {
+    onSuccess: ({ subId }) => {
       toast.success("稿件三审状态已更新");
-      queryClient.invalidateQueries({ queryKey: ["submission-detail", detail?.id] });
-      queryClient.invalidateQueries({ queryKey: ["submissions"] });
+      queryClient.invalidateQueries({ queryKey: ["submission-detail", subId] });
+      queryClient.invalidateQueries({ queryKey: ["submissions", activePublicationId] });
+      queryClient.invalidateQueries({ queryKey: ["issue-dashboard"] });
+      queryClient.invalidateQueries({ queryKey: ["issue-slots"] });
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
 
   const lockBundleMutation = useMutation({
     mutationFn: async () => {
-      if (!detail) return;
-      if (latestVersion && hasWordSource) {
-        await triggerOnlyOfficeForceSave(detail.id, latestVersion.id);
+      if (!detail) throw new Error("当前未选中稿件");
+      const subId = detail.id;
+      const verId = latestVersion?.id ?? null;
+      if (verId && hasWordSource) {
+        const wasDirty = onlyOfficeDirtyRef.current;
+        const saved = await triggerOnlyOfficeForceSave(subId, verId);
+        if (!saved && wasDirty) {
+          throw new Error(
+            "同步在线修改失败，为避免定稿漏掉最新改动已中止锁定，请先在文档中按 Ctrl+S 保存后重试"
+          );
+        }
       }
       const { data, error } = await apiClient.POST("/api/v1/submissions/{submission_id}/lock", {
-        params: { path: { submission_id: detail.id } },
+        params: { path: { submission_id: subId } },
         body: { issue_code: "POOL" },
       });
       if (error || !data) throw new Error(extractErrorMessage(error));
-      return data;
+      return { subId, data };
     },
-    onSuccess: () => {
+    onSuccess: ({ subId }) => {
       toast.success("已终审定稿锁定并生成《排版素材包》ZIP");
-      queryClient.invalidateQueries({ queryKey: ["submission-detail", detail?.id] });
-      queryClient.invalidateQueries({ queryKey: ["submissions"] });
+      queryClient.invalidateQueries({ queryKey: ["submission-detail", subId] });
+      queryClient.invalidateQueries({ queryKey: ["submissions", activePublicationId] });
       queryClient.invalidateQueries({ queryKey: ["submission-onlyoffice-config"] });
       queryClient.invalidateQueries({ queryKey: ["issue-dashboard"] });
       queryClient.invalidateQueries({ queryKey: ["issue-slots"] });
@@ -669,20 +874,21 @@ export function SubmissionsPage() {
 
   const unlockSubmissionMutation = useMutation({
     mutationFn: async () => {
-      if (!detail) return;
+      if (!detail) throw new Error("当前未选中稿件");
+      const subId = detail.id;
       const { data, error } = await apiClient.POST("/api/v1/submissions/{submission_id}/unlock", {
-        params: { path: { submission_id: detail.id } },
+        params: { path: { submission_id: subId } },
         body: { target_status: unlockTargetStatus },
       });
       if (error || !data) throw new Error(extractErrorMessage(error));
-      return data;
+      return { subId, updated: data };
     },
-    onSuccess: (updated) => {
-      const label = updated?.status === "revision_needed" ? "退修中" : "审校中";
+    onSuccess: ({ subId, updated }) => {
+      const label = updated.status === "revision_needed" ? "退修中" : "审校中";
       toast.success(`已撤回终审定稿锁定，稿件已退回「${label}」`);
       setUnlockOpen(false);
-      queryClient.invalidateQueries({ queryKey: ["submission-detail", detail?.id] });
-      queryClient.invalidateQueries({ queryKey: ["submissions"] });
+      queryClient.invalidateQueries({ queryKey: ["submission-detail", subId] });
+      queryClient.invalidateQueries({ queryKey: ["submissions", activePublicationId] });
       queryClient.invalidateQueries({ queryKey: ["submission-onlyoffice-config"] });
       queryClient.invalidateQueries({ queryKey: ["issue-dashboard"] });
       queryClient.invalidateQueries({ queryKey: ["issue-slots"] });
@@ -692,26 +898,42 @@ export function SubmissionsPage() {
 
   const createInviteMutation = useMutation({
     mutationFn: async () => {
+      const parsedDays = Number(invDays);
+      if (!Number.isInteger(parsedDays) || parsedDays < 1 || parsedDays > 180) {
+        throw new Error("有效天数须为 1～180 之间的整数");
+      }
+      const parsedMaxUses = Number(invMaxUses);
+      if (!Number.isInteger(parsedMaxUses) || parsedMaxUses < 1 || parsedMaxUses > 500) {
+        throw new Error("最大提交 / 修订次数须为 1～500 之间的整数");
+      }
       const { data, error } = await apiClient.POST("/api/v1/submission-invites", {
         body: {
           invitee_name: invName.trim() || null,
           target_section: inviteScope ? null : invSection.trim() || null,
           submission_id: inviteScope?.submissionId ?? null,
-          expires_in_days: Number(invDays) || 14,
-          max_uses: Number(invMaxUses) || 5,
+          expires_in_days: parsedDays,
+          max_uses: parsedMaxUses,
         },
       });
       if (error || !data) throw new Error(extractErrorMessage(error));
       return data;
     },
     onSuccess: async (inv) => {
-      await navigator.clipboard.writeText(inv.invite_url).catch(() => {});
+      const copied = await copyTextToClipboard(inv.invite_url);
       toast.success(
         inviteScope
-          ? `已生成《${inviteScope.title}》专属退修链接并复制到剪贴板`
-          : "已生成外部免登约稿链接并复制到剪贴板"
+          ? copied
+            ? `已生成《${inviteScope.title}》专属退修链接并复制到剪贴板`
+            : `已生成《${inviteScope.title}》专属退修链接，请在下方列表中点击复制`
+          : copied
+            ? "已生成外部免登约稿链接并复制到剪贴板"
+            : "已生成外部免登约稿链接，请在下方列表中点击复制"
       );
-      setInvName(inviteScope?.authorName ?? "");
+      setInvName(
+        inviteScope?.authorName && inviteScope.authorName !== "待定作者"
+          ? inviteScope.authorName
+          : ""
+      );
       setInvSection("");
       queryClient.invalidateQueries({ queryKey: ["submission-invites"] });
     },
@@ -753,21 +975,37 @@ export function SubmissionsPage() {
   });
 
   const handleDownloadBundle = async (subId: string) => {
-    const { data, error } = await apiClient.GET("/api/v1/submissions/{submission_id}/bundle-download", {
-      params: { path: { submission_id: subId } },
-    });
-    if (error || !data) {
-      toast.error(extractErrorMessage(error));
-      return;
+    if (downloadingBundle) return;
+    setDownloadingBundle(true);
+    try {
+      const { data, error } = await apiClient.GET("/api/v1/submissions/{submission_id}/bundle-download", {
+        params: { path: { submission_id: subId } },
+      });
+      if (error || !data) {
+        toast.error(extractErrorMessage(error, "获取排版素材包下载链接失败"));
+        return;
+      }
+      window.open(data.download_url, "_blank", "noopener,noreferrer");
+    } catch (err) {
+      toast.error(extractErrorMessage(err, "获取排版素材包下载链接失败"));
+    } finally {
+      setDownloadingBundle(false);
     }
-    window.open(data.download_url, "_blank", "noopener,noreferrer");
   };
 
   const handleDownloadSourceDocx = async (subId: string, versionId: string) => {
+    if (downloadingSource) return;
     setDownloadingSource(true);
     try {
       if (hasWordSource && canvasTab === "word" && wordViewMode === "onlyoffice") {
-        await triggerOnlyOfficeForceSave(subId, versionId);
+        const wasDirty = onlyOfficeDirtyRef.current;
+        const saved = await triggerOnlyOfficeForceSave(subId, versionId);
+        if (!saved && wasDirty) {
+          const proceed = window.confirm(
+            "当前有未保存的在线修改且自动落盘未成功，直接下载可能得到旧版本，是否仍要继续下载？"
+          );
+          if (!proceed) return;
+        }
       }
       const { data, error } = await apiClient.GET(
         "/api/v1/submissions/{submission_id}/versions/{version_id}/source-download",
@@ -776,19 +1014,28 @@ export function SubmissionsPage() {
         }
       );
       if (error || !data) {
-        toast.error(extractErrorMessage(error));
+        toast.error(extractErrorMessage(error, "获取 DOCX 下载链接失败"));
         return;
       }
       window.open(data.download_url, "_blank", "noopener,noreferrer");
+    } catch (err) {
+      toast.error(extractErrorMessage(err, "获取 DOCX 下载链接失败"));
     } finally {
       setDownloadingSource(false);
     }
   };
 
-  const handleDownloadAttachmentsZip = async (subId: string, versionId: string) => {
+  const handleDownloadAttachmentsZip = async (
+    subId: string,
+    versionId: string,
+    title: string,
+    versionNum: number,
+    attachmentCount: number
+  ) => {
+    if (downloadingAttachmentsZip) return;
     setDownloadingAttachmentsZip(true);
     try {
-      const fallback = `${detail?.title || "manuscript"}_v${latestVersion?.version_num ?? 1}_配图(${latestAttachments.length}张).zip`;
+      const fallback = `${title || "manuscript"}_v${versionNum}_配图(${attachmentCount}张).zip`;
       await apiDownloadFile(
         `/api/v1/submissions/${subId}/versions/${versionId}/attachments-zip`,
         fallback
@@ -801,26 +1048,55 @@ export function SubmissionsPage() {
     }
   };
 
+  const handleSwitchCanvasTab = async (tab: "word" | "media") => {
+    if (tab === canvasTab) return;
+    if (canvasTab === "word" && tab === "media") {
+      const canLeave = await ensureOnlyOfficeSavedBeforeLeave(
+        "正在同步当前稿件未保存修改后再切换至配图与体检...",
+        "当前稿件在 OnlyOffice 中有未保存修改且自动落盘未成功，切换至「配图与体检」将关闭编辑器并可能丢失未保存内容，是否继续？"
+      );
+      if (!canLeave) return;
+    }
+    setCanvasTab(tab);
+  };
+
   const handleSwitchWordViewMode = async (mode: "onlyoffice" | "ms") => {
+    if (mode === wordViewMode) return;
     if (mode === "ms" && wordViewMode === "onlyoffice" && detail && latestVersion) {
-      if (onlyOfficeDirtyRef.current) {
-        const toastId = toast.loading("正在同步最新修改后再切换 MS 预览...");
-        const ok = await triggerOnlyOfficeForceSave(detail.id, latestVersion.id);
-        toast.dismiss(toastId);
-        if (!ok) {
-          const proceed = window.confirm(
-            "当前有未保存修改且自动落盘未成功，切到 MS 预览可能看到旧版本，是否继续？"
-          );
-          if (!proceed) return;
-        }
-      }
+      const canLeave = await ensureOnlyOfficeSavedBeforeLeave(
+        "正在同步最新修改后再切换 MS 预览...",
+        "当前有未保存修改且自动落盘未成功，切到 MS 预览可能看到旧版本，是否继续？"
+      );
+      if (!canLeave) return;
       setWordViewMode("ms");
       // Refresh detail so MS preview always gets the newest presigned URL after OnlyOffice edits
       queryClient.invalidateQueries({ queryKey: ["submission-detail", detail.id] });
-      setMsPreviewLoading(true);
       return;
     }
     setWordViewMode(mode);
+  };
+
+  const handleMobileBackToList = async () => {
+    const canLeave = await ensureOnlyOfficeSavedBeforeLeave(
+      "正在自动同步当前稿件未保存修改...",
+      "当前稿件在 OnlyOffice 中有未保存修改且自动落盘未成功，返回列表将关闭编辑器，确定返回吗？"
+    );
+    if (!canLeave) return;
+    setMobileView("list");
+  };
+
+  const handleSelectStatusFilter = async (nextStatus: string) => {
+    if (isMobile && mobileView === "detail") {
+      const canLeave = await ensureOnlyOfficeSavedBeforeLeave(
+        "正在自动同步当前稿件未保存修改...",
+        "当前稿件在 OnlyOffice 中有未保存修改且自动落盘未成功，切换筛选并返回列表将关闭编辑器，确定继续吗？"
+      );
+      if (!canLeave) return;
+      setStatusFilter(nextStatus);
+      setMobileView("list");
+      return;
+    }
+    setStatusFilter(nextStatus);
   };
 
   const countByStatus = (st: string) =>
@@ -835,7 +1111,7 @@ export function SubmissionsPage() {
           <button
             key={s.id}
             type="button"
-            onClick={() => selectSubmission(s.id)}
+            onClick={() => void selectSubmission(s.id)}
             className={cn(
               "w-full text-left px-3.5 py-3 hover:bg-secondary/50 transition-colors cursor-pointer space-y-1.5",
               activeSubId === s.id && "bg-accent/65 border-l-2 border-primary"
@@ -909,15 +1185,24 @@ export function SubmissionsPage() {
         ) : detail.status === "text_locked" ? (
           <>
             {detail.asset_package_key && (
-              <Button size="sm" onClick={() => handleDownloadBundle(detail.id)}>
-                <Download className="h-3.5 w-3.5" /> 下载《排版素材包》ZIP
+              <Button
+                size="sm"
+                disabled={downloadingBundle}
+                onClick={() => void handleDownloadBundle(detail.id)}
+              >
+                {downloadingBundle ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}{" "}
+                下载《排版素材包》ZIP
               </Button>
             )}
             <Button
               size="sm"
               variant="outline"
               disabled={!hasWordSource || downloadingSource}
-              onClick={() => handleDownloadSourceDocx(detail.id, latestVersion.id)}
+              onClick={() => void handleDownloadSourceDocx(detail.id, latestVersion.id)}
               title={hasWordSource ? "下载当前最新版本真 .docx 文件" : "当前版本无 Word 原稿"}
             >
               {downloadingSource ? (
@@ -958,7 +1243,7 @@ export function SubmissionsPage() {
               size="sm"
               variant="outline"
               disabled={!hasWordSource || downloadingSource}
-              onClick={() => handleDownloadSourceDocx(detail.id, latestVersion.id)}
+              onClick={() => void handleDownloadSourceDocx(detail.id, latestVersion.id)}
               title={hasWordSource ? "下载当前最新版本真 .docx 文件" : "当前版本无 Word 原稿"}
             >
               {downloadingSource ? (
@@ -972,15 +1257,28 @@ export function SubmissionsPage() {
               <Button
                 size="sm"
                 variant="secondary"
+                disabled={updateStatusMutation.isPending || forcingSave}
                 onClick={() => updateStatusMutation.mutate("under_review")}
               >
                 <Check className="h-3.5 w-3.5" /> 通过初审
               </Button>
             )}
-            {isEditor && (
+            {isEditor && detail.status === "revision_needed" && (
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={updateStatusMutation.isPending || forcingSave}
+                onClick={() => updateStatusMutation.mutate("under_review")}
+                title="将稿件从退修中收回编辑部继续审校（同时锁定外部作者在线编辑权限）"
+              >
+                <Check className="h-3.5 w-3.5" /> 转回审校中
+              </Button>
+            )}
+            {isEditor && detail.status !== "revision_needed" && (
               <Button
                 size="sm"
                 variant="outline"
+                disabled={updateStatusMutation.isPending || forcingSave}
                 onClick={() => updateStatusMutation.mutate("revision_needed")}
               >
                 <RotateCcw className="h-3.5 w-3.5" /> 退修作者
@@ -1000,7 +1298,7 @@ export function SubmissionsPage() {
               <Button
                 size="sm"
                 onClick={() => lockBundleMutation.mutate()}
-                disabled={lockBundleMutation.isPending}
+                disabled={lockBundleMutation.isPending || forcingSave}
               >
                 <Lock className="h-3.5 w-3.5" />{" "}
                 {lockBundleMutation.isPending
@@ -1032,7 +1330,23 @@ export function SubmissionsPage() {
             </div>
           </div>
 
-          {(detailInvitesQuery.data ?? []).length > 0 ? (
+          {detailInvitesQuery.isLoading ? (
+            <div className="flex items-center gap-2 text-xs text-muted-foreground py-2">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" /> 正在查询本稿专属交稿链接...
+            </div>
+          ) : detailInvitesQuery.isError ? (
+            <div className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive flex items-center justify-between gap-2">
+              <span>加载本稿约稿链接失败：{extractErrorMessage(detailInvitesQuery.error)}</span>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7 text-xs shrink-0"
+                onClick={() => detailInvitesQuery.refetch()}
+              >
+                重试
+              </Button>
+            </div>
+          ) : (detailInvitesQuery.data ?? []).length > 0 ? (
             <div className="space-y-2.5">
               <div className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
                 本稿专属免登交稿链接（{(detailInvitesQuery.data ?? []).length}）
@@ -1056,8 +1370,12 @@ export function SubmissionsPage() {
                       size="sm"
                       variant="outline"
                       onClick={async () => {
-                        await navigator.clipboard.writeText(inv.invite_url).catch(() => {});
-                        toast.success("已复制本稿专属交稿链接");
+                        const copied = await copyTextToClipboard(inv.invite_url);
+                        if (copied) {
+                          toast.success("已复制本稿专属交稿链接");
+                        } else {
+                          toast.error("复制失败，请手动选中链接复制");
+                        }
                       }}
                     >
                       <Copy className="h-3.5 w-3.5" /> 复制链接
@@ -1107,7 +1425,7 @@ export function SubmissionsPage() {
             <div className="inline-flex items-center rounded-lg border border-border bg-secondary/60 p-0.5 gap-0.5">
               <button
                 type="button"
-                onClick={() => setCanvasTab("word")}
+                onClick={() => void handleSwitchCanvasTab("word")}
                 className={cn(
                   "inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-sm font-medium cursor-pointer transition-colors",
                   canvasTab === "word"
@@ -1120,7 +1438,7 @@ export function SubmissionsPage() {
               </button>
               <button
                 type="button"
-                onClick={() => setCanvasTab("media")}
+                onClick={() => void handleSwitchCanvasTab("media")}
                 className={cn(
                   "inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-sm font-medium cursor-pointer transition-colors",
                   canvasTab === "media"
@@ -1155,7 +1473,7 @@ export function SubmissionsPage() {
               <div className="inline-flex items-center rounded-lg border border-border bg-secondary/45 p-0.5 gap-0.5">
                 <button
                   type="button"
-                  onClick={() => handleSwitchWordViewMode("onlyoffice")}
+                  onClick={() => void handleSwitchWordViewMode("onlyoffice")}
                   className={cn(
                     "inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors",
                     wordViewMode === "onlyoffice"
@@ -1167,7 +1485,7 @@ export function SubmissionsPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleSwitchWordViewMode("ms")}
+                  onClick={() => void handleSwitchWordViewMode("ms")}
                   className={cn(
                     "inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors",
                     wordViewMode === "ms"
@@ -1294,7 +1612,7 @@ export function SubmissionsPage() {
                   >
                     <RotateCcw className="h-3.5 w-3.5" /> 重试
                   </Button>
-                  <Button size="sm" onClick={() => handleSwitchWordViewMode("ms")}>
+                  <Button size="sm" onClick={() => void handleSwitchWordViewMode("ms")}>
                     <Eye className="h-3.5 w-3.5" /> 切换至 MS 预览
                   </Button>
                 </div>
@@ -1308,14 +1626,14 @@ export function SubmissionsPage() {
                 documentKey={onlyOfficeConfigQuery.data.document_key}
                 onDirtyChange={(dirty) => {
                   onlyOfficeDirtyRef.current = dirty;
-                  setOnlyOfficeDirty((prev) => {
-                    if (prev && !dirty && detail?.id) {
-                      queryClient.invalidateQueries({ queryKey: ["submission-detail", detail.id] });
-                    }
-                    return dirty;
-                  });
+                  setOnlyOfficeDirty(dirty);
                 }}
-                onFallbackMsPreview={() => handleSwitchWordViewMode("ms")}
+                onDocumentSaved={() => {
+                  queryClient.invalidateQueries({ queryKey: ["submission-detail", detail.id] });
+                  queryClient.invalidateQueries({ queryKey: ["submissions", activePublicationId] });
+                }}
+                onRetry={() => onlyOfficeConfigQuery.refetch()}
+                onFallbackMsPreview={() => void handleSwitchWordViewMode("ms")}
                 onHistoryClose={async () => {
                   await onlyOfficeConfigQuery.refetch();
                 }}
@@ -1530,7 +1848,15 @@ export function SubmissionsPage() {
                     variant="outline"
                     className="h-8 text-xs shrink-0"
                     disabled={downloadingAttachmentsZip}
-                    onClick={() => handleDownloadAttachmentsZip(detail.id, latestVersion.id)}
+                    onClick={() =>
+                      void handleDownloadAttachmentsZip(
+                        detail.id,
+                        latestVersion.id,
+                        detail.title,
+                        latestVersion.version_num,
+                        latestAttachments.length
+                      )
+                    }
                   >
                     {downloadingAttachmentsZip ? (
                       <>
@@ -1550,7 +1876,9 @@ export function SubmissionsPage() {
                   {latestAttachments.map((att, idx) => {
                     const w = Number(att.width ?? 0);
                     const h = Number(att.height ?? 0);
-                    const lowRes = Math.max(w, h) > 0 && Math.max(w, h) < 1200;
+                    const maxEdge = Math.max(w, h);
+                    const hasDims = maxEdge > 0;
+                    const lowRes = hasDims && maxEdge < 1200;
                     const filename = String(att.filename ?? "image");
                     const previewUrl =
                       typeof att.preview_url === "string" && att.preview_url ? att.preview_url : "";
@@ -1597,10 +1925,10 @@ export function SubmissionsPage() {
                             </div>
                           )}
                           <Badge
-                            variant={lowRes ? "destructive" : "success"}
+                            variant={!hasDims ? "secondary" : lowRes ? "destructive" : "success"}
                             className="absolute top-2 right-2 text-xs shadow-xs"
                           >
-                            {lowRes ? "低清" : "达标"}
+                            {!hasDims ? "尺寸未知" : lowRes ? "低清" : "达标"}
                           </Badge>
                         </button>
 
@@ -1617,13 +1945,14 @@ export function SubmissionsPage() {
                                 onClick={(e) => e.stopPropagation()}
                                 className="rounded p-1 text-muted-foreground hover:text-primary hover:bg-accent transition-colors shrink-0"
                                 title="下载原始高清图"
+                                aria-label={`下载原始高清图 ${filename}`}
                               >
                                 <Download className="h-3.5 w-3.5" />
                               </a>
                             )}
                           </div>
                           <div className="font-mono text-xs text-muted-foreground">
-                            {w}×{h}px · {String(att.mode ?? "RGB")} ·{" "}
+                            {hasDims ? `${w}×${h}px` : "尺寸未知"} · {String(att.mode ?? "RGB")} ·{" "}
                             {formatBytes(Number(att.file_size ?? 0))}
                           </div>
                           {caption && (
@@ -1665,10 +1994,7 @@ export function SubmissionsPage() {
             <button
               key={item.k}
               type="button"
-              onClick={() => {
-                setStatusFilter(item.k);
-                if (isMobile) setMobileView("list");
-              }}
+              onClick={() => void handleSelectStatusFilter(item.k)}
               className={cn(
                 "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm font-medium transition-colors cursor-pointer shrink-0",
                 statusFilter === item.k
@@ -1701,8 +2027,28 @@ export function SubmissionsPage() {
         </div>
       </div>
 
-      {/* Zero Dead-End Empty State when no submissions */}
-      {allSubs.length === 0 && !subsQuery.isLoading ? (
+      {/* Loading / Error / Zero Dead-End Empty State */}
+      {subsQuery.isLoading ? (
+        <div className="flex-1 flex flex-col items-center justify-center gap-3 p-8 text-muted-foreground">
+          <Loader2 className="h-7 w-7 animate-spin text-primary" />
+          <div className="text-sm">正在加载文稿池...</div>
+        </div>
+      ) : subsQuery.isError ? (
+        <div className="flex-1 flex items-center justify-center p-4 sm:p-8">
+          <div className="max-w-md text-center rounded-2xl border border-destructive/30 bg-card p-6 sm:p-8 space-y-3">
+            <div className="mx-auto h-11 w-11 rounded-xl bg-destructive/10 text-destructive flex items-center justify-center">
+              <AlertTriangle className="h-5 w-5" />
+            </div>
+            <h2 className="font-editorial text-xl font-bold">加载投稿列表失败</h2>
+            <p className="text-sm text-muted-foreground">
+              {extractErrorMessage(subsQuery.error, "请检查网络连接后重试")}
+            </p>
+            <Button size="sm" variant="outline" onClick={() => subsQuery.refetch()}>
+              <RotateCcw className="h-3.5 w-3.5" /> 重新加载
+            </Button>
+          </div>
+        </div>
+      ) : allSubs.length === 0 ? (
         <div className="flex-1 flex items-center justify-center p-4 sm:p-8">
           <div className="max-w-lg text-center rounded-2xl border border-dashed border-border bg-card p-6 sm:p-8 space-y-4">
             <div className="mx-auto h-12 w-12 rounded-xl bg-primary/10 text-primary flex items-center justify-center">
@@ -1728,7 +2074,7 @@ export function SubmissionsPage() {
         </div>
       ) : isMobile ? (
         /* Mobile Portrait Master ↔ Detail Navigation */
-        mobileView === "list" || !detail ? (
+        mobileView === "list" || (!detail && !detailQuery.isLoading && !detailQuery.isError) ? (
           <div className="flex-1 min-h-0 overflow-y-auto bg-card/50 divide-y divide-border/70">
             {listPanelBody}
           </div>
@@ -1737,14 +2083,33 @@ export function SubmissionsPage() {
             <div className="shrink-0 border-b border-border bg-secondary/40 px-3 py-1.5 flex items-center justify-between gap-2">
               <button
                 type="button"
-                onClick={() => setMobileView("list")}
+                onClick={() => void handleMobileBackToList()}
                 className="inline-flex items-center gap-1 text-sm font-medium text-primary cursor-pointer"
               >
                 <ArrowLeft className="h-4 w-4" /> 返回列表
               </button>
             </div>
-            {detailTopBar}
-            {editorStage}
+            {detailQuery.isLoading ? (
+              <div className="flex-1 flex flex-col items-center justify-center gap-2 text-muted-foreground p-6">
+                <Loader2 className="h-6 w-6 animate-spin text-primary" />
+                <div className="text-sm">正在加载稿件详情...</div>
+              </div>
+            ) : detailQuery.isError ? (
+              <div className="flex-1 flex flex-col items-center justify-center gap-3 p-6 text-center">
+                <AlertTriangle className="h-7 w-7 text-destructive" />
+                <div className="text-sm text-destructive">
+                  加载稿件详情失败：{extractErrorMessage(detailQuery.error)}
+                </div>
+                <Button size="sm" variant="outline" onClick={() => detailQuery.refetch()}>
+                  <RotateCcw className="h-3.5 w-3.5" /> 重试
+                </Button>
+              </div>
+            ) : (
+              <>
+                {detailTopBar}
+                {editorStage}
+              </>
+            )}
           </div>
         )
       ) : (
@@ -1772,7 +2137,22 @@ export function SubmissionsPage() {
             minSize="58%"
             className="flex flex-col min-w-0 overflow-hidden"
           >
-            {detail ? (
+            {detailQuery.isLoading ? (
+              <div className="flex-1 flex flex-col items-center justify-center gap-2 text-muted-foreground">
+                <Loader2 className="h-6 w-6 animate-spin text-primary" />
+                <div className="text-sm">正在加载稿件详情...</div>
+              </div>
+            ) : detailQuery.isError ? (
+              <div className="flex-1 flex flex-col items-center justify-center gap-3 p-6 text-center">
+                <AlertTriangle className="h-7 w-7 text-destructive" />
+                <div className="text-sm text-destructive">
+                  加载稿件详情失败：{extractErrorMessage(detailQuery.error)}
+                </div>
+                <Button size="sm" variant="outline" onClick={() => detailQuery.refetch()}>
+                  <RotateCcw className="h-3.5 w-3.5" /> 重试
+                </Button>
+              </div>
+            ) : detail ? (
               <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
                 {detailTopBar}
                 {editorStage}
@@ -1814,9 +2194,10 @@ export function SubmissionsPage() {
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-muted-foreground">基准版本：</span>
                   <select
-                    value={diffBaseVerNum ?? ""}
+                    value={effectiveDiffBaseVerNum ?? ""}
                     onChange={(e) => setDiffBaseVerNum(Number(e.target.value))}
                     className="h-8 rounded border border-input bg-card px-2 font-mono text-xs"
+                    aria-label="选择对比基准版本"
                   >
                     {detailVersions.slice(1).map((v) => (
                       <option key={v.id} value={v.version_num}>
@@ -1828,20 +2209,26 @@ export function SubmissionsPage() {
                     → 最新版 v{latestVersion.version_num}
                   </span>
                 </div>
-                <div className="flex items-center gap-3 text-xs">
+                <div className="flex items-center gap-3 text-xs font-mono">
                   <span className="inline-flex items-center gap-1">
                     <span className="h-2.5 w-2.5 rounded-xs bg-emerald-300 dark:bg-emerald-800" />
-                    新增内容
+                    新增 +{diffResult?.addedChars ?? 0}
                   </span>
                   <span className="inline-flex items-center gap-1">
                     <span className="h-2.5 w-2.5 rounded-xs bg-red-300 dark:bg-red-800" />
-                    删除内容
+                    删除 -{diffResult?.removedChars ?? 0}
                   </span>
                 </div>
               </div>
 
+              {diffResult && !diffResult.hasChanges && (
+                <div className="rounded-lg border border-border bg-secondary/40 px-3 py-2 text-xs text-muted-foreground">
+                  两个版本的纯文本内容完全一致（本次修订可能仅涉及排版样式、Word 批注或配图调整）。
+                </div>
+              )}
+
               <div className="max-h-[60dvh] overflow-y-auto rounded-xl border border-border bg-card p-4 sm:p-5 text-base leading-relaxed whitespace-pre-wrap font-serif">
-                {(diffChunks ?? []).map(([op, text], i) => {
+                {(diffResult?.chunks ?? []).map(([op, text], i) => {
                   if (op === 1) {
                     return (
                       <ins
@@ -1882,7 +2269,9 @@ export function SubmissionsPage() {
             (() => {
               const w = Number(activeLightboxAtt.width ?? 0);
               const h = Number(activeLightboxAtt.height ?? 0);
-              const lowRes = Math.max(w, h) > 0 && Math.max(w, h) < 1200;
+              const maxEdge = Math.max(w, h);
+              const hasDims = maxEdge > 0;
+              const lowRes = hasDims && maxEdge < 1200;
               const filename = String(activeLightboxAtt.filename ?? "image");
               const previewUrl =
                 typeof activeLightboxAtt.preview_url === "string"
@@ -1907,8 +2296,8 @@ export function SubmissionsPage() {
                   <DialogHeader>
                     <DialogTitle className="flex flex-wrap items-center gap-2 pr-8">
                       <span className="truncate">{filename}</span>
-                      <Badge variant={lowRes ? "destructive" : "success"}>
-                        {lowRes ? "低清警示 (<1200px)" : "清晰度达标"}
+                      <Badge variant={!hasDims ? "secondary" : lowRes ? "destructive" : "success"}>
+                        {!hasDims ? "尺寸未知" : lowRes ? "低清警示 (<1200px)" : "清晰度达标"}
                       </Badge>
                       {latestAttachments.length > 1 && lightboxIdx !== null && (
                         <span className="text-xs font-mono font-normal text-muted-foreground">
@@ -1917,7 +2306,8 @@ export function SubmissionsPage() {
                       )}
                     </DialogTitle>
                     <DialogDescription className="font-mono">
-                      {w}×{h}px · {String(activeLightboxAtt.mode ?? "RGB")} ·{" "}
+                      {hasDims ? `${w}×${h}px` : "尺寸未知"} ·{" "}
+                      {String(activeLightboxAtt.mode ?? "RGB")} ·{" "}
                       {formatBytes(Number(activeLightboxAtt.file_size ?? 0))}
                     </DialogDescription>
                   </DialogHeader>
@@ -1955,6 +2345,7 @@ export function SubmissionsPage() {
                             )
                           }
                           title="上一张 (←)"
+                          aria-label="上一张配图"
                         >
                           <ChevronLeft className="h-5 w-5" />
                         </Button>
@@ -1969,6 +2360,7 @@ export function SubmissionsPage() {
                             )
                           }
                           title="下一张 (→)"
+                          aria-label="下一张配图"
                         >
                           <ChevronRight className="h-5 w-5" />
                         </Button>
@@ -2105,7 +2497,7 @@ export function SubmissionsPage() {
                   </select>
                   {slotStructureMode === "p1_blank_p2_cond_cover" && (
                     <p className="text-xs text-muted-foreground mt-1">
-                      美编需交付完整 {Number(slotExpectedPages || 1) + 2}P（含 P1 留空与 P2
+                      美编需交付完整 {Math.max(1, Number(slotExpectedPages) || 1) + 2}P（含 P1 留空与 P2
                       过渡封面）；合刊时自动剥离 P1，并根据前文奇偶性决定是否保留 P2 (+1P)。
                     </p>
                   )}
@@ -2294,6 +2686,15 @@ export function SubmissionsPage() {
                 <div className="rounded-lg border border-dashed border-border py-8 text-center text-sm text-muted-foreground flex items-center justify-center gap-2">
                   <Loader2 className="h-4 w-4 animate-spin" /> 正在加载约稿链接...
                 </div>
+              ) : invitesQuery.isError ? (
+                <div className="rounded-lg border border-destructive/30 bg-destructive/5 py-6 px-4 text-center space-y-2">
+                  <div className="text-sm text-destructive">
+                    加载约稿链接失败：{extractErrorMessage(invitesQuery.error)}
+                  </div>
+                  <Button size="sm" variant="outline" onClick={() => invitesQuery.refetch()}>
+                    <RotateCcw className="h-3.5 w-3.5" /> 重试
+                  </Button>
+                </div>
               ) : (invitesQuery.data ?? []).length === 0 ? (
                 <div className="rounded-lg border border-dashed border-border py-8 text-center text-sm text-muted-foreground">
                   {inviteScope
@@ -2339,7 +2740,7 @@ export function SubmissionsPage() {
                               onClick={() => {
                                 setInviteOpen(false);
                                 setStatusFilter("");
-                                selectSubmission(inv.submission_id!);
+                                void selectSubmission(inv.submission_id!);
                               }}
                               className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline cursor-pointer max-w-full"
                               title="关闭弹窗并定位至该稿件"
@@ -2358,8 +2759,12 @@ export function SubmissionsPage() {
                             variant="outline"
                             className="h-7 px-2.5 text-xs"
                             onClick={async () => {
-                              await navigator.clipboard.writeText(inv.invite_url);
-                              toast.success("已复制约稿链接");
+                              const copied = await copyTextToClipboard(inv.invite_url);
+                              if (copied) {
+                                toast.success("已复制约稿链接");
+                              } else {
+                                toast.error("复制失败，请手动选中链接复制");
+                              }
                             }}
                           >
                             <Copy className="h-3 w-3" /> 复制
@@ -2439,13 +2844,13 @@ export function SubmissionsPage() {
                                 if (e.key === "Enter") {
                                   e.preventDefault();
                                   const nextVal = Number(editingMaxUses);
+                                  const minAllowed = Math.max(1, inv.used_count);
                                   if (
                                     !Number.isInteger(nextVal) ||
-                                    nextVal < Math.max(1, inv.used_count)
+                                    nextVal < minAllowed ||
+                                    nextVal > 500
                                   ) {
-                                    toast.error(
-                                      `最大次数须为不小于 ${Math.max(1, inv.used_count)} 的整数`
-                                    );
+                                    toast.error(`最大次数须为 ${minAllowed}～500 之间的整数`);
                                     return;
                                   }
                                   updateInviteMutation.mutate({
@@ -2479,13 +2884,13 @@ export function SubmissionsPage() {
                               disabled={updateInviteMutation.isPending}
                               onClick={() => {
                                 const nextVal = Number(editingMaxUses);
+                                const minAllowed = Math.max(1, inv.used_count);
                                 if (
                                   !Number.isInteger(nextVal) ||
-                                  nextVal < Math.max(1, inv.used_count)
+                                  nextVal < minAllowed ||
+                                  nextVal > 500
                                 ) {
-                                  toast.error(
-                                    `最大次数须为不小于 ${Math.max(1, inv.used_count)} 的整数`
-                                  );
+                                  toast.error(`最大次数须为 ${minAllowed}～500 之间的整数`);
                                   return;
                                 }
                                 updateInviteMutation.mutate({

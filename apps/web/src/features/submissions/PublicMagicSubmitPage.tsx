@@ -54,14 +54,28 @@ interface LocalImageItem {
 }
 
 const MIN_RECOMMENDED_EDGE_PX = 1200;
+const MAX_IMAGE_BYTES = 30 * 1024 * 1024;
+const MAX_IMAGES_COUNT = 50;
+const MAX_IMAGES_TOTAL_BYTES = 200 * 1024 * 1024;
+const SVG_EXT_RE = /\.svgz?$/i;
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|tiff?|heic|heif|avif)$/i;
+const IMAGE_INPUT_ACCEPT = ".jpg,.jpeg,.png,.webp,.tif,.tiff,.bmp,.gif,.heic,.heif,.avif";
 
 function readImageDimensions(url: string): Promise<{ width: number; height: number }> {
   return new Promise((resolve, reject) => {
     const img = new window.Image();
     img.onload = () => {
-      resolve({ width: img.naturalWidth, height: img.naturalHeight });
+      const width = img.naturalWidth;
+      const height = img.naturalHeight;
+      img.onload = null;
+      img.onerror = null;
+      resolve({ width, height });
     };
-    img.onerror = () => reject(new Error("无法读取图片尺寸"));
+    img.onerror = () => {
+      img.onload = null;
+      img.onerror = null;
+      reject(new Error("无法读取图片尺寸"));
+    };
     img.src = url;
   });
 }
@@ -87,36 +101,77 @@ export function PublicMagicSubmitPage() {
   // Author OnlyOffice state (online revision & read-only review viewing)
   const [authorViewerMode, setAuthorViewerMode] = useState<"onlyoffice" | "ms">("onlyoffice");
   const [authorDirty, setAuthorDirty] = useState(false);
+  const authorDirtyRef = useRef(false);
+  const switchingViewerRef = useRef(false);
   const [isImmersive, setIsImmersive] = useState(false);
   const [finishRevisionOpen, setFinishRevisionOpen] = useState(false);
   const [revisionSummaryNote, setRevisionSummaryNote] = useState("");
+  const [brokenSubmittedKeys, setBrokenSubmittedKeys] = useState<Record<string, boolean>>({});
 
-  // Exit immersive viewport mode via Escape key (no browser requestFullscreen API)
+  // Exit immersive viewport mode via Escape key & lock background scroll
   useEffect(() => {
     if (!isImmersive) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !finishRevisionOpen) {
+      if (e.key === "Escape" && !e.defaultPrevented && !finishRevisionOpen) {
         setIsImmersive(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, [isImmersive, finishRevisionOpen]);
 
   // Newly picked local HD images gallery
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const [imageDragging, setImageDragging] = useState(false);
   const [galleryImages, setGalleryImages] = useState<LocalImageItem[]>([]);
+  const galleryImagesRef = useRef<LocalImageItem[]>([]);
+  galleryImagesRef.current = galleryImages;
   const activeUrlsRef = useRef<Set<string>>(new Set());
+  const isMountedRef = useRef(true);
+  const lastTokenRef = useRef<string | undefined>(token);
 
-  // Cleanup all object URLs on unmount
+  // Track mount status & cleanup all object URLs on unmount
   useEffect(() => {
+    isMountedRef.current = true;
     const urls = activeUrlsRef.current;
     return () => {
+      isMountedRef.current = false;
       urls.forEach((u) => URL.revokeObjectURL(u));
       urls.clear();
     };
   }, []);
+
+  // Reset all page-local state cleanly if user navigates to another /submit/:token
+  useEffect(() => {
+    if (lastTokenRef.current === token) return;
+    lastTokenRef.current = token;
+    activeUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
+    activeUrlsRef.current.clear();
+    syncedVersionKeyRef.current = "";
+    authorDirtyRef.current = false;
+    switchingViewerRef.current = false;
+    setTitle("");
+    setSubtitle("");
+    setAuthorName("");
+    setAuthorContact("");
+    setNotes("");
+    setStagedDocx(null);
+    setIframeLoading(false);
+    setAuthorViewerMode("onlyoffice");
+    setAuthorDirty(false);
+    setIsImmersive(false);
+    setFinishRevisionOpen(false);
+    setRevisionSummaryNote("");
+    setGalleryImages([]);
+    setBrokenSubmittedKeys({});
+    if (docxInputRef.current) docxInputRef.current.value = "";
+    if (imageInputRef.current) imageInputRef.current.value = "";
+  }, [token]);
 
   const inviteQuery = useQuery({
     queryKey: ["public-submit", token],
@@ -141,14 +196,17 @@ export function PublicMagicSubmitPage() {
   const submittedAttachments = latestVersion?.attachments_meta ?? [];
   const isLocked = invite?.existing_status === "text_locked";
   const isRevisionNeeded = invite?.existing_status === "revision_needed";
+  const isRejected = invite?.existing_status === "rejected";
   const isInReview =
     invite?.existing_status === "submitted" || invite?.existing_status === "under_review";
   const isExhausted = Boolean(invite && invite.remaining_uses <= 0);
   // Once submitted, author editing is strictly unlocked only in "revision_needed" status;
-  // in初审/复审/终审定稿 states the portal switches to read-only viewing.
+  // in 初审/复审/终审定稿/已退稿 states the portal switches to read-only viewing.
   const isReadOnly = hasSubmitted
     ? !isRevisionNeeded
     : isLocked || isExhausted;
+  // Local .docx staging / multipart submit requires remaining invite uses; online revision does not.
+  const canUploadLocalDocx = !isReadOnly && !isExhausted;
   const canOnlineRevise = Boolean(
     hasSubmitted && isRevisionNeeded && latestVersion?.source_file_url && !stagedDocx
   );
@@ -181,6 +239,17 @@ export function PublicMagicSubmitPage() {
     },
   });
 
+  const revokeAndClearImages = () => {
+    const current = galleryImagesRef.current;
+    if (current.length > 0) {
+      current.forEach((item) => {
+        URL.revokeObjectURL(item.objectUrl);
+        activeUrlsRef.current.delete(item.objectUrl);
+      });
+    }
+    setGalleryImages([]);
+  };
+
   const finishRevisionMutation = useMutation({
     mutationFn: async () => {
       if (!token) throw new Error("约稿凭证缺失");
@@ -193,50 +262,82 @@ export function PublicMagicSubmitPage() {
       if (error || !data) throw new Error(extractErrorMessage(error, "提交退修失败"));
       return data;
     },
-    onSuccess: async () => {
+    onSuccess: async (res) => {
       setFinishRevisionOpen(false);
       setRevisionSummaryNote("");
       setNotes("");
+      authorDirtyRef.current = false;
       setAuthorDirty(false);
+      revokeAndClearImages();
       await inviteQuery.refetch();
-      toast.success("已提交，等待编辑复审");
+      toast.success(`已提交 v${res.latest_version_num ?? nextVersionNum}，等待编辑复审`);
     },
     onError: (err) => toast.error(extractErrorMessage(err, "提交退修失败")),
   });
 
   const handleAuthorSwitchViewerMode = async (mode: "onlyoffice" | "ms") => {
+    if (switchingViewerRef.current) return;
     if (mode === "ms" && authorViewerMode === "onlyoffice" && token) {
-      if (authorDirty && canOnlineRevise) {
-        const toastId = toast.loading("正在同步您的最新修订后再切换 MS 预览...");
-        try {
-          await apiClient.POST("/api/v1/public/submit/{token}/onlyoffice-forcesave", {
-            params: { path: { token } },
-          });
+      switchingViewerRef.current = true;
+      try {
+        if (authorDirtyRef.current && canOnlineRevise) {
+          const toastId = toast.loading("正在同步您的最新修订后再切换 MS 预览...");
+          let syncedOk = false;
+          let failDetail = "";
+          try {
+            const { data, error } = await apiClient.POST(
+              "/api/v1/public/submit/{token}/onlyoffice-forcesave",
+              {
+                params: { path: { token } },
+              }
+            );
+            if (!error && data?.ok && data.synced) {
+              syncedOk = true;
+            } else {
+              failDetail =
+                data?.message ||
+                (data?.ok && !data.synced
+                  ? "强制保存尚未完成落盘（等待超时），请稍候或在文档中按 Ctrl+S 后重试"
+                  : extractErrorMessage(error, "强制保存失败"));
+            }
+          } catch (err) {
+            failDetail = extractErrorMessage(err, "强制保存请求异常");
+          } finally {
+            toast.dismiss(toastId);
+          }
+
+          if (!syncedOk) {
+            toast.warning(`同步最新修订未成功：${failDetail}`);
+            const proceed = window.confirm(
+              "当前有未保存的在线修订且自动落盘未成功，切换至 MS 预览可能丢失未保存修改或看到旧版本，是否仍要切换？"
+            );
+            if (!proceed) return;
+          }
+          authorDirtyRef.current = false;
           setAuthorDirty(false);
-        } catch {
-          // non-blocking fallback
-        } finally {
-          toast.dismiss(toastId);
         }
+        await inviteQuery.refetch();
+        setAuthorViewerMode("ms");
+      } finally {
+        switchingViewerRef.current = false;
       }
-      await inviteQuery.refetch();
-      setAuthorViewerMode("ms");
       return;
     }
     setAuthorViewerMode(mode);
   };
 
-  // Prefill & re-sync basic metadata on initial mount or after a new version is persisted
+  // Prefill & re-sync basic metadata on initial mount, token switch, or after a new version/status change
   useEffect(() => {
     if (!invite) return;
-    const syncKey = `${invite.existing_submission_id ?? "new"}-v${currentVerNum}`;
+    const syncKey = `${token ?? ""}:${invite.existing_submission_id ?? "new"}-v${currentVerNum}:${invite.existing_status ?? ""}`;
     if (syncedVersionKeyRef.current === syncKey) return;
     syncedVersionKeyRef.current = syncKey;
-    if (invite.existing_title) setTitle(invite.existing_title);
+    setTitle(invite.existing_title ?? "");
     setSubtitle(invite.existing_subtitle ?? "");
-    if (invite.existing_author_name) setAuthorName(invite.existing_author_name);
+    setAuthorName(invite.existing_author_name ?? "");
     setAuthorContact(invite.existing_author_contact ?? "");
-  }, [invite, currentVerNum]);
+    setBrokenSubmittedKeys({});
+  }, [invite, token, currentVerNum]);
 
   // Active .docx URL displayed in Microsoft Office Online viewer (newly staged takes priority)
   const activeDocxPreviewUrl = stagedDocx
@@ -247,14 +348,14 @@ export function PublicMagicSubmitPage() {
     ? `https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(activeDocxPreviewUrl)}`
     : null;
 
-  // Reset iframe loading overlay whenever the target preview document URL changes
+  // Reset iframe loading overlay whenever MS viewer mounts or target preview URL changes
   useEffect(() => {
-    if (officePreviewUrl) {
+    if (!useOnlyOfficeViewer && officePreviewUrl) {
       setIframeLoading(true);
     } else {
       setIframeLoading(false);
     }
-  }, [officePreviewUrl]);
+  }, [useOnlyOfficeViewer, officePreviewUrl]);
 
   const stageDocxMutation = useMutation({
     mutationFn: async (file: File) => {
@@ -268,6 +369,8 @@ export function PublicMagicSubmitPage() {
       );
     },
     onSuccess: (res) => {
+      authorDirtyRef.current = false;
+      setAuthorDirty(false);
       setStagedDocx(res);
       toast.success(
         hasSubmitted
@@ -280,10 +383,58 @@ export function PublicMagicSubmitPage() {
     },
   });
 
+  const submitMutation = useMutation({
+    mutationFn: async () => {
+      if (!token) throw new Error("约稿凭证缺失");
+      if (!stagedDocx) throw new Error("请先上传 .docx 格式的 Word 原稿");
+      if (!title.trim()) throw new Error("请填写文章标题");
+      if (!authorName.trim()) throw new Error("请填写作者署名");
+      const fd = new FormData();
+      fd.append("title", title.trim());
+      fd.append("author_name", authorName.trim());
+      // Always include optional metadata fields so clearing a previous value persists to backend
+      fd.append("subtitle", subtitle.trim());
+      fd.append("author_contact", authorContact.trim());
+      if (notes.trim()) fd.append("editor_notes", notes.trim());
+      fd.append("staged_file_key", stagedDocx.staged_file_key);
+      fd.append("staged_filename", stagedDocx.filename);
+      galleryImagesRef.current.forEach((item) => fd.append("images", item.file));
+      return apiUploadForm<Schemas["SubmissionResponse"]>(
+        `/api/v1/public/invites/${token}/submit`,
+        fd,
+        false
+      );
+    },
+    onSuccess: async (res) => {
+      // Refetch first so clearing stagedDocx transitions directly to the newly submitted version
+      await inviteQuery.refetch();
+      setStagedDocx(null);
+      if (docxInputRef.current) {
+        docxInputRef.current.value = "";
+      }
+      revokeAndClearImages();
+      setNotes("");
+      toast.success(
+        `提交成功！稿件已收录为 v${res.latest_version_num ?? nextVersionNum}（共 ${(res.latest_word_count ?? 0).toLocaleString()} 字），预览已原地刷新。`
+      );
+    },
+    onError: (err) => toast.error(extractErrorMessage(err)),
+  });
+
+  const isActionBusy = submitMutation.isPending || finishRevisionMutation.isPending;
+
   const handleSelectDocx = (file: File | null | undefined) => {
-    if (!file) return;
-    if (isReadOnly) {
-      toast.error(isLocked ? "稿件已终审锁定，无法替换原稿" : "该约稿链接提交次数已用完");
+    if (!file || isActionBusy || stageDocxMutation.isPending) return;
+    if (!canUploadLocalDocx) {
+      toast.error(
+        isLocked
+          ? "稿件已终审锁定，无法替换原稿"
+          : isRejected
+            ? "该稿件已退稿，无法继续上传原稿"
+            : isInReview
+              ? "稿件当前处于编辑审校只读阶段，暂不可上传替换原稿"
+              : "该约稿链接提交次数已用完"
+      );
       return;
     }
     if (!file.name.toLowerCase().endsWith(".docx")) {
@@ -298,10 +449,17 @@ export function PublicMagicSubmitPage() {
       toast.error("单个 .docx 文稿文件不可超过 50MB");
       return;
     }
+    if (authorDirtyRef.current && canOnlineRevise) {
+      const proceed = window.confirm(
+        "您在 OnlyOffice 中有未保存的在线修订，上传本地新 .docx 将切换至本地文件预览（未落盘的在线修改不会被保留），是否继续？"
+      );
+      if (!proceed) return;
+    }
     stageDocxMutation.mutate(file);
   };
 
   const handleClearStagedDocx = () => {
+    if (isActionBusy || stageDocxMutation.isPending) return;
     setStagedDocx(null);
     if (docxInputRef.current) {
       docxInputRef.current.value = "";
@@ -309,15 +467,63 @@ export function PublicMagicSubmitPage() {
   };
 
   const handleAddImages = (files: FileList | File[] | null | undefined) => {
-    if (!files || files.length === 0 || isReadOnly) return;
+    if (!files || files.length === 0 || !canUploadLocalDocx || isActionBusy) return;
     const incoming = Array.from(files);
-    const validImages = incoming.filter((f) => f.type.startsWith("image/"));
-    if (validImages.length < incoming.length) {
-      toast.warning("已自动忽略非图片格式文件，配图区仅支持图片文件");
-    }
-    if (validImages.length === 0) return;
 
-    const newItems: LocalImageItem[] = validImages.map((file) => {
+    const isSvgFile = (f: File) =>
+      f.type.toLowerCase().includes("svg") || SVG_EXT_RE.test(f.name);
+    const hasSvg = incoming.some(isSvgFile);
+    if (hasSvg) {
+      toast.warning("不支持上传 SVG 矢量图，请改传 PNG/JPG/TIFF/WebP 等位图原图");
+    }
+
+    const nonSvgIncoming = incoming.filter((f) => !isSvgFile(f));
+    const validFormatImages = nonSvgIncoming.filter(
+      (f) => f.type.startsWith("image/") || IMAGE_EXT_RE.test(f.name)
+    );
+    if (validFormatImages.length < nonSvgIncoming.length) {
+      toast.warning("已自动忽略非图片格式文件，配图区仅支持常见位图格式");
+    }
+
+    const validSizedImages = validFormatImages.filter(
+      (f) => f.size > 0 && f.size <= MAX_IMAGE_BYTES
+    );
+    if (validSizedImages.length < validFormatImages.length) {
+      toast.warning("已忽略空文件或超过 30MB 的单张图片");
+    }
+
+    const currentItems = galleryImagesRef.current;
+    let totalBytes = currentItems.reduce((sum, item) => sum + item.file.size, 0);
+    let skippedByCount = 0;
+    let skippedByTotalSize = 0;
+    const acceptedFiles: File[] = [];
+
+    for (const file of validSizedImages) {
+      if (currentItems.length + acceptedFiles.length >= MAX_IMAGES_COUNT) {
+        skippedByCount += 1;
+        continue;
+      }
+      if (totalBytes + file.size > MAX_IMAGES_TOTAL_BYTES) {
+        skippedByTotalSize += 1;
+        continue;
+      }
+      acceptedFiles.push(file);
+      totalBytes += file.size;
+    }
+
+    if (skippedByCount > 0) {
+      toast.warning(`单次提交最多附带 ${MAX_IMAGES_COUNT} 张配图，超出部分已自动忽略`);
+    }
+    if (skippedByTotalSize > 0) {
+      toast.warning("单次提交配图总大小不可超过 200MB，超出部分已自动忽略");
+    }
+
+    if (imageInputRef.current) {
+      imageInputRef.current.value = "";
+    }
+    if (acceptedFiles.length === 0) return;
+
+    const newItems: LocalImageItem[] = acceptedFiles.map((file) => {
       const objectUrl = URL.createObjectURL(file);
       activeUrlsRef.current.add(objectUrl);
       return {
@@ -335,6 +541,7 @@ export function PublicMagicSubmitPage() {
     newItems.forEach((item) => {
       readImageDimensions(item.objectUrl)
         .then(({ width, height }) => {
+          if (!isMountedRef.current) return;
           setGalleryImages((prev) =>
             prev.map((it) =>
               it.id === item.id ? { ...it, width, height, status: "ready" } : it
@@ -342,68 +549,37 @@ export function PublicMagicSubmitPage() {
           );
         })
         .catch(() => {
+          if (!isMountedRef.current) return;
           setGalleryImages((prev) =>
             prev.map((it) => (it.id === item.id ? { ...it, status: "error" } : it))
           );
         });
     });
-
-    if (imageInputRef.current) {
-      imageInputRef.current.value = "";
-    }
   };
 
   const handleRemoveImage = (id: string) => {
-    setGalleryImages((prev) => {
-      const target = prev.find((i) => i.id === id);
-      if (target) {
-        URL.revokeObjectURL(target.objectUrl);
-        activeUrlsRef.current.delete(target.objectUrl);
-      }
-      return prev.filter((i) => i.id !== id);
-    });
+    if (isActionBusy) return;
+    const target = galleryImagesRef.current.find((i) => i.id === id);
+    if (target) {
+      URL.revokeObjectURL(target.objectUrl);
+      activeUrlsRef.current.delete(target.objectUrl);
+    }
+    setGalleryImages((prev) => prev.filter((i) => i.id !== id));
   };
 
   const handleClearImages = () => {
-    setGalleryImages((prev) => {
-      prev.forEach((item) => {
-        URL.revokeObjectURL(item.objectUrl);
-        activeUrlsRef.current.delete(item.objectUrl);
-      });
-      return [];
-    });
+    if (isActionBusy) return;
+    revokeAndClearImages();
   };
 
-  const submitMutation = useMutation({
-    mutationFn: async () => {
-      if (!token) throw new Error("约稿凭证缺失");
-      if (!stagedDocx) throw new Error("请先上传 .docx 格式的 Word 原稿");
-      const fd = new FormData();
-      fd.append("title", title.trim());
-      fd.append("author_name", authorName.trim());
-      if (subtitle.trim()) fd.append("subtitle", subtitle.trim());
-      if (authorContact.trim()) fd.append("author_contact", authorContact.trim());
-      if (notes.trim()) fd.append("editor_notes", notes.trim());
-      fd.append("staged_file_key", stagedDocx.staged_file_key);
-      fd.append("staged_filename", stagedDocx.filename);
-      galleryImages.forEach((item) => fd.append("images", item.file));
-      return apiUploadForm<Schemas["SubmissionResponse"]>(
-        `/api/v1/public/invites/${token}/submit`,
-        fd,
-        false
-      );
-    },
-    onSuccess: async (res) => {
-      handleClearStagedDocx();
-      handleClearImages();
-      setNotes("");
-      await inviteQuery.refetch();
-      toast.success(
-        `提交成功！稿件已收录为 v${res.latest_version_num ?? nextVersionNum}（共 ${(res.latest_word_count ?? 0).toLocaleString()} 字），预览已原地刷新。`
-      );
-    },
-    onError: (err) => toast.error(extractErrorMessage(err)),
-  });
+  const hasUnsavedMetadataForOnlineRevision = Boolean(
+    canOnlineRevise &&
+      invite &&
+      (title.trim() !== (invite.existing_title ?? "").trim() ||
+        subtitle.trim() !== (invite.existing_subtitle ?? "").trim() ||
+        authorName.trim() !== (invite.existing_author_name ?? "").trim() ||
+        authorContact.trim() !== (invite.existing_author_contact ?? "").trim())
+  );
 
   const lowResCount = useMemo(
     () =>
@@ -417,7 +593,7 @@ export function PublicMagicSubmitPage() {
   const hasAuthor = Boolean(authorName.trim());
   const hasNewDocxReady = Boolean(stagedDocx) && !stageDocxMutation.isPending;
   const canSubmit =
-    hasTitle && hasAuthor && hasNewDocxReady && !isReadOnly && !submitMutation.isPending;
+    hasTitle && hasAuthor && hasNewDocxReady && canUploadLocalDocx && !isActionBusy;
 
   const isPreviewingSubmitted = !stagedDocx && Boolean(latestVersion?.source_file_url);
   const hasActiveDocViewer = Boolean(useOnlyOfficeViewer || officePreviewUrl);
@@ -464,6 +640,10 @@ export function PublicMagicSubmitPage() {
             {isLocked ? (
               <Badge variant="secondary" className="shrink-0 text-xs">
                 <Lock className="h-3 w-3 mr-1" /> 已定稿 v{currentVerNum} · 只读
+              </Badge>
+            ) : isRejected ? (
+              <Badge variant="destructive" className="shrink-0 text-xs">
+                <Lock className="h-3 w-3 mr-1" /> 已退稿 · 只读 v{currentVerNum}
               </Badge>
             ) : isRevisionNeeded ? (
               <Badge variant="warning" className="shrink-0 text-xs">
@@ -520,7 +700,8 @@ export function PublicMagicSubmitPage() {
                   ) : (
                     <Send className="h-3.5 w-3.5" />
                   )}
-                  确认完成退修并提交
+                  <span className="hidden sm:inline">确认完成退修并提交</span>
+                  <span className="sm:hidden">提交退修</span>
                 </Button>
               </>
             ) : (
@@ -655,15 +836,24 @@ export function PublicMagicSubmitPage() {
                 </div>
               )}
 
-              {/* Review / Locked Read-only Banner */}
-              {(isLocked || isInReview) && hasSubmitted && (
+              {/* Review / Locked / Rejected / Exhausted Read-only Banner */}
+              {(isLocked || isInReview || isRejected) && hasSubmitted && (
                 <div className="rounded-lg border border-border bg-secondary/60 p-3 text-xs text-muted-foreground flex items-start gap-2">
                   <Lock className="h-3.5 w-3.5 shrink-0 mt-0.5" />
                   <span>
                     {isLocked
                       ? "该稿件已终审锁定定稿并进入排版流程，当前页面仅供查阅已提交版本。"
-                      : "稿件当前处于编辑审校阶段（只读模式），您可在右侧在线查看原稿排版、修订痕迹与编辑批注；如需修改将由编辑部发起退修解锁。"}
+                      : isRejected
+                        ? "该稿件已被编辑部退稿，当前页面仅供回看已提交记录；如有疑问请联系对应责任编辑。"
+                        : "稿件当前处于编辑审校阶段（只读模式），您可在右侧在线查看原稿排版、修订痕迹与编辑批注；如需修改将由编辑部发起退修解锁。"}
                   </span>
+                </div>
+              )}
+
+              {!hasSubmitted && isExhausted && (
+                <div className="rounded-lg border border-amber-300/80 bg-amber-50/75 dark:border-amber-800/80 dark:bg-amber-950/35 p-3 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                  <Lock className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                  <span>该约稿链接提交次数已用尽，请联系责任编辑增加提交次数或重新生成链接。</span>
                 </div>
               )}
             </section>
@@ -818,7 +1008,7 @@ export function PublicMagicSubmitPage() {
                       <Input
                         id="submit-title"
                         required
-                        disabled={isReadOnly}
+                        disabled={isReadOnly || isActionBusy}
                         placeholder="请输入正式主标题"
                         value={title}
                         onChange={(e) => setTitle(e.target.value)}
@@ -828,7 +1018,7 @@ export function PublicMagicSubmitPage() {
                       <Label htmlFor="submit-subtitle">副标题</Label>
                       <Input
                         id="submit-subtitle"
-                        disabled={isReadOnly}
+                        disabled={isReadOnly || isActionBusy}
                         placeholder="选填"
                         value={subtitle}
                         onChange={(e) => setSubtitle(e.target.value)}
@@ -839,7 +1029,7 @@ export function PublicMagicSubmitPage() {
                       <Input
                         id="submit-author"
                         required
-                        disabled={isReadOnly}
+                        disabled={isReadOnly || isActionBusy}
                         placeholder="刊印署名 / 笔名"
                         value={authorName}
                         onChange={(e) => setAuthorName(e.target.value)}
@@ -849,7 +1039,7 @@ export function PublicMagicSubmitPage() {
                       <Label htmlFor="submit-contact">联系方式</Label>
                       <Input
                         id="submit-contact"
-                        disabled={isReadOnly}
+                        disabled={isReadOnly || isActionBusy}
                         placeholder="邮箱 / 微信 / 手机号（选填）"
                         value={authorContact}
                         onChange={(e) => setAuthorContact(e.target.value)}
@@ -862,6 +1052,7 @@ export function PublicMagicSubmitPage() {
                       <Label htmlFor="submit-notes">给编辑的备注 / 修改说明</Label>
                       <Input
                         id="submit-notes"
+                        disabled={isActionBusy}
                         placeholder={
                           hasSubmitted
                             ? `选填：说明本次 v${nextVersionNum} 修订要点（如调整段落、替换插图等）`
@@ -960,9 +1151,10 @@ export function PublicMagicSubmitPage() {
                   {!stagedDocx && !isPreviewingSubmitted ? (
                     <div
                       role="button"
-                      tabIndex={0}
+                      tabIndex={canUploadLocalDocx ? 0 : -1}
+                      aria-disabled={!canUploadLocalDocx || stageDocxMutation.isPending || isActionBusy}
                       onClick={() => {
-                        if (!stageDocxMutation.isPending && !isReadOnly) {
+                        if (!stageDocxMutation.isPending && !isActionBusy && canUploadLocalDocx) {
                           docxInputRef.current?.click();
                         }
                       }}
@@ -970,14 +1162,15 @@ export function PublicMagicSubmitPage() {
                         if (
                           (e.key === "Enter" || e.key === " ") &&
                           !stageDocxMutation.isPending &&
-                          !isReadOnly
+                          !isActionBusy &&
+                          canUploadLocalDocx
                         ) {
                           e.preventDefault();
                           docxInputRef.current?.click();
                         }
                       }}
                       onDragOver={(e) => {
-                        if (isReadOnly) return;
+                        if (!canUploadLocalDocx || isActionBusy) return;
                         e.preventDefault();
                         setDocxDragging(true);
                       }}
@@ -985,7 +1178,7 @@ export function PublicMagicSubmitPage() {
                       onDrop={(e) => {
                         e.preventDefault();
                         setDocxDragging(false);
-                        if (!stageDocxMutation.isPending && !isReadOnly) {
+                        if (!stageDocxMutation.isPending && !isActionBusy && canUploadLocalDocx) {
                           handleSelectDocx(e.dataTransfer.files?.[0]);
                         }
                       }}
@@ -994,7 +1187,7 @@ export function PublicMagicSubmitPage() {
                         docxDragging
                           ? "border-primary bg-primary/6"
                           : "border-border bg-secondary/25 hover:border-primary/55 hover:bg-secondary/45",
-                        (stageDocxMutation.isPending || isReadOnly) &&
+                        (stageDocxMutation.isPending || isActionBusy || !canUploadLocalDocx) &&
                           "pointer-events-none opacity-80"
                       )}
                     >
@@ -1032,7 +1225,7 @@ export function PublicMagicSubmitPage() {
                       {/* Top Word File Info Strip (also supports dropping replacement .docx) */}
                       <div
                         onDragOver={(e) => {
-                          if (isReadOnly) return;
+                          if (!canUploadLocalDocx || isActionBusy) return;
                           e.preventDefault();
                           setDocxDragging(true);
                         }}
@@ -1040,7 +1233,7 @@ export function PublicMagicSubmitPage() {
                         onDrop={(e) => {
                           e.preventDefault();
                           setDocxDragging(false);
-                          if (!stageDocxMutation.isPending && !isReadOnly) {
+                          if (!stageDocxMutation.isPending && !isActionBusy && canUploadLocalDocx) {
                             handleSelectDocx(e.dataTransfer.files?.[0]);
                           }
                         }}
@@ -1104,7 +1297,12 @@ export function PublicMagicSubmitPage() {
                               type="button"
                               size="sm"
                               variant={stagedDocx ? "outline" : "default"}
-                              disabled={stageDocxMutation.isPending}
+                              disabled={stageDocxMutation.isPending || isActionBusy || !canUploadLocalDocx}
+                              title={
+                                !canUploadLocalDocx
+                                  ? "链接本地重传次数已用完，请直接在线编辑并点击顶部「确认完成退修并提交」"
+                                  : undefined
+                              }
                               onClick={() => docxInputRef.current?.click()}
                             >
                               {stageDocxMutation.isPending ? (
@@ -1121,7 +1319,7 @@ export function PublicMagicSubmitPage() {
                                 size="sm"
                                 variant="ghost"
                                 className="text-muted-foreground hover:text-destructive"
-                                disabled={stageDocxMutation.isPending}
+                                disabled={stageDocxMutation.isPending || isActionBusy}
                                 onClick={handleClearStagedDocx}
                               >
                                 {hasSubmitted ? (
@@ -1139,13 +1337,13 @@ export function PublicMagicSubmitPage() {
                         )}
                       </div>
 
-                      {/* Online Viewer Stage (elevates via fixed inset-0 z-50 in immersive mode without remounting) */}
+                      {/* Online Viewer Stage (elevates via fixed inset-0 z-40 in immersive mode without remounting; strictly below Radix Dialog z-50) */}
                       {hasActiveDocViewer && (
                         <div
                           className={cn(
                             isImmersive
-                              ? "fixed inset-0 z-50 w-screen h-screen bg-background flex flex-col p-2.5 sm:p-3 gap-2.5 overflow-hidden"
-                              : "flex flex-col min-h-[640px] h-[74vh]"
+                              ? "fixed inset-0 z-40 w-screen h-screen bg-background flex flex-col p-2.5 sm:p-3 gap-2.5 overflow-hidden"
+                              : "flex flex-col min-h-[480px] sm:min-h-[640px] h-[74vh]"
                           )}
                         >
                           {isImmersive && (
@@ -1293,7 +1491,14 @@ export function PublicMagicSubmitPage() {
                                     ? "已自动开启修订追踪与批注功能，修改会自动保存；完成后请点击顶部「确认完成退修并提交」"
                                     : "当前为只读模式，您可完整查看排版效果、修订痕迹与编辑批注气泡"
                                 }
-                                onDirtyChange={setAuthorDirty}
+                                onDirtyChange={(dirty) => {
+                                  authorDirtyRef.current = dirty;
+                                  setAuthorDirty(dirty);
+                                }}
+                                onDocumentSaved={() => {
+                                  void inviteQuery.refetch();
+                                }}
+                                onRetry={() => publicOnlyOfficeQuery.refetch()}
                                 onFallbackMsPreview={() => void handleAuthorSwitchViewerMode("ms")}
                               />
                             )
@@ -1357,6 +1562,7 @@ export function PublicMagicSubmitPage() {
                         type="button"
                         size="sm"
                         variant="ghost"
+                        disabled={isActionBusy}
                         className="h-7 text-xs text-muted-foreground hover:text-destructive"
                         onClick={handleClearImages}
                       >
@@ -1375,31 +1581,44 @@ export function PublicMagicSubmitPage() {
                         {submittedAttachments.map((att, idx) => {
                           const w = Number(att.width ?? 0);
                           const h = Number(att.height ?? 0);
-                          const isHighRes = Math.max(w, h) >= MIN_RECOMMENDED_EDGE_PX;
+                          const maxEdge = Math.max(w, h);
+                          const hasDims = maxEdge > 0;
+                          const isHighRes = maxEdge >= MIN_RECOMMENDED_EDGE_PX;
                           const fname = String(att.filename ?? `image-${idx + 1}`);
                           const previewUrl =
                             typeof att.preview_url === "string" ? att.preview_url : "";
+                          const attKey = `sub-att-${currentVerNum}-${idx}-${String(att.file_key ?? fname)}`;
+                          const isBroken = Boolean(brokenSubmittedKeys[attKey]);
                           return (
                             <div
-                              key={`sub-att-${idx}-${fname}`}
+                              key={attKey}
                               className="rounded-xl border border-border bg-background/60 overflow-hidden flex flex-col"
                             >
                               <div className="relative aspect-[16/10] w-full bg-muted/40 border-b border-border/70 overflow-hidden flex items-center justify-center">
-                                {previewUrl ? (
+                                {previewUrl && !isBroken ? (
                                   <img
                                     src={previewUrl}
                                     alt={fname}
                                     loading="lazy"
+                                    onError={() =>
+                                      setBrokenSubmittedKeys((prev) => ({ ...prev, [attKey]: true }))
+                                    }
                                     className="w-full h-full object-cover"
                                   />
                                 ) : (
                                   <ImageIcon className="h-6 w-6 text-muted-foreground/50" />
                                 )}
                                 <Badge
-                                  variant={isHighRes ? "success" : "destructive"}
+                                  variant={
+                                    !hasDims
+                                      ? "secondary"
+                                      : isHighRes
+                                        ? "success"
+                                        : "destructive"
+                                  }
                                   className="absolute top-2 left-2 text-xs shadow-xs"
                                 >
-                                  {isHighRes ? "达标" : "偏小"}
+                                  {!hasDims ? "尺寸未知" : isHighRes ? "达标" : "偏小"}
                                 </Badge>
                                 {previewUrl && (
                                   <a
@@ -1408,6 +1627,7 @@ export function PublicMagicSubmitPage() {
                                     rel="noopener noreferrer"
                                     className="absolute top-2 right-2 h-6 w-6 rounded-full bg-black/60 text-white hover:bg-primary flex items-center justify-center transition-colors"
                                     title="新窗口查看原图"
+                                    aria-label={`新窗口查看原图 ${fname}`}
                                   >
                                     <ExternalLink className="h-3.5 w-3.5" />
                                   </a>
@@ -1418,7 +1638,8 @@ export function PublicMagicSubmitPage() {
                                   {fname}
                                 </div>
                                 <div className="font-mono text-xs text-muted-foreground">
-                                  {w}×{h}px · {formatBytes(Number(att.file_size ?? 0))}
+                                  {hasDims ? `${w}×${h}px` : "尺寸未知"} ·{" "}
+                                  {formatBytes(Number(att.file_size ?? 0))}
                                 </div>
                               </div>
                             </div>
@@ -1429,28 +1650,32 @@ export function PublicMagicSubmitPage() {
                   )}
 
                   {/* New Images Multi-Select Drag & Drop Uploader */}
-                  {!isReadOnly && (
+                  {canUploadLocalDocx && (
                     <>
                       <input
                         ref={imageInputRef}
                         type="file"
                         multiple
-                        accept="image/*"
+                        accept={IMAGE_INPUT_ACCEPT}
                         className="hidden"
                         onChange={(e) => handleAddImages(e.target.files)}
                       />
 
                       <div
                         role="button"
-                        tabIndex={0}
-                        onClick={() => imageInputRef.current?.click()}
+                        tabIndex={isActionBusy ? -1 : 0}
+                        aria-disabled={isActionBusy}
+                        onClick={() => {
+                          if (!isActionBusy) imageInputRef.current?.click();
+                        }}
                         onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
+                          if ((e.key === "Enter" || e.key === " ") && !isActionBusy) {
                             e.preventDefault();
                             imageInputRef.current?.click();
                           }
                         }}
                         onDragOver={(e) => {
+                          if (isActionBusy) return;
                           e.preventDefault();
                           setImageDragging(true);
                         }}
@@ -1458,7 +1683,7 @@ export function PublicMagicSubmitPage() {
                         onDrop={(e) => {
                           e.preventDefault();
                           setImageDragging(false);
-                          handleAddImages(e.dataTransfer.files);
+                          if (!isActionBusy) handleAddImages(e.dataTransfer.files);
                         }}
                         className={cn(
                           "rounded-xl border-2 border-dashed text-center transition-colors cursor-pointer select-none",
@@ -1467,7 +1692,8 @@ export function PublicMagicSubmitPage() {
                             : "px-6 py-7",
                           imageDragging
                             ? "border-primary bg-primary/6"
-                            : "border-border bg-secondary/20 hover:border-primary/50 hover:bg-secondary/40"
+                            : "border-border bg-secondary/20 hover:border-primary/50 hover:bg-secondary/40",
+                          isActionBusy && "pointer-events-none opacity-80"
                         )}
                       >
                         <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 text-sm">
@@ -1519,8 +1745,9 @@ export function PublicMagicSubmitPage() {
 
                                   <button
                                     type="button"
+                                    disabled={isActionBusy}
                                     onClick={() => handleRemoveImage(img.id)}
-                                    className="absolute top-2 right-2 h-6 w-6 rounded-full bg-black/65 text-white hover:bg-destructive flex items-center justify-center transition-colors cursor-pointer"
+                                    className="absolute top-2 right-2 h-6 w-6 rounded-full bg-black/65 text-white hover:bg-destructive flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
                                     title="移除该图片"
                                     aria-label={`移除 ${img.file.name}`}
                                   >
@@ -1556,7 +1783,13 @@ export function PublicMagicSubmitPage() {
                 <div className="sticky bottom-0 z-20 border-t border-border bg-card/95 backdrop-blur-xs px-4 sm:px-6 lg:px-7 py-3">
                   <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2 flex-wrap text-xs sm:text-sm text-muted-foreground">
-                      {!hasTitle ? (
+                      {!canUploadLocalDocx ? (
+                        <span>
+                          {isExhausted
+                            ? "该约稿链接提交次数已用尽，请联系责任编辑调整额度"
+                            : "当前页面处于只读模式"}
+                        </span>
+                      ) : !hasTitle ? (
                         <span>请填写「文章标题」后提交</span>
                       ) : !hasAuthor ? (
                         <span>请填写「作者署名」后提交</span>
@@ -1571,7 +1804,7 @@ export function PublicMagicSubmitPage() {
                       )}
                     </div>
 
-                    {!isReadOnly && (
+                    {canUploadLocalDocx && (
                       <div className="flex items-center gap-2 shrink-0">
                         <Button
                           type="submit"
@@ -1604,7 +1837,14 @@ export function PublicMagicSubmitPage() {
       ) : null}
 
       {/* Author Finish-Revision Confirmation Dialog */}
-      <Dialog open={finishRevisionOpen} onOpenChange={setFinishRevisionOpen}>
+      <Dialog
+        open={finishRevisionOpen}
+        onOpenChange={(open) => {
+          if (!finishRevisionMutation.isPending) {
+            setFinishRevisionOpen(open);
+          }
+        }}
+      >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 font-editorial text-lg">
@@ -1618,10 +1858,24 @@ export function PublicMagicSubmitPage() {
             </DialogDescription>
           </DialogHeader>
 
+          {(galleryImages.length > 0 || hasUnsavedMetadataForOnlineRevision) && (
+            <div className="rounded-lg border border-amber-300/80 bg-amber-50/85 dark:border-amber-800/80 dark:bg-amber-950/35 p-3 text-xs text-amber-950 dark:text-amber-200 flex items-start gap-2 leading-relaxed">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+              <span>
+                注意：当前「在线退修提交」仅提交 OnlyOffice 文档正文与下方修改说明，不会同步
+                {galleryImages.length > 0 ? `已新选的 ${galleryImages.length} 张本地配图` : ""}
+                {galleryImages.length > 0 && hasUnsavedMetadataForOnlineRevision ? "或" : ""}
+                {hasUnsavedMetadataForOnlineRevision ? "上方修改的标题/作者基础信息" : ""}
+                ；如需附带新配图或更改基础信息，请点击「上传新版本 / 替换 .docx」整份提交。
+              </span>
+            </div>
+          )}
+
           <div className="space-y-2 py-1">
             <Label htmlFor="finish-revision-note">给编辑部的修改说明（选填）</Label>
             <Input
               id="finish-revision-note"
+              disabled={finishRevisionMutation.isPending}
               placeholder="例如：已按批注修改第三段措辞并补全参考文献出处"
               value={revisionSummaryNote}
               onChange={(e) => setRevisionSummaryNote(e.target.value)}
