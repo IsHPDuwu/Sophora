@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import math
 from typing import Any
 from uuid import UUID
 
@@ -9,34 +11,68 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.preflight import PreflightProfile, PreflightRule
 from app.services.sandbox_runner import execute_rule_in_sandbox
 
+VALID_FINDING_LEVELS = frozenset({"ERROR", "WARNING", "INFO"})
 
-async def run_profile_on_target(
+
+def _normalize_bbox(raw_bbox: Any) -> list[float] | None:
+    if not isinstance(raw_bbox, (list, tuple)) or len(raw_bbox) != 4:
+        return None
+    out: list[float] = []
+    for val in raw_bbox:
+        try:
+            fval = float(val)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(fval):
+            return None
+        out.append(fval)
+    return out
+
+
+async def resolve_rules_for_profile(
     db: AsyncSession,
     target_type: str,
-    target: dict[str, Any],
-    base_context: dict[str, Any],
     profile_id: UUID | None = None,
     slot_type: str | None = None,
-) -> tuple[list[dict[str, Any]], bool]:
-    """Execute all bound rules in a PreflightProfile (or sensible builtin defaults) via Docker sandbox."""
+) -> list[tuple[str, str, str, str, str | None, dict[str, Any]]]:
+    """Load and return plain rule execution tuples `(code, name, script_code, default_severity, severity_override, params)`.
+
+    Returns plain data tuples so callers can close DB sessions before invoking Docker sandboxes.
+    """
     rules_to_run: list[tuple[PreflightRule, str | None, dict[str, Any]]] = []
 
     if profile_id is not None:
         profile = await db.get(PreflightProfile, profile_id)
         if profile and profile.rules_binding:
-            rule_ids = [UUID(str(item["rule_id"])) for item in profile.rules_binding if item.get("rule_id")]
+            parsed_bindings: list[tuple[UUID, str | None, dict[str, Any]]] = []
+            rule_ids: list[UUID] = []
+            for item in profile.rules_binding:
+                if not isinstance(item, dict) or not item.get("rule_id"):
+                    continue
+                try:
+                    rid = UUID(str(item["rule_id"]))
+                except ValueError:
+                    continue
+                rule_ids.append(rid)
+                raw_params = item.get("params")
+                parsed_bindings.append(
+                    (rid, item.get("severity"), raw_params if isinstance(raw_params, dict) else {})
+                )
             if rule_ids:
                 db_rules = (
                     await db.execute(select(PreflightRule).where(PreflightRule.id.in_(rule_ids)))
                 ).scalars().all()
-                rule_map = {r.id: r for r in db_rules}
-                for binding in profile.rules_binding:
-                    rid = UUID(str(binding["rule_id"]))
+                # Enforce publication tenant isolation & target_type consistency
+                rule_map = {
+                    r.id: r
+                    for r in db_rules
+                    if r.target_type == target_type
+                    and (r.is_builtin or r.publication_id == profile.publication_id)
+                }
+                for rid, sev_override, params in parsed_bindings:
                     rule = rule_map.get(rid)
                     if rule:
-                        rules_to_run.append(
-                            (rule, binding.get("severity"), binding.get("params") or {})
-                        )
+                        rules_to_run.append((rule, sev_override, params))
 
     if not rules_to_run:
         # Fallback to official builtin presets matching target_type & slot_type
@@ -58,51 +94,106 @@ async def run_profile_on_target(
                     continue
             rules_to_run.append((rule, None, {}))
 
+    return [
+        (
+            rule.code,
+            rule.name,
+            rule.script_code,
+            rule.default_severity,
+            severity_override,
+            params,
+        )
+        for rule, severity_override, params in rules_to_run
+    ]
+
+
+async def execute_rules_on_target(
+    rule_specs: list[tuple[str, str, str, str, str | None, dict[str, Any]]],
+    target: dict[str, Any],
+    base_context: dict[str, Any],
+) -> tuple[list[dict[str, Any]], bool]:
+    """Run resolved preflight rule specs in isolated Docker sandboxes without holding a DB session."""
     all_findings: list[dict[str, Any]] = []
     has_error = False
 
-    for rule, severity_override, params in rules_to_run:
+    for code, name, script_code, default_severity, severity_override, params in rule_specs:
         ctx = dict(base_context)
         ctx["params"] = params
-        res = execute_rule_in_sandbox(rule.script_code, target, ctx)
+        res = await asyncio.to_thread(execute_rule_in_sandbox, script_code, target, ctx)
 
         if not res.ok:
             has_error = True
-            err_msg = "; ".join(res.ast_errors) if res.ast_errors else (res.runtime_error or "规则执行失败")
+            err_msg = (
+                "; ".join(res.ast_errors)
+                if res.ast_errors
+                else (res.runtime_error or "规则执行失败")
+            )
             all_findings.append(
                 {
-                    "rule_code": rule.code,
-                    "rule_name": rule.name,
+                    "rule_code": code,
+                    "rule_name": name,
                     "level": "ERROR",
                     "page": None,
                     "location": "沙箱引擎",
                     "bbox": None,
-                    "message": f"规则 [{rule.name}] 执行异常：{err_msg}",
+                    "message": f"规则 [{name}] 执行异常：{err_msg}",
                     "suggestion": "请检查该预检脚本代码或联系主编修复规则。",
                 }
             )
             continue
 
+        norm_override = str(severity_override).upper() if severity_override else None
+        norm_default = str(default_severity or "ERROR").upper()
+        if norm_default not in VALID_FINDING_LEVELS:
+            norm_default = "ERROR"
+
         for f in res.findings:
-            level = f.get("level") or severity_override or rule.default_severity
+            if not isinstance(f, dict):
+                continue
+            raw_level = f.get("level")
+            level = str(raw_level).upper() if raw_level else (norm_override or norm_default)
+            if level not in VALID_FINDING_LEVELS:
+                level = norm_override if norm_override in VALID_FINDING_LEVELS else norm_default
             # If profile explicitly downgraded severity to WARNING, respect downgrade
-            if severity_override == "WARNING" and level == "ERROR":
+            if norm_override == "WARNING" and level == "ERROR":
                 level = "WARNING"
             item = {
-                "rule_code": rule.code,
-                "rule_name": rule.name,
+                "rule_code": code,
+                "rule_name": name,
                 "level": level,
                 "page": f.get("page"),
-                "location": f.get("location") or "",
-                "bbox": f.get("bbox"),
-                "message": f.get("message") or "",
-                "suggestion": f.get("suggestion") or "",
+                "location": str(f.get("location") or ""),
+                "bbox": _normalize_bbox(f.get("bbox")),
+                "message": str(f.get("message") or ""),
+                "suggestion": str(f.get("suggestion") or ""),
             }
             if level == "ERROR":
                 has_error = True
             all_findings.append(item)
 
     return all_findings, (not has_error)
+
+
+async def run_profile_on_target(
+    db: AsyncSession,
+    target_type: str,
+    target: dict[str, Any],
+    base_context: dict[str, Any],
+    profile_id: UUID | None = None,
+    slot_type: str | None = None,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Execute all bound rules in a PreflightProfile (or sensible builtin defaults) via Docker sandbox."""
+    rule_specs = await resolve_rules_for_profile(
+        db=db,
+        target_type=target_type,
+        profile_id=profile_id,
+        slot_type=slot_type,
+    )
+    return await execute_rules_on_target(
+        rule_specs=rule_specs,
+        target=target,
+        base_context=base_context,
+    )
 
 
 def build_llm_prompt(target_type: str) -> str:

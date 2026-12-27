@@ -3,11 +3,18 @@ from __future__ import annotations
 import io
 import re
 import zipfile
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Iterable
 
 from lxml import etree
+
+from app.services.doc_extractor import (
+    MAX_DOCX_ENTRY_UNCOMPRESSED_BYTES,
+    MAX_DOCX_XML_ENTRY_BYTES,
+    read_zip_member_bounded,
+    validate_docx_archive,
+)
 
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -27,6 +34,22 @@ R = f"{{{R_NS}}}"
 XML_SPACE = f"{{{XML_NS}}}space"
 
 WS_RE = re.compile(r"\s+")
+INVALID_XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def _sanitize_xml_text(text: str) -> str:
+    return INVALID_XML_CTRL_RE.sub("", text or "")
+
+
+def _parse_xml_safe(xml_bytes: bytes) -> etree._Element:
+    parser = etree.XMLParser(
+        resolve_entities=False,
+        no_network=True,
+        dtd_validation=False,
+        load_dtd=False,
+        huge_tree=False,
+    )
+    return etree.fromstring(xml_bytes, parser=parser)
 
 
 @dataclass(frozen=True)
@@ -119,7 +142,7 @@ def _pick_target_paragraph(
 
 def _ensure_comments_relationship(rels_bytes: bytes | None) -> bytes:
     if rels_bytes:
-        rels_root = etree.fromstring(rels_bytes)
+        rels_root = _parse_xml_safe(rels_bytes)
     else:
         rels_root = etree.Element(f"{{{REL_NS}}}Relationships", nsmap={None: REL_NS})
 
@@ -144,7 +167,7 @@ def _ensure_comments_relationship(rels_bytes: bytes | None) -> bytes:
 
 
 def _ensure_comments_content_type(ct_bytes: bytes) -> bytes:
-    ct_root = etree.fromstring(ct_bytes)
+    ct_root = _parse_xml_safe(ct_bytes)
     for ov in ct_root.findall(f"{{{CT_NS}}}Override"):
         if (ov.get("PartName") or "").lower() == "/word/comments.xml":
             return etree.tostring(
@@ -166,6 +189,8 @@ def inject_comments_into_docx(
     if not comment_list:
         return docx_bytes
 
+    validate_docx_archive(docx_bytes)
+
     in_buf = io.BytesIO(docx_bytes)
     with zipfile.ZipFile(in_buf, "r") as zf:
         entries = zf.infolist()
@@ -173,15 +198,21 @@ def inject_comments_into_docx(
 
         if "word/document.xml" not in name_set:
             raise ValueError("无效的 .docx 文件：缺少 word/document.xml")
+        if "[Content_Types].xml" not in name_set:
+            raise ValueError("无效的 .docx 文件：缺少 [Content_Types].xml")
 
-        doc_root = etree.fromstring(zf.read("word/document.xml"))
+        doc_root = _parse_xml_safe(
+            read_zip_member_bounded(zf, "word/document.xml", MAX_DOCX_XML_ENTRY_BYTES)
+        )
         body_el = doc_root.find(f"{W}body")
         if body_el is None:
             raise ValueError("无效的 .docx 文件：缺少 w:body")
 
         # Load or create word/comments.xml
         if "word/comments.xml" in name_set:
-            comments_root = etree.fromstring(zf.read("word/comments.xml"))
+            comments_root = _parse_xml_safe(
+                read_zip_member_bounded(zf, "word/comments.xml", MAX_DOCX_XML_ENTRY_BYTES)
+            )
         else:
             comments_root = etree.Element(
                 f"{W}comments",
@@ -236,19 +267,20 @@ def inject_comments_into_docx(
             # Add <w:comment> entry into word/comments.xml
             c_el = etree.SubElement(comments_root, f"{W}comment")
             c_el.set(f"{W}id", cid)
-            c_el.set(f"{W}author", item.author_name or "编辑部")
+            clean_author = _sanitize_xml_text(item.author_name or "编辑部") or "编辑部"
+            c_el.set(f"{W}author", clean_author)
             dt = item.created_at
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=UTC)
             c_el.set(f"{W}date", dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"))
-            c_el.set(f"{W}initials", _make_initials(item.author_name))
+            c_el.set(f"{W}initials", _make_initials(clean_author))
 
             for line in _format_comment_lines(item):
                 cp = etree.SubElement(c_el, f"{W}p")
                 cr = etree.SubElement(cp, f"{W}r")
                 ct = etree.SubElement(cr, f"{W}t")
                 ct.set(XML_SPACE, "preserve")
-                ct.text = line
+                ct.text = _sanitize_xml_text(line)
 
         new_doc_bytes = etree.tostring(
             doc_root, xml_declaration=True, encoding="UTF-8", standalone=True
@@ -258,9 +290,13 @@ def inject_comments_into_docx(
         )
         rels_path = "word/_rels/document.xml.rels"
         new_rels_bytes = _ensure_comments_relationship(
-            zf.read(rels_path) if rels_path in name_set else None
+            read_zip_member_bounded(zf, rels_path, MAX_DOCX_XML_ENTRY_BYTES)
+            if rels_path in name_set
+            else None
         )
-        new_ct_bytes = _ensure_comments_content_type(zf.read("[Content_Types].xml"))
+        new_ct_bytes = _ensure_comments_content_type(
+            read_zip_member_bounded(zf, "[Content_Types].xml", MAX_DOCX_XML_ENTRY_BYTES)
+        )
 
         out_buf = io.BytesIO()
         replaced = {
@@ -278,7 +314,10 @@ def inject_comments_into_docx(
                     out_zf.writestr(fname, replaced[fname])
                     written.add(fname)
                 else:
-                    out_zf.writestr(info, zf.read(fname))
+                    out_zf.writestr(
+                        info,
+                        read_zip_member_bounded(zf, info, MAX_DOCX_ENTRY_UNCOMPRESSED_BYTES),
+                    )
                     written.add(fname)
             for fname, payload in replaced.items():
                 if fname not in written:

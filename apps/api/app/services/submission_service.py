@@ -7,6 +7,7 @@ import re
 import zipfile
 from datetime import UTC, datetime
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,8 +21,36 @@ from app.services.doc_extractor import (
 
 
 def safe_filename(name: str) -> str:
-    cleaned = re.sub(r"[^\w.\-\u4e00-\u9fff]+", "_", name.strip())
-    return cleaned[:160] or "file.bin"
+    cleaned = re.sub(r"[^\w.\-\u4e00-\u9fff]+", "_", (name or "").strip())
+    # Strip leading dots/underscores and collapse repeated dots to avoid "." / ".." / hidden paths
+    cleaned = re.sub(r"\.{2,}", ".", cleaned).lstrip("._-")
+    if not cleaned or cleaned in {".", ".."}:
+        return "file.bin"
+    if len(cleaned) > 160:
+        stem, dot, ext = cleaned.rpartition(".")
+        if dot and 0 < len(ext) <= 16:
+            cleaned = f"{stem[: 160 - len(ext) - 1]}.{ext}"
+        else:
+            cleaned = cleaned[:160]
+    return cleaned or "file.bin"
+
+
+def _bounded_submission_key(prefix: str, fname: str, max_len: int = 250) -> str:
+    avail = max(16, max_len - len(prefix))
+    if len(fname) <= avail:
+        return f"{prefix}{fname}"
+    stem, dot, ext = fname.rpartition(".")
+    if dot and 0 < len(ext) <= 16 and avail > len(ext) + 2:
+        return f"{prefix}{stem[: avail - len(ext) - 1]}.{ext}"
+    return f"{prefix}{fname[:avail]}"
+
+
+def is_valid_submission_key(submission_id: str, key: str | None) -> bool:
+    if not key or not isinstance(key, str):
+        return False
+    if ".." in key or "\\" in key or key.startswith("/"):
+        return False
+    return key.startswith(f"submissions/{submission_id}/")
 
 
 def ingest_submission_files(
@@ -41,7 +70,9 @@ def ingest_submission_files(
     if manuscript_bytes and manuscript_filename:
         sname = safe_filename(manuscript_filename)
         lower_sname = sname.lower()
-        source_file_key = f"submissions/{submission_id}/v{version_num}/{sname}"
+        source_file_key = _bounded_submission_key(
+            f"submissions/{submission_id}/v{version_num}/", sname
+        )
         if lower_sname.endswith(".docx"):
             ctype = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         elif lower_sname.endswith(".doc"):
@@ -54,9 +85,12 @@ def ingest_submission_files(
             parsed_md, embedded_images = parse_docx_bytes(manuscript_bytes)
             if not clean_markdown:
                 clean_markdown = parsed_md
-            for emb in embedded_images:
+            for idx, emb in enumerate(embedded_images, start=1):
                 img_name = safe_filename(emb["filename"])
-                img_key = f"submissions/{submission_id}/v{version_num}/embedded_{img_name}"
+                img_key = _bounded_submission_key(
+                    f"submissions/{submission_id}/v{version_num}/embedded_{idx:02d}_{uuid4().hex[:6]}_",
+                    img_name,
+                )
                 raw_img = emb.pop("raw_bytes", b"")
                 if raw_img:
                     guessed_ct = mimetypes.guess_type(img_name)[0] or "image/png"
@@ -76,11 +110,14 @@ def ingest_submission_files(
             if not clean_markdown:
                 clean_markdown = manuscript_bytes.decode("utf-8", errors="replace").strip()
 
-    for orig_name, img_bytes, content_type in image_files:
+    for idx, (orig_name, img_bytes, content_type) in enumerate(image_files, start=1):
         if not img_bytes:
             continue
         iname = safe_filename(orig_name)
-        img_key = f"submissions/{submission_id}/v{version_num}/img_{iname}"
+        img_key = _bounded_submission_key(
+            f"submissions/{submission_id}/v{version_num}/img_{idx:02d}_{uuid4().hex[:6]}_",
+            iname,
+        )
         storage.put_bytes(
             storage.bucket_drafts,
             img_key,
@@ -147,10 +184,13 @@ async def build_locked_asset_bundle(
         )
 
         # Include original manuscript file if present
-        if version.source_file_key and storage.object_exists(
-            storage.bucket_drafts, version.source_file_key
+        sub_id_str = str(submission.id)
+        if (
+            version.source_file_key
+            and is_valid_submission_key(sub_id_str, version.source_file_key)
+            and storage.object_exists(storage.bucket_drafts, version.source_file_key)
         ):
-            orig_name = version.source_file_key.rsplit("/", 1)[-1]
+            orig_name = safe_filename(version.source_file_key.rsplit("/", 1)[-1])
             raw_src = storage.get_bytes(storage.bucket_drafts, version.source_file_key)
             zf.writestr(f"source/{orig_name}", raw_src)
 
@@ -158,12 +198,18 @@ async def build_locked_asset_bundle(
         used_names: set[str] = set()
         for att in version.attachments_meta or []:
             fkey = att.get("file_key")
-            fname = safe_filename(str(att.get("filename") or "image.bin"))
-            if fname in used_names:
-                fname = f"{len(used_names)}_{fname}"
-            used_names.add(fname)
-            if fkey and storage.object_exists(storage.bucket_drafts, fkey):
-                img_bytes = storage.get_bytes(storage.bucket_drafts, fkey)
+            if not is_valid_submission_key(sub_id_str, str(fkey) if fkey else None):
+                continue
+            base_fname = safe_filename(str(att.get("filename") or "image.bin"))
+            fname = base_fname
+            suffix = 1
+            while fname in used_names:
+                stem, dot, ext = base_fname.rpartition(".")
+                fname = f"{stem}_{suffix}.{ext}" if dot else f"{base_fname}_{suffix}"
+                suffix += 1
+            if storage.object_exists(storage.bucket_drafts, str(fkey)):
+                used_names.add(fname)
+                img_bytes = storage.get_bytes(storage.bucket_drafts, str(fkey))
                 zf.writestr(f"images/{fname}", img_bytes)
 
     safe_code = safe_filename(issue_code or "POOL")

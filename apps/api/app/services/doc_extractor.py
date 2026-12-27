@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import posixpath
 import re
 import zipfile
 from typing import Any
@@ -11,6 +12,122 @@ from PIL import Image
 CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]")
 ASCII_WORD_RE = re.compile(r"[A-Za-z0-9]+")
 
+# Archive & embedded asset safety limits against ZIP bombs and ZIP slip
+MAX_DOCX_BYTES = 50 * 1024 * 1024
+MAX_DOCX_ZIP_ENTRIES = 2000
+MAX_DOCX_ENTRY_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
+MAX_DOCX_XML_ENTRY_BYTES = 32 * 1024 * 1024
+MAX_DOCX_TOTAL_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
+MAX_EMBEDDED_IMAGES = 100
+MAX_EMBEDDED_IMAGE_BYTES = 30 * 1024 * 1024
+_ZIP_READ_CHUNK_SIZE = 64 * 1024
+
+
+def _is_safe_zip_member_name(name: str) -> bool:
+    if not name or "\x00" in name or "\\" in name:
+        return False
+    if name.startswith("/"):
+        return False
+    parts = name.split("/")
+    if any(part == ".." for part in parts):
+        return False
+    normalized = posixpath.normpath(name)
+    if normalized.startswith("/") or normalized == ".." or normalized.startswith("../"):
+        return False
+    return True
+
+
+def read_zip_member_bounded(
+    zf: zipfile.ZipFile,
+    member: str | zipfile.ZipInfo,
+    max_bytes: int,
+) -> bytes:
+    """Read a single ZIP entry while strictly enforcing an uncompressed byte ceiling."""
+    chunks: list[bytes] = []
+    total = 0
+    with zf.open(member, "r") as stream:
+        while True:
+            chunk = stream.read(min(_ZIP_READ_CHUNK_SIZE, max_bytes - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError("压缩包内部文件解压体积超限，疑似异常压缩炸弹")
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def validate_docx_archive(data: bytes) -> None:
+    """Validate that `data` is a safe, well-formed .docx ZIP archive free of ZIP slip / bombs."""
+    if not data:
+        raise ValueError("上传的 .docx 文件内容为空")
+    if len(data) > MAX_DOCX_BYTES:
+        raise ValueError("单个 .docx 文稿文件不可超过 50MB")
+
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data), "r")
+    except Exception:  # noqa: BLE001
+        raise ValueError(
+            "无法解析该 .docx 文件，请确认上传的是标准 .docx 格式文档（不支持旧版 .doc 或重命名文件）"
+        ) from None
+
+    with zf:
+        entries = zf.infolist()
+        if len(entries) > MAX_DOCX_ZIP_ENTRIES:
+            raise ValueError("该 .docx 文件内部条目数量异常超限，已拒绝解析")
+
+        names: set[str] = set()
+        declared_total = 0
+        for info in entries:
+            name = info.filename
+            if not _is_safe_zip_member_name(name):
+                raise ValueError("检测到 .docx 压缩包内包含非法路径条目，已拒绝处理")
+            names.add(name)
+
+            is_xml = name.lower().endswith((".xml", ".rels"))
+            entry_limit = MAX_DOCX_XML_ENTRY_BYTES if is_xml else MAX_DOCX_ENTRY_UNCOMPRESSED_BYTES
+            if info.file_size > entry_limit:
+                raise ValueError("该 .docx 文件包含体积异常的内部条目，已拒绝解析")
+            declared_total += info.file_size
+            if declared_total > MAX_DOCX_TOTAL_UNCOMPRESSED_BYTES:
+                raise ValueError("该 .docx 文件解压总体积超过安全上限（200MB），已拒绝解析")
+
+        if "word/document.xml" not in names or "[Content_Types].xml" not in names:
+            raise ValueError(
+                "文件内容不是有效的 Word (.docx) 文档，请使用 Microsoft Word / WPS 另存为 .docx 后重试"
+            )
+
+        # Verify actual decompressed byte budget against spoofed ZIP headers
+        actual_total = 0
+        try:
+            for info in entries:
+                if info.is_dir():
+                    continue
+                is_xml = info.filename.lower().endswith((".xml", ".rels"))
+                entry_limit = (
+                    MAX_DOCX_XML_ENTRY_BYTES if is_xml else MAX_DOCX_ENTRY_UNCOMPRESSED_BYTES
+                )
+                remaining_budget = MAX_DOCX_TOTAL_UNCOMPRESSED_BYTES - actual_total
+                allowed = min(entry_limit, remaining_budget)
+                entry_read = 0
+                with zf.open(info, "r") as stream:
+                    while True:
+                        chunk = stream.read(min(_ZIP_READ_CHUNK_SIZE, allowed - entry_read + 1))
+                        if not chunk:
+                            break
+                        entry_read += len(chunk)
+                        if entry_read > allowed:
+                            raise ValueError(
+                                "该 .docx 文件实际解压体积超过安全上限，疑似压缩炸弹"
+                            )
+                actual_total += entry_read
+        except ValueError:
+            raise
+        except Exception:  # noqa: BLE001
+            raise ValueError(
+                "无法解压该 .docx 文件内容，文件可能已损坏或加密，请重新另存为标准 .docx 后重试"
+            ) from None
+
 
 def count_editorial_words(text: str) -> int:
     """Count Chinese characters plus English/numeric words."""
@@ -19,8 +136,14 @@ def count_editorial_words(text: str) -> int:
     return cjk + ascii_words
 
 
-def parse_docx_bytes(data: bytes) -> tuple[str, list[dict[str, Any]]]:
-    """Extract clean Markdown and embedded media images from a .docx file."""
+def parse_docx_bytes(
+    data: bytes,
+    *,
+    extract_images: bool = True,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Extract clean Markdown and optionally embedded media images from a validated .docx file."""
+    validate_docx_archive(data)
+
     doc = Document(io.BytesIO(data))
     md_lines: list[str] = []
     for para in doc.paragraphs:
@@ -41,17 +164,33 @@ def parse_docx_bytes(data: bytes) -> tuple[str, list[dict[str, Any]]]:
 
     # Extract embedded images from word/media/ inside the docx zip
     embedded_images: list[dict[str, Any]] = []
-    try:
-        with zipfile.ZipFile(io.BytesIO(data)) as zf:
-            for member in zf.namelist():
-                if member.startswith("word/media/") and not member.endswith("/"):
-                    raw_img = zf.read(member)
+    if extract_images:
+        try:
+            with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
+                for info in zf.infolist():
+                    member = info.filename
+                    if (
+                        info.is_dir()
+                        or not member.startswith("word/media/")
+                        or not _is_safe_zip_member_name(member)
+                    ):
+                        continue
+                    if len(embedded_images) >= MAX_EMBEDDED_IMAGES:
+                        break
+                    try:
+                        raw_img = read_zip_member_bounded(zf, info, MAX_EMBEDDED_IMAGE_BYTES)
+                    except ValueError:
+                        continue
+                    if not raw_img:
+                        continue
                     fname = member.rsplit("/", 1)[-1]
+                    if not fname:
+                        continue
                     meta = inspect_image_bytes(raw_img, fname)
                     meta["raw_bytes"] = raw_img
                     embedded_images.append(meta)
-    except Exception:  # noqa: BLE001
-        pass
+        except Exception:  # noqa: BLE001
+            pass
 
     return clean_md, embedded_images
 

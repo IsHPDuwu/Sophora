@@ -26,6 +26,10 @@ celery_app.conf.update(
     task_track_started=True,
     result_expires=86400,
     worker_prefetch_multiplier=1,
+    broker_connection_retry_on_startup=True,
+    task_soft_time_limit=600,
+    task_time_limit=660,
+    worker_max_tasks_per_child=100,
     task_queues=(
         Queue("queue_default", routing_key="queue_default"),
         Queue("queue_preflight", routing_key="queue_preflight"),

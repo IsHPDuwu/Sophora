@@ -10,16 +10,26 @@ import re
 import zipfile
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any, Literal
-from urllib.parse import quote
+from urllib.parse import SplitResult, quote, unquote, urlsplit, urlunsplit
 from uuid import UUID, uuid4
 
 import httpx
 import jwt
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    status,
+)
 from fastapi.responses import RedirectResponse, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import defer, selectinload
 
 from app.core.config import get_settings
 from app.core.database import get_db
@@ -33,7 +43,7 @@ from app.models.submissions import (
     SubmissionInvite,
     SubmissionVersion,
 )
-from app.models.users import Publication, User
+from app.models.users import Publication, PublicationMember, User
 from app.schemas.common import MessageResponse, PresignedDownloadResponse
 from app.schemas.submissions import (
     AnnotatedDocxResponse,
@@ -62,11 +72,18 @@ from app.schemas.submissions import (
     SubmissionVersionResponse,
     UnlockSubmissionRequest,
 )
-from app.services.doc_extractor import count_editorial_words, inspect_image_bytes, parse_docx_bytes
+from app.services.doc_extractor import (
+    MAX_DOCX_BYTES,
+    count_editorial_words,
+    inspect_image_bytes,
+    parse_docx_bytes,
+    validate_docx_archive,
+)
 from app.services.docx_annotator import WordCommentInput, inject_comments_into_docx
 from app.services.submission_service import (
     build_locked_asset_bundle,
     ingest_submission_files,
+    is_valid_submission_key,
     safe_filename,
 )
 from app.workers.tasks_preflight import run_submission_preflight
@@ -136,27 +153,42 @@ def _build_source_word_url(source_file_key: str | None) -> str | None:
 
 def _enrich_attachments_with_urls(
     raw_attachments: list[dict[str, Any]] | None,
+    submission_id: UUID | None = None,
 ) -> list[dict[str, Any]]:
     if not raw_attachments:
         return []
     storage = get_storage()
+    sub_id_str = str(submission_id) if submission_id is not None else None
     enriched: list[dict[str, Any]] = []
     for att in raw_attachments:
         item = dict(att)
         file_key = item.get("file_key")
         filename = str(item.get("filename") or "image")
-        if file_key:
+        key_str = str(file_key) if file_key else ""
+        key_safe = (
+            is_valid_submission_key(sub_id_str, key_str)
+            if sub_id_str
+            else (bool(key_str) and ".." not in key_str and not key_str.startswith("/"))
+        )
+        if key_safe:
             guessed_ct = mimetypes.guess_type(filename)[0]
-            inline_ct = guessed_ct if guessed_ct and guessed_ct.startswith("image/") else None
+            # Never serve SVG inline on the storage origin (prevents stored SVG XSS)
+            inline_ct = (
+                guessed_ct
+                if guessed_ct
+                and guessed_ct.startswith("image/")
+                and guessed_ct != "image/svg+xml"
+                else None
+            )
             item["preview_url"] = storage.presign_get(
                 bucket=storage.bucket_drafts,
-                key=str(file_key),
+                key=key_str,
                 expires_in=3600,
                 response_content_type=inline_ct,
             )
             item["download_url"] = storage.presign_get(
                 bucket=storage.bucket_drafts,
-                key=str(file_key),
+                key=key_str,
                 expires_in=3600,
                 download_filename=safe_filename(filename),
             )
@@ -194,7 +226,7 @@ async def _serialize_submission_detail(
             source_file_url=_build_source_word_url(v.source_file_key),
             clean_markdown=v.clean_markdown,
             word_count=v.word_count,
-            attachments_meta=_enrich_attachments_with_urls(v.attachments_meta),
+            attachments_meta=_enrich_attachments_with_urls(v.attachments_meta, sub.id),
             preflight_report=v.preflight_report,
             editor_notes=v.editor_notes,
             created_by=v.created_by,
@@ -442,7 +474,48 @@ ALLOWED_DOCX_UPLOAD_MIMES = {
     "application/zip",
     "application/x-zip-compressed",
 }
-MAX_DOCX_BYTES = 50 * 1024 * 1024
+ALLOWED_PUBLIC_IMAGE_EXTENSIONS = frozenset(
+    {
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".webp",
+        ".tif",
+        ".tiff",
+        ".bmp",
+        ".gif",
+        ".heic",
+        ".heif",
+        ".avif",
+    }
+)
+MAX_SUBMISSION_IMAGES = 50
+MAX_IMAGE_BYTES = 30 * 1024 * 1024
+MAX_TOTAL_IMAGES_BYTES = 200 * 1024 * 1024
+_UPLOAD_READ_CHUNK = 1024 * 1024
+
+
+async def _read_upload_bounded(
+    upload: UploadFile,
+    max_bytes: int,
+    label: str,
+) -> bytes:
+    """Read an UploadFile in chunks, rejecting oversized bodies before exhausting worker RAM."""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(_UPLOAD_READ_CHUNK)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            mb = max(1, max_bytes // (1024 * 1024))
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail=f"{label}体积不可超过 {mb}MB",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _validate_docx_bytes(data: bytes) -> None:
@@ -457,19 +530,11 @@ def _validate_docx_bytes(data: bytes) -> None:
             detail="单个 .docx 文稿文件不可超过 50MB",
         )
     try:
-        with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
-            names = set(zf.namelist())
-            if "word/document.xml" not in names:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="文件内容不是有效的 Word (.docx) 文档，请使用 Microsoft Word / WPS 另存为 .docx 后重试",
-                )
-    except HTTPException:
-        raise
-    except Exception:  # noqa: BLE001
+        validate_docx_archive(data)
+    except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="无法解析该 .docx 文件，请确认上传的是标准 .docx 格式文档（不支持旧版 .doc 或重命名文件）",
+            detail=str(exc),
         ) from None
 
 
@@ -490,15 +555,84 @@ def _validate_docx_upload(filename: str | None, content_type: str | None, data: 
     return safe_filename(fname)
 
 
+def _validate_public_image_meta(filename: str | None, content_type: str | None) -> str:
+    fname = (filename or "").strip()
+    ext = f".{fname.rsplit('.', 1)[-1].lower()}" if "." in fname else ""
+    norm_ct = (content_type or "").split(";", 1)[0].strip().lower()
+    if norm_ct == "image/svg+xml" or ext == ".svg":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="配图暂不支持 SVG 矢量脚本文件，请上传 PNG / JPG / TIFF 等位图原图",
+        )
+    if ext not in ALLOWED_PUBLIC_IMAGE_EXTENSIONS and not norm_ct.startswith("image/"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"不支持的配图文件格式（{fname}），请上传常见图片格式",
+        )
+    return safe_filename(fname)
+
+
+def _ensure_public_upload_allowed(existing_sub: Submission | None) -> None:
+    if not existing_sub:
+        return
+    if existing_sub.status == "text_locked":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该稿件已终审锁定定稿，无法再上传新版本",
+        )
+    if existing_sub.status == "rejected":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该稿件已退稿关闭，无法再上传新版本",
+        )
+    if existing_sub.current_version_id is not None and existing_sub.status != "revision_needed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="稿件当前处于编辑审校阶段（只读），如需修改请联系编辑部发起退修",
+        )
+
+
+def _validate_submission_form_fields(
+    title: str,
+    author_name: str,
+    subtitle: str | None,
+    author_contact: str | None,
+    editor_notes: str | None,
+) -> tuple[str, str, str | None, str | None, str | None]:
+    clean_title = (title or "").strip()
+    clean_author = (author_name or "").strip()
+    clean_subtitle = subtitle.strip() or None if subtitle is not None else None
+    clean_contact = author_contact.strip() or None if author_contact is not None else None
+    clean_notes = editor_notes.strip() or None if editor_notes is not None else None
+
+    if not clean_title:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请填写文章标题")
+    if len(clean_title) > 255:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="文章标题不可超过 255 字")
+    if not clean_author:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请填写作者署名")
+    if len(clean_author) > 128:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="作者署名不可超过 128 字")
+    if clean_subtitle and len(clean_subtitle) > 255:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="副标题不可超过 255 字")
+    if clean_contact and len(clean_contact) > 128:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="联系方式不可超过 128 字")
+    if clean_notes and len(clean_notes) > 4000:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="附言说明不可超过 4000 字")
+    return clean_title, clean_author, clean_subtitle, clean_contact, clean_notes
+
+
 async def _load_active_public_invite(
     db: AsyncSession,
     token: str,
     *,
     allow_exhausted_if_submitted: bool = False,
+    for_update: bool = False,
 ) -> SubmissionInvite:
-    invite = (
-        await db.execute(select(SubmissionInvite).where(SubmissionInvite.token == token))
-    ).scalar_one_or_none()
+    stmt = select(SubmissionInvite).where(SubmissionInvite.token == token)
+    if for_update:
+        stmt = stmt.with_for_update()
+    invite = (await db.execute(stmt)).scalar_one_or_none()
     if not invite:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="约稿链接无效或已被撤销")
     if invite.expires_at < datetime.now(UTC):
@@ -551,7 +685,9 @@ async def _build_public_invite_info(db: AsyncSession, token: str) -> PublicInvit
                 word_count=latest_ver.word_count,
                 editor_notes=latest_ver.editor_notes,
                 created_at=latest_ver.created_at,
-                attachments_meta=_enrich_attachments_with_urls(latest_ver.attachments_meta),
+                attachments_meta=_enrich_attachments_with_urls(
+                    latest_ver.attachments_meta, existing_sub.id
+                ),
             )
 
     return PublicInviteInfoResponse(
@@ -603,17 +739,13 @@ async def stage_public_docx(
     invite = await _load_active_public_invite(db, token)
     if invite.submission_id:
         existing_sub = await db.get(Submission, invite.submission_id)
-        if existing_sub and existing_sub.status == "text_locked":
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="该稿件已终审锁定定稿，无法再上传新版本",
-            )
+        _ensure_public_upload_allowed(existing_sub)
 
-    raw_bytes = await file.read()
+    raw_bytes = await _read_upload_bounded(file, MAX_DOCX_BYTES, "单个 .docx 文稿文件")
     clean_name = _validate_docx_upload(file.filename, file.content_type, raw_bytes)
 
     storage = get_storage()
-    staged_key = f"staged/{token}/{uuid4().hex}.docx"
+    staged_key = f"staged/{invite.token}/{uuid4().hex}.docx"
     storage.put_bytes(
         bucket=storage.bucket_cache,
         key=staged_key,
@@ -650,15 +782,48 @@ async def public_magic_submit(
     images: list[UploadFile] = File(default=[]),
     db: AsyncSession = Depends(get_db),
 ) -> SubmissionResponse:
-    invite = await _load_active_public_invite(db, token)
-    storage = get_storage()
+    clean_title, clean_author, clean_subtitle, clean_contact, clean_notes = (
+        _validate_submission_form_fields(title, author_name, subtitle, author_contact, editor_notes)
+    )
+    if len(images) > MAX_SUBMISSION_IMAGES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"单次最多上传 {MAX_SUBMISSION_IMAGES} 张配图",
+        )
 
-    clean_title = title.strip()
-    clean_author = author_name.strip()
-    if not clean_title:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请填写文章标题")
-    if not clean_author:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请填写作者署名")
+    # Read uploaded payloads before acquiring row locks
+    raw_manuscript_upload: bytes | None = None
+    if not (staged_file_key and staged_file_key.strip()):
+        if manuscript_file and manuscript_file.filename:
+            raw_manuscript_upload = await _read_upload_bounded(
+                manuscript_file, MAX_DOCX_BYTES, "单个 .docx 文稿文件"
+            )
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="请上传 .docx 格式的 Word 原稿后再提交（不再支持纯文本或 Markdown 提交）",
+            )
+
+    img_tuples: list[tuple[str, bytes, str]] = []
+    total_img_bytes = 0
+    for img in images:
+        if img.filename:
+            clean_img_name = _validate_public_image_meta(img.filename, img.content_type)
+            img_bytes = await _read_upload_bounded(
+                img, MAX_IMAGE_BYTES, f"配图「{clean_img_name}」"
+            )
+            total_img_bytes += len(img_bytes)
+            if total_img_bytes > MAX_TOTAL_IMAGES_BYTES:
+                raise HTTPException(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    detail="单次提交的配图总大小不可超过 200MB",
+                )
+            img_tuples.append(
+                (clean_img_name, img_bytes, img.content_type or "application/octet-stream")
+            )
+
+    invite = await _load_active_public_invite(db, token, for_update=True)
+    storage = get_storage()
 
     manuscript_bytes: bytes | None = None
     manuscript_fname: str | None = None
@@ -666,12 +831,7 @@ async def public_magic_submit(
 
     if staged_file_key and staged_file_key.strip():
         candidate_key = staged_file_key.strip()
-        expected_prefix = f"staged/{token}/"
-        if (
-            not candidate_key.startswith(expected_prefix)
-            or not candidate_key.lower().endswith(".docx")
-            or ".." in candidate_key
-        ):
+        if not re.fullmatch(rf"staged/{re.escape(invite.token)}/[0-9a-f]{{32}}\.docx", candidate_key):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="暂存原稿标识无效，请重新上传 .docx 文件",
@@ -689,8 +849,8 @@ async def public_magic_submit(
             base = safe_filename(clean_title)
             manuscript_fname = base if base.lower().endswith(".docx") else f"{base}.docx"
         verified_staged_key = candidate_key
-    elif manuscript_file and manuscript_file.filename:
-        manuscript_bytes = await manuscript_file.read()
+    elif manuscript_file and manuscript_file.filename and raw_manuscript_upload is not None:
+        manuscript_bytes = raw_manuscript_upload
         manuscript_fname = _validate_docx_upload(
             manuscript_file.filename,
             manuscript_file.content_type,
@@ -702,22 +862,15 @@ async def public_magic_submit(
             detail="请上传 .docx 格式的 Word 原稿后再提交（不再支持纯文本或 Markdown 提交）",
         )
 
-    img_tuples: list[tuple[str, bytes, str]] = []
-    for img in images:
-        if img.filename:
-            img_tuples.append(
-                (img.filename, await img.read(), img.content_type or "application/octet-stream")
-            )
-
     if invite.submission_id:
-        sub = await db.get(Submission, invite.submission_id)
+        sub = (
+            await db.execute(
+                select(Submission).where(Submission.id == invite.submission_id).with_for_update()
+            )
+        ).scalar_one_or_none()
         if not sub:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="原投稿记录已不存在")
-        if sub.status == "text_locked":
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="该稿件已终审锁定定稿，无法再上传新版本",
-            )
+        _ensure_public_upload_allowed(sub)
         max_ver = (
             await db.execute(
                 select(SubmissionVersion.version_num)
@@ -729,18 +882,18 @@ async def public_magic_submit(
         next_ver = max_ver + 1
         sub.title = clean_title
         if subtitle is not None:
-            sub.subtitle = subtitle.strip() or None
+            sub.subtitle = clean_subtitle
         sub.author_name = clean_author
         if author_contact is not None:
-            sub.author_contact = author_contact.strip() or None
+            sub.author_contact = clean_contact
         sub.status = "submitted"
     else:
         sub = Submission(
             publication_id=invite.publication_id,
             title=clean_title,
-            subtitle=(subtitle.strip() or None) if subtitle is not None else None,
+            subtitle=clean_subtitle,
             author_name=clean_author,
-            author_contact=(author_contact.strip() or None) if author_contact is not None else None,
+            author_contact=clean_contact,
             author_user_id=None,
             assigned_editor_id=invite.created_by,
             status="submitted",
@@ -766,7 +919,7 @@ async def public_magic_submit(
         clean_markdown=md_text,
         word_count=wc,
         attachments_meta=att_meta,
-        editor_notes=(editor_notes.strip() or None) if editor_notes else None,
+        editor_notes=clean_notes,
         created_by=None,
     )
     db.add(version)
@@ -810,7 +963,13 @@ async def list_submissions(
 ) -> list[SubmissionResponse]:
     stmt = (
         select(Submission)
-        .options(selectinload(Submission.versions))
+        .options(
+            selectinload(Submission.versions).options(
+                defer(SubmissionVersion.clean_markdown),
+                defer(SubmissionVersion.attachments_meta),
+                defer(SubmissionVersion.preflight_report),
+            )
+        )
         .where(Submission.publication_id == ctx.publication.id)
     )
     if status_filter:
@@ -854,12 +1013,16 @@ async def create_submission(
     ctx: PublicationContext = Depends(get_publication_context),
     db: AsyncSession = Depends(get_db),
 ) -> SubmissionDetailResponse:
+    clean_title = body.title.strip()
+    clean_author = body.author_name.strip() or "待定作者"
+    if not clean_title:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="文章标题不能为空")
     is_draft = body.status == "draft"
     sub = Submission(
         publication_id=ctx.publication.id,
-        title=body.title.strip(),
+        title=clean_title,
         subtitle=body.subtitle.strip() if body.subtitle else None,
-        author_name=body.author_name.strip() or "待定作者",
+        author_name=clean_author,
         author_contact=body.author_contact.strip() if body.author_contact else None,
         author_user_id=None if is_draft else ctx.user.id,
         assigned_editor_id=ctx.user.id if ctx.has_any_role("chief_editor", "text_editor") else None,
@@ -908,27 +1071,54 @@ async def create_submission_with_files(
     ctx: PublicationContext = Depends(get_publication_context),
     db: AsyncSession = Depends(get_db),
 ) -> SubmissionDetailResponse:
+    clean_title, clean_author, clean_subtitle, clean_contact, clean_notes = (
+        _validate_submission_form_fields(title, author_name, subtitle, author_contact, editor_notes)
+    )
+    if len(images) > MAX_SUBMISSION_IMAGES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"单次最多上传 {MAX_SUBMISSION_IMAGES} 张配图",
+        )
+
+    manuscript_bytes: bytes | None = None
+    manuscript_fname: str | None = None
+    if manuscript_file and manuscript_file.filename:
+        manuscript_bytes = await _read_upload_bounded(
+            manuscript_file, MAX_DOCX_BYTES, "文稿文件"
+        )
+        manuscript_fname = manuscript_file.filename
+        if manuscript_fname.lower().endswith(".docx"):
+            _validate_docx_bytes(manuscript_bytes)
+
+    img_tuples: list[tuple[str, bytes, str]] = []
+    total_img_bytes = 0
+    for img in images:
+        if img.filename:
+            img_bytes = await _read_upload_bounded(
+                img, MAX_IMAGE_BYTES, f"配图「{safe_filename(img.filename)}」"
+            )
+            total_img_bytes += len(img_bytes)
+            if total_img_bytes > MAX_TOTAL_IMAGES_BYTES:
+                raise HTTPException(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    detail="单次提交的配图总大小不可超过 200MB",
+                )
+            img_tuples.append(
+                (img.filename, img_bytes, img.content_type or "application/octet-stream")
+            )
+
     sub = Submission(
         publication_id=ctx.publication.id,
-        title=title,
-        subtitle=subtitle,
-        author_name=author_name,
-        author_contact=author_contact,
+        title=clean_title,
+        subtitle=clean_subtitle,
+        author_name=clean_author,
+        author_contact=clean_contact,
         author_user_id=ctx.user.id,
         assigned_editor_id=ctx.user.id if ctx.has_any_role("chief_editor", "text_editor") else None,
         status="submitted",
     )
     db.add(sub)
     await db.flush()
-
-    manuscript_bytes = await manuscript_file.read() if manuscript_file else None
-    manuscript_fname = manuscript_file.filename if manuscript_file else None
-    img_tuples: list[tuple[str, bytes, str]] = []
-    for img in images:
-        if img.filename:
-            img_tuples.append(
-                (img.filename, await img.read(), img.content_type or "application/octet-stream")
-            )
 
     src_key, md_text, wc, att_meta = ingest_submission_files(
         submission_id=str(sub.id),
@@ -946,7 +1136,7 @@ async def create_submission_with_files(
         clean_markdown=md_text,
         word_count=wc,
         attachments_meta=att_meta,
-        editor_notes=editor_notes,
+        editor_notes=clean_notes,
         created_by=ctx.user.id,
     )
     db.add(version)
@@ -988,11 +1178,50 @@ async def update_submission(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="请调用终审定稿接口 /lock 以生成《排版素材包》",
         )
+    if sub.status == "text_locked" and body.status is not None and body.status != "text_locked":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="已终审锁定稿件请先调用撤回定稿接口 /unlock 解锁",
+        )
 
-    for field in ("title", "subtitle", "author_name", "author_contact", "assigned_editor_id", "status"):
-        val = getattr(body, field)
-        if val is not None:
-            setattr(sub, field, val)
+    if body.assigned_editor_id is not None:
+        editor_user = await db.get(User, body.assigned_editor_id)
+        if not editor_user or not editor_user.is_active:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="指定的责任编辑不存在")
+        if not editor_user.is_super_admin:
+            member = (
+                await db.execute(
+                    select(PublicationMember).where(
+                        PublicationMember.publication_id == ctx.publication.id,
+                        PublicationMember.user_id == editor_user.id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if not member:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="指定的责任编辑不属于当前刊物工作空间",
+                )
+
+    if body.title is not None:
+        clean_title = body.title.strip()
+        if not clean_title:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="文章标题不能为空")
+        sub.title = clean_title
+    if body.subtitle is not None:
+        sub.subtitle = body.subtitle.strip() or None
+    if body.author_name is not None:
+        clean_author = body.author_name.strip()
+        if not clean_author:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="作者署名不能为空")
+        sub.author_name = clean_author
+    if body.author_contact is not None:
+        sub.author_contact = body.author_contact.strip() or None
+    if body.assigned_editor_id is not None:
+        sub.assigned_editor_id = body.assigned_editor_id
+    if body.status is not None:
+        sub.status = body.status
+
     await db.commit()
     return await _serialize_submission_detail(db, sub)
 
@@ -1004,7 +1233,11 @@ async def create_submission_version(
     ctx: PublicationContext = Depends(require_pub_roles("chief_editor", "text_editor")),
     db: AsyncSession = Depends(get_db),
 ) -> SubmissionDetailResponse:
-    sub = await db.get(Submission, submission_id)
+    sub = (
+        await db.execute(
+            select(Submission).where(Submission.id == submission_id).with_for_update()
+        )
+    ).scalar_one_or_none()
     if not sub or sub.publication_id != ctx.publication.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="稿件不存在")
     if sub.status == "text_locked":
@@ -1020,11 +1253,19 @@ async def create_submission_version(
     ).scalar_one_or_none()
     next_ver = (latest.version_num + 1) if latest else 1
 
-    attachments = (
-        [a.model_dump() for a in body.attachments_meta]
-        if body.attachments_meta is not None
-        else (list(latest.attachments_meta) if latest else [])
-    )
+    if body.attachments_meta is not None:
+        sub_id_str = str(sub.id)
+        attachments: list[dict[str, Any]] = []
+        for a in body.attachments_meta:
+            if not is_valid_submission_key(sub_id_str, a.file_key):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="附件对象路径无效或不属于当前稿件",
+                )
+            attachments.append(a.model_dump())
+    else:
+        attachments = list(latest.attachments_meta) if latest else []
+
     version = SubmissionVersion(
         submission_id=sub.id,
         version_num=next_ver,
@@ -1068,9 +1309,16 @@ async def upload_submission_attachment(
     if not version or version.submission_id != sub.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本不存在")
 
-    raw = await file.read()
+    raw = await _read_upload_bounded(file, MAX_IMAGE_BYTES, "附件文件")
     fname = safe_filename(file.filename or "image.jpg")
-    file_key = f"submissions/{sub.id}/v{version.version_num}/att_{fname}"
+    prefix = f"submissions/{sub.id}/v{version.version_num}/att_{uuid4().hex[:8]}_"
+    avail = max(16, 250 - len(prefix))
+    if len(fname) > avail:
+        stem, dot, ext = fname.rpartition(".")
+        key_name = f"{stem[: avail - len(ext) - 1]}.{ext}" if (dot and len(ext) <= 16) else fname[:avail]
+    else:
+        key_name = fname
+    file_key = f"{prefix}{key_name}"
     storage = get_storage()
     storage.put_bytes(
         storage.bucket_drafts, file_key, raw, file.content_type or "application/octet-stream"
@@ -1131,11 +1379,15 @@ async def add_submission_comment(
     if not version or version.submission_id != sub.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本不存在")
 
+    clean_comment = body.comment.strip()
+    if not clean_comment:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="批注内容不能为空")
+
     c = SubmissionComment(
         version_id=version.id,
         paragraph_index=body.paragraph_index,
         quote_text=body.quote_text,
-        comment=body.comment,
+        comment=clean_comment,
         author_id=ctx.user.id,
     )
     db.add(c)
@@ -1315,6 +1567,7 @@ async def download_version_attachments_zip(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="当前版本暂无配图可打包")
 
     storage = get_storage()
+    sub_id_str = str(sub.id)
     buf = io.BytesIO()
     used_names: set[str] = set()
     packed_count = 0
@@ -1322,17 +1575,20 @@ async def download_version_attachments_zip(
     with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         for att in attachments:
             fkey = att.get("file_key")
-            if not fkey or not storage.object_exists(storage.bucket_drafts, str(fkey)):
+            fkey_str = str(fkey) if fkey else ""
+            if not is_valid_submission_key(sub_id_str, fkey_str):
                 continue
-            fname = safe_filename(str(att.get("filename") or f"image_{packed_count + 1}.bin"))
-            if fname in used_names:
-                stem, dot, ext = fname.rpartition(".")
-                if dot:
-                    fname = f"{stem}_{packed_count + 1}.{ext}"
-                else:
-                    fname = f"{fname}_{packed_count + 1}"
+            if not storage.object_exists(storage.bucket_drafts, fkey_str):
+                continue
+            base_fname = safe_filename(str(att.get("filename") or f"image_{packed_count + 1}.bin"))
+            fname = base_fname
+            suffix = 1
+            while fname in used_names:
+                stem, dot, ext = base_fname.rpartition(".")
+                fname = f"{stem}_{suffix}.{ext}" if dot else f"{base_fname}_{suffix}"
+                suffix += 1
             used_names.add(fname)
-            zf.writestr(fname, storage.get_bytes(storage.bucket_drafts, str(fkey)))
+            zf.writestr(fname, storage.get_bytes(storage.bucket_drafts, fkey_str))
             packed_count += 1
 
     if packed_count == 0:
@@ -1387,8 +1643,13 @@ async def get_annotated_docx(
         )
 
     storage = get_storage()
-    if not storage.object_exists(storage.bucket_drafts, version.source_file_key):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="原始 .docx 文件不存在")
+    try:
+        head = storage.head_object(storage.bucket_drafts, version.source_file_key)
+    except Exception:  # noqa: BLE001
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="原始 .docx 文件不存在"
+        ) from None
+    source_etag = str(head.get("ETag") or "")
 
     comments = list(version.comments or [])
     author_ids = {c.author_id for c in comments}
@@ -1397,6 +1658,7 @@ async def get_annotated_docx(
     fingerprint_payload = {
         "version_id": str(version.id),
         "source_key": version.source_file_key,
+        "source_etag": source_etag,
         "comments": [
             {
                 "id": str(c.id),
@@ -1503,29 +1765,125 @@ def _build_onlyoffice_history_artifact_url(
     )
 
 
+def _origin_tuple(parts: SplitResult) -> tuple[str, str, int]:
+    scheme = (parts.scheme or "").lower()
+    host = (parts.hostname or "").lower()
+    port = parts.port or (443 if scheme == "https" else 80)
+    return scheme, host, port
+
+
+def _resolve_trusted_onlyoffice_urls(raw_url: str, settings: Any) -> list[str]:
+    """Validate callback asset URL strictly against configured OnlyOffice origins (SSRF guard)."""
+    candidate = (raw_url or "").strip()
+    if not candidate or "\\" in candidate or "\x00" in candidate:
+        return []
+    try:
+        parsed = urlsplit(candidate)
+        parsed_origin = _origin_tuple(parsed)
+    except ValueError:
+        return []
+
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        return []
+    if parsed.username is not None or parsed.password is not None:
+        return []
+
+    decoded_path = unquote(parsed.path or "")
+    if "\\" in decoded_path or "\x00" in decoded_path:
+        return []
+    if any(seg == ".." for seg in decoded_path.split("/")):
+        return []
+
+    pub = urlsplit(settings.onlyoffice_public_url.rstrip("/"))
+    internal = urlsplit(settings.onlyoffice_internal_url.rstrip("/"))
+
+    # 1. Public OnlyOffice URL -> prefer rewritten internal loopback first to avoid hairpinning
+    if pub.hostname and parsed_origin == _origin_tuple(pub):
+        pub_path = pub.path.rstrip("/")
+        if pub_path:
+            if not parsed.path.startswith(pub_path + "/"):
+                return []
+            rel_path = parsed.path[len(pub_path) :]
+        else:
+            if not parsed.path.startswith("/"):
+                return []
+            rel_path = parsed.path
+
+        urls: list[str] = []
+        if internal.hostname:
+            int_path = internal.path.rstrip("/")
+            urls.append(
+                urlunsplit(
+                    (internal.scheme, internal.netloc, f"{int_path}{rel_path}", parsed.query, "")
+                )
+            )
+        urls.append(urlunsplit((parsed.scheme, parsed.netloc, parsed.path, parsed.query, "")))
+        return urls
+
+    # 2. Internal OnlyOffice URL directly
+    if internal.hostname and parsed_origin == _origin_tuple(internal):
+        int_path = internal.path.rstrip("/")
+        if int_path:
+            if not parsed.path.startswith(int_path + "/"):
+                return []
+        elif not parsed.path.startswith("/"):
+            return []
+        return [urlunsplit((parsed.scheme, parsed.netloc, parsed.path, parsed.query, ""))]
+
+    return []
+
+
 async def _download_onlyoffice_asset(
     client: httpx.AsyncClient,
     raw_url: str,
     settings: Any,
+    *,
+    max_bytes: int = MAX_DOCX_BYTES,
 ) -> bytes | None:
-    if not raw_url:
+    candidate_urls = _resolve_trusted_onlyoffice_urls(raw_url, settings)
+    if not candidate_urls:
+        logger.warning("Rejected untrusted OnlyOffice callback asset URL: %s", raw_url[:200])
         return None
-    pub_prefix = settings.onlyoffice_public_url.rstrip("/")
-    int_prefix = settings.onlyoffice_internal_url.rstrip("/")
-    candidate_urls: list[str] = []
-    if raw_url.startswith(pub_prefix):
-        candidate_urls.append(int_prefix + raw_url[len(pub_prefix):])
-    else:
-        rewritten = re.sub(r"^https?://[^/]+/onlyoffice/", int_prefix + "/", raw_url, count=1)
-        if rewritten != raw_url:
-            candidate_urls.append(rewritten)
-    candidate_urls.append(raw_url)
 
     for candidate in candidate_urls:
         try:
-            resp = await client.get(candidate)
-            if resp.status_code == 200 and resp.content:
-                return resp.content
+            async with client.stream("GET", candidate) as resp:
+                if resp.status_code != 200:
+                    logger.warning(
+                        "OnlyOffice asset fetch returned HTTP %s from %s",
+                        resp.status_code,
+                        candidate,
+                    )
+                    continue
+                content_len = resp.headers.get("content-length")
+                if content_len and content_len.isdigit() and int(content_len) > max_bytes:
+                    logger.warning(
+                        "Rejected oversized OnlyOffice asset (%s bytes > %s) from %s",
+                        content_len,
+                        max_bytes,
+                        candidate,
+                    )
+                    return None
+                chunks: list[bytes] = []
+                total = 0
+                oversized = False
+                async for chunk in resp.aiter_bytes():
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if total > max_bytes:
+                        logger.warning(
+                            "Aborted oversized OnlyOffice asset download (> %s bytes) from %s",
+                            max_bytes,
+                            candidate,
+                        )
+                        oversized = True
+                        break
+                    chunks.append(chunk)
+                if oversized:
+                    return None
+                if chunks:
+                    return b"".join(chunks)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Failed fetching OnlyOffice asset from %s: %s", candidate, exc)
     return None
@@ -1672,6 +2030,48 @@ async def _build_onlyoffice_config_response(
     )
 
 
+async def _collect_onlyoffice_candidate_keys(
+    db: AsyncSession,
+    version: SubmissionVersion,
+    latest_doc_key: str,
+    raw_etag: str,
+) -> list[str]:
+    """Collect ordered unique candidate document keys that may hold an active OnlyOffice session.
+
+    When a user presses Ctrl+S (`status=6` ForceSave), OnlyOffice keeps the live editing session
+    open under the original opening key while our history table records a newer revision key.
+    Trying the latest key first, then its `previous_rev` ancestor and recent history keys ensures
+    subsequent ForceSave / Finish-Revision calls always flush the live session without data loss.
+    """
+    rows = (
+        await db.execute(
+            select(OnlyOfficeHistory)
+            .where(OnlyOfficeHistory.version_id == version.id)
+            .order_by(OnlyOfficeHistory.rev.desc())
+            .limit(8)
+        )
+    ).scalars().all()
+
+    ordered: list[str] = []
+
+    def _add(k: str | None) -> None:
+        if k and k not in ordered:
+            ordered.append(k)
+
+    _add(latest_doc_key)
+    if rows:
+        by_rev = {r.rev: r for r in rows}
+        prev_rev = rows[0].previous_rev
+        if prev_rev is not None and prev_rev in by_rev:
+            _add(by_rev[prev_rev].document_key)
+        for r in rows:
+            _add(r.document_key)
+            if len(ordered) >= 6:
+                break
+    _add(f"{version.id.hex[:12]}_{raw_etag}")
+    return ordered[:6]
+
+
 async def _force_save_onlyoffice_version(
     db: AsyncSession,
     version: SubmissionVersion,
@@ -1679,24 +2079,36 @@ async def _force_save_onlyoffice_version(
     wait_timeout_sec: float = 8.0,
 ) -> OnlyOfficeForceSaveResponse:
     _, document_key, prev_etag, prev_rev = await _resolve_onlyoffice_doc_state(db, version)
+    candidate_keys = await _collect_onlyoffice_candidate_keys(db, version, document_key, prev_etag)
     settings = get_settings()
-
-    cmd_payload: dict[str, Any] = {"c": "forcesave", "key": document_key}
-    body_token = jwt.encode(cmd_payload, settings.onlyoffice_jwt_secret, algorithm="HS256")
-    header_token = jwt.encode(
-        {"payload": cmd_payload}, settings.onlyoffice_jwt_secret, algorithm="HS256"
-    )
     cmd_url = f"{settings.onlyoffice_internal_url.rstrip('/')}/coauthoring/CommandService.ashx"
 
+    error_code = 1
+    active_key = document_key
+    last_data: dict[str, Any] = {}
+
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.post(
-                cmd_url,
-                json={**cmd_payload, "token": body_token},
-                headers={"Authorization": f"Bearer {header_token}"},
-            )
-            resp.raise_for_status()
-            data = resp.json()
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
+            for cand_key in candidate_keys:
+                cmd_payload: dict[str, Any] = {"c": "forcesave", "key": cand_key}
+                body_token = jwt.encode(
+                    cmd_payload, settings.onlyoffice_jwt_secret, algorithm="HS256"
+                )
+                header_token = jwt.encode(
+                    {"payload": cmd_payload}, settings.onlyoffice_jwt_secret, algorithm="HS256"
+                )
+                resp = await client.post(
+                    cmd_url,
+                    json={**cmd_payload, "token": body_token},
+                    headers={"Authorization": f"Bearer {header_token}"},
+                )
+                resp.raise_for_status()
+                last_data = resp.json()
+                error_code = int(last_data.get("error", -1))
+                active_key = cand_key
+                # error == 1 means no active session for this key; probe ancestor/recent keys
+                if error_code != 1:
+                    break
     except Exception as exc:  # noqa: BLE001
         logger.warning("OnlyOffice CommandService forcesave request failed: %s", exc)
         return OnlyOfficeForceSaveResponse(
@@ -1706,7 +2118,6 @@ async def _force_save_onlyoffice_version(
             message=f"请求 OnlyOffice 强制保存失败：{exc}",
         )
 
-    error_code = int(data.get("error", -1))
     if error_code == 4:
         return OnlyOfficeForceSaveResponse(
             ok=True,
@@ -1723,7 +2134,10 @@ async def _force_save_onlyoffice_version(
         )
     if error_code != 0:
         logger.warning(
-            "OnlyOffice forcesave returned error=%s for key=%s: %s", error_code, document_key, data
+            "OnlyOffice forcesave returned error=%s for key=%s: %s",
+            error_code,
+            active_key,
+            last_data,
         )
         return OnlyOfficeForceSaveResponse(
             ok=False,
@@ -1734,6 +2148,9 @@ async def _force_save_onlyoffice_version(
 
     # error_code == 0: OnlyOffice accepted forcesave and invokes onlyoffice-callback asynchronously.
     # Poll briefly until the callback finishes writing the new snapshot/ETag to MinIO & PostgreSQL.
+    # Capture plain attributes before db.expire_all() to avoid async MissingGreenlet lazy-loads.
+    ver_id = version.id
+    source_key = version.source_file_key or ""
     storage = get_storage()
     synced = False
     deadline = asyncio.get_running_loop().time() + wait_timeout_sec
@@ -1743,7 +2160,7 @@ async def _force_save_onlyoffice_version(
         cur_rev = (
             await db.execute(
                 select(OnlyOfficeHistory.rev)
-                .where(OnlyOfficeHistory.version_id == version.id)
+                .where(OnlyOfficeHistory.version_id == ver_id)
                 .order_by(OnlyOfficeHistory.rev.desc())
                 .limit(1)
             )
@@ -1751,14 +2168,15 @@ async def _force_save_onlyoffice_version(
         if cur_rev > prev_rev:
             synced = True
             break
-        try:
-            head = storage.head_object(storage.bucket_drafts, version.source_file_key or "")
-            cur_etag = re.sub(r"[^A-Za-z0-9]", "", str(head.get("ETag") or ""))[:16]
-            if cur_etag and cur_etag != prev_etag:
-                synced = True
-                break
-        except Exception:  # noqa: BLE001
-            pass
+        if source_key:
+            try:
+                head = storage.head_object(storage.bucket_drafts, source_key)
+                cur_etag = re.sub(r"[^A-Za-z0-9]", "", str(head.get("ETag") or ""))[:16]
+                if cur_etag and cur_etag != prev_etag:
+                    synced = True
+                    break
+            except Exception:  # noqa: BLE001
+                pass
 
     return OnlyOfficeForceSaveResponse(
         ok=True,
@@ -1788,12 +2206,15 @@ async def get_onlyoffice_config(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本不存在")
 
     can_edit = sub.status != "text_locked" and ctx.has_any_role("chief_editor", "text_editor")
+    allow_comment = sub.status != "text_locked" and ctx.has_any_role(
+        "chief_editor", "text_editor", "proofreader"
+    )
     return await _build_onlyoffice_config_response(
         db,
         sub,
         version,
         can_edit=can_edit,
-        allow_comment=True,
+        allow_comment=allow_comment,
         user_id=str(ctx.user.id),
         user_name=ctx.user.display_name or ctx.user.username,
         theme=theme,
@@ -1818,6 +2239,14 @@ async def forcesave_onlyoffice_document(
     if not version or version.submission_id != sub.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版本不存在")
 
+    if sub.status == "text_locked" or not ctx.has_any_role("chief_editor", "text_editor"):
+        return OnlyOfficeForceSaveResponse(
+            ok=True,
+            error_code=4,
+            synced=True,
+            message="当前文档处于只读或已锁定状态，无需强制保存",
+        )
+
     return await _force_save_onlyoffice_version(db, version)
 
 
@@ -1831,7 +2260,12 @@ async def stream_onlyoffice_source_file(
 ) -> StreamingResponse:
     settings = get_settings()
     try:
-        sig_payload = jwt.decode(sig, settings.onlyoffice_jwt_secret, algorithms=["HS256"])
+        sig_payload = jwt.decode(
+            sig,
+            settings.onlyoffice_jwt_secret,
+            algorithms=["HS256"],
+            options={"require": ["exp"]},
+        )
     except jwt.PyJWTError:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid or expired file signature") from None
 
@@ -1897,8 +2331,12 @@ async def onlyoffice_save_callback(
         body: dict[str, Any] = await request.json()
     except Exception:  # noqa: BLE001
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON callback") from None
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON callback")
 
-    # Verify OnlyOffice JWT from Authorization header or request body
+    # Verify OnlyOffice JWT from Authorization header or request body.
+    # SECURITY: Never fall back to unsigned `body` fields — all callback claims MUST come
+    # exclusively from the cryptographically verified JWT payload!
     auth_header = request.headers.get("Authorization") or ""
     raw_token = ""
     if auth_header.lower().startswith("bearer "):
@@ -1915,12 +2353,37 @@ async def onlyoffice_save_callback(
         logger.warning("Invalid OnlyOffice callback JWT: %s", exc)
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid OnlyOffice JWT") from None
 
+    if not isinstance(decoded, dict):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid OnlyOffice JWT payload")
+
     payload = decoded.get("payload") if isinstance(decoded.get("payload"), dict) else decoded
-    cb_status = int(payload.get("status", body.get("status", 0)))
+
+    # Reject replayed non-callback JWTs (editor config token, file_sig, history artifact sig)
+    if "purpose" in payload or "documentType" in payload:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid OnlyOffice callback token scope")
+
+    raw_status = payload.get("status")
+    if isinstance(raw_status, bool) or not isinstance(raw_status, int):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Missing status in signed OnlyOffice JWT")
+    cb_status = raw_status
+
+    callback_key = str(payload.get("key") or "").strip()
+    if callback_key and not callback_key.startswith(f"{version_id.hex[:12]}_"):
+        logger.warning(
+            "Rejected OnlyOffice callback with mismatched key=%s for ver=%s",
+            callback_key[:64],
+            version_id,
+        )
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Callback document key mismatch")
 
     # status 2 = document ready for saving (MustSave), status 6 = ForceSave (Ctrl+S)
     if cb_status in (2, 6):
-        file_url = str(payload.get("url") or body.get("url") or "").strip()
+        if not callback_key:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Missing document key in signed OnlyOffice JWT",
+            )
+        file_url = str(payload.get("url") or "").strip()
         if not file_url:
             return {"error": 0}
 
@@ -1935,27 +2398,31 @@ async def onlyoffice_save_callback(
         if not version.source_file_key or not version.source_file_key.lower().endswith(".docx"):
             return {"error": 0}
 
-        callback_key = str(payload.get("key") or body.get("key") or "").strip()
-        changes_url = str(payload.get("changesurl") or body.get("changesurl") or "").strip()
-        raw_history = payload.get("history") or body.get("history")
+        changes_url = str(payload.get("changesurl") or "").strip()
+        raw_history = payload.get("history")
         server_version: str | None = None
         changes_list: list[dict[str, Any]] | None = None
         if isinstance(raw_history, dict):
             sv = str(raw_history.get("serverVersion") or "").strip()
-            server_version = sv or None
+            server_version = sv[:64] if sv else None
             if isinstance(raw_history.get("changes"), list):
                 changes_list = raw_history["changes"]
 
-        async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
-            new_docx_bytes = await _download_onlyoffice_asset(client, file_url, settings)
+        # Download outside DB row lock; follow_redirects=False + origin allowlist prevents SSRF
+        async with httpx.AsyncClient(timeout=60.0, follow_redirects=False) as client:
+            new_docx_bytes = await _download_onlyoffice_asset(
+                client, file_url, settings, max_bytes=MAX_DOCX_BYTES
+            )
             changes_zip_bytes = (
-                await _download_onlyoffice_asset(client, changes_url, settings)
+                await _download_onlyoffice_asset(
+                    client, changes_url, settings, max_bytes=MAX_DOCX_BYTES
+                )
                 if changes_url
                 else None
             )
 
         if not new_docx_bytes:
-            logger.error("Could not download saved .docx from OnlyOffice callback url=%s", file_url)
+            logger.error("Could not download saved .docx from OnlyOffice callback url=%s", file_url[:200])
             return {"error": 1}
 
         try:
@@ -1964,14 +2431,53 @@ async def onlyoffice_save_callback(
             logger.error("Invalid .docx bytes from OnlyOffice callback: %s", exc.detail)
             return {"error": 1}
 
+        if changes_zip_bytes is not None and not zipfile.is_zipfile(io.BytesIO(changes_zip_bytes)):
+            logger.warning("Discarding invalid non-ZIP changes.zip payload for ver=%s", version_id)
+            changes_zip_bytes = None
+
+        # Pre-parse clean markdown outside row lock (skip image extraction for speed/memory)
+        parsed_md: str | None = None
+        parsed_wc: int | None = None
+        try:
+            parsed_md, _ = parse_docx_bytes(new_docx_bytes, extract_images=False)
+            parsed_wc = count_editorial_words(parsed_md)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed re-extracting markdown after OnlyOffice save: %s", exc)
+
+        # Acquire row-level lock on SubmissionVersion to serialize concurrent saves & rev numbering
+        locked_ver = (
+            await db.execute(
+                select(SubmissionVersion)
+                .where(
+                    SubmissionVersion.id == version_id,
+                    SubmissionVersion.submission_id == submission_id,
+                )
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+        locked_sub = (
+            await db.execute(
+                select(Submission)
+                .where(Submission.id == submission_id)
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+        if not locked_sub or not locked_ver or not locked_ver.source_file_key:
+            return {"error": 0}
+        if locked_sub.status == "text_locked":
+            logger.info("Ignoring OnlyOffice callback after lock check for sub=%s", submission_id)
+            return {"error": 0}
+
         storage = get_storage()
 
         # Persist OnlyOffice native Version History snapshots & changes.zip
         existing_histories = (
             await db.execute(
                 select(OnlyOfficeHistory)
-                .where(OnlyOfficeHistory.version_id == version.id)
+                .where(OnlyOfficeHistory.version_id == locked_ver.id)
                 .order_by(OnlyOfficeHistory.rev.asc())
+                .execution_options(populate_existing=True)
             )
         ).scalars().all()
         history_rows = list(existing_histories)
@@ -1979,40 +2485,42 @@ async def onlyoffice_save_callback(
         if not history_rows:
             # Capture pre-edit original .docx as rev=1 baseline before overwriting source_file_key
             try:
-                orig_bytes = storage.get_bytes(storage.bucket_drafts, version.source_file_key)
+                orig_bytes = storage.get_bytes(storage.bucket_drafts, locked_ver.source_file_key)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Failed reading baseline .docx before first save: %s", exc)
                 orig_bytes = None
 
             if orig_bytes:
-                base_docx_key = f"submissions/{sub.id}/versions/{version.id}/history/1/snapshot.docx"
+                base_docx_key = (
+                    f"submissions/{locked_sub.id}/versions/{locked_ver.id}/history/1/snapshot.docx"
+                )
                 storage.put_bytes(
                     bucket=storage.bucket_drafts,
                     key=base_docx_key,
                     data=orig_bytes,
                     content_type=DOCX_CONTENT_TYPE,
                 )
-                base_author_id = f"author_{sub.id.hex[:8]}"
-                base_author_name = sub.author_name or "原作者"
-                if version.created_by:
-                    creator = await db.get(User, version.created_by)
+                base_author_id = f"author_{locked_sub.id.hex[:8]}"
+                base_author_name = locked_sub.author_name or "原作者"
+                if locked_ver.created_by:
+                    creator = await db.get(User, locked_ver.created_by)
                     if creator:
                         base_author_id = str(creator.id)
                         base_author_name = creator.display_name or creator.username
                 orig_md5 = hashlib.md5(orig_bytes).hexdigest()[:16]
-                base_doc_key = callback_key or f"{version.id.hex[:12]}_{orig_md5}"
+                base_doc_key = (callback_key or f"{locked_ver.id.hex[:12]}_{orig_md5}")[:128]
                 base_row = OnlyOfficeHistory(
-                    version_id=version.id,
+                    version_id=locked_ver.id,
                     rev=1,
                     previous_rev=None,
                     document_key=base_doc_key,
-                    author_id=base_author_id,
-                    author_name=base_author_name,
+                    author_id=base_author_id[:128],
+                    author_name=base_author_name[:128],
                     server_version=None,
                     changes_json=None,
                     docx_key=base_docx_key,
                     changes_zip_key=None,
-                    created_at=version.created_at or datetime.now(UTC),
+                    created_at=locked_ver.created_at or datetime.now(UTC),
                 )
                 db.add(base_row)
                 history_rows.append(base_row)
@@ -2026,7 +2534,7 @@ async def onlyoffice_save_callback(
             )
             previous_rev = matched if matched is not None else history_rows[-1].rev
 
-        # Resolve save author from history.changes[-1].user or callback users[0]
+        # Resolve save author from signed payload's history.changes[-1].user or users[0]
         save_author_id = "editor"
         save_author_name = "编辑部"
         if changes_list:
@@ -2036,7 +2544,7 @@ async def onlyoffice_save_callback(
                 save_author_id = str(u_obj.get("id") or save_author_id)
                 save_author_name = str(u_obj.get("name") or save_author_name)
         else:
-            cb_users = payload.get("users") or body.get("users")
+            cb_users = payload.get("users")
             if isinstance(cb_users, list) and cb_users:
                 uid_str = str(cb_users[0])
                 save_author_id = uid_str
@@ -2047,7 +2555,9 @@ async def onlyoffice_save_callback(
                 except Exception:  # noqa: BLE001
                     pass
 
-        snap_docx_key = f"submissions/{sub.id}/versions/{version.id}/history/{next_rev}/snapshot.docx"
+        snap_docx_key = (
+            f"submissions/{locked_sub.id}/versions/{locked_ver.id}/history/{next_rev}/snapshot.docx"
+        )
         storage.put_bytes(
             bucket=storage.bucket_drafts,
             key=snap_docx_key,
@@ -2057,7 +2567,9 @@ async def onlyoffice_save_callback(
 
         snap_changes_key: str | None = None
         if changes_zip_bytes:
-            snap_changes_key = f"submissions/{sub.id}/versions/{version.id}/history/{next_rev}/changes.zip"
+            snap_changes_key = (
+                f"submissions/{locked_sub.id}/versions/{locked_ver.id}/history/{next_rev}/changes.zip"
+            )
             storage.put_bytes(
                 bucket=storage.bucket_drafts,
                 key=snap_changes_key,
@@ -2066,15 +2578,15 @@ async def onlyoffice_save_callback(
             )
 
         new_md5 = hashlib.md5(new_docx_bytes).hexdigest()[:12]
-        new_doc_key = f"{version.id.hex[:12]}_r{next_rev}_{new_md5}"
+        new_doc_key = f"{locked_ver.id.hex[:12]}_r{next_rev}_{new_md5}"
         db.add(
             OnlyOfficeHistory(
-                version_id=version.id,
+                version_id=locked_ver.id,
                 rev=next_rev,
                 previous_rev=previous_rev,
                 document_key=new_doc_key,
-                author_id=save_author_id,
-                author_name=save_author_name,
+                author_id=save_author_id[:128],
+                author_name=save_author_name[:128],
                 server_version=server_version,
                 changes_json=changes_list,
                 docx_key=snap_docx_key,
@@ -2085,28 +2597,24 @@ async def onlyoffice_save_callback(
 
         storage.put_bytes(
             bucket=storage.bucket_drafts,
-            key=version.source_file_key,
+            key=locked_ver.source_file_key,
             data=new_docx_bytes,
             content_type=DOCX_CONTENT_TYPE,
         )
 
-        # Re-extract clean_markdown & word_count so locked asset bundles stay 100% in sync with Word
-        try:
-            parsed_md, _ = parse_docx_bytes(new_docx_bytes)
-            version.clean_markdown = parsed_md
-            version.word_count = count_editorial_words(parsed_md)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Failed re-extracting markdown after OnlyOffice save: %s", exc)
+        if parsed_md is not None and parsed_wc is not None:
+            locked_ver.clean_markdown = parsed_md
+            locked_ver.word_count = parsed_wc
 
         await db.commit()
         logger.info(
             "OnlyOffice saved sub=%s v%s rev=%s (status=%s, changes=%s, words=%s, bytes=%s)",
-            sub.id,
-            version.version_num,
+            locked_sub.id,
+            locked_ver.version_num,
             next_rev,
             cb_status,
             bool(snap_changes_key),
-            version.word_count,
+            locked_ver.word_count,
             len(new_docx_bytes),
         )
 
@@ -2305,17 +2813,25 @@ async def stream_onlyoffice_history_artifact(
 ) -> StreamingResponse:
     settings = get_settings()
     try:
-        sig_payload = jwt.decode(sig, settings.onlyoffice_jwt_secret, algorithms=["HS256"])
+        sig_payload = jwt.decode(
+            sig,
+            settings.onlyoffice_jwt_secret,
+            algorithms=["HS256"],
+            options={"require": ["exp"]},
+        )
     except jwt.PyJWTError:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="Invalid or expired artifact signature"
         ) from None
 
+    sig_rev = sig_payload.get("rev")
     if (
         sig_payload.get("purpose") != "onlyoffice_history_artifact"
         or sig_payload.get("sub_id") != str(submission_id)
         or sig_payload.get("ver_id") != str(version_id)
-        or int(sig_payload.get("rev", -1)) != rev
+        or isinstance(sig_rev, bool)
+        or not isinstance(sig_rev, int)
+        or sig_rev != rev
         or sig_payload.get("kind") != kind
     ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Artifact signature scope mismatch")
@@ -2447,7 +2963,12 @@ async def public_forcesave_onlyoffice_document(
     token: str,
     db: AsyncSession = Depends(get_db),
 ) -> OnlyOfficeForceSaveResponse:
-    _, _, latest_ver = await _load_public_onlyoffice_target(db, token)
+    _, sub, latest_ver = await _load_public_onlyoffice_target(db, token)
+    if sub.status != "revision_needed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="当前稿件处于只读状态，无法执行在线保存",
+        )
     return await _force_save_onlyoffice_version(db, latest_ver)
 
 
@@ -2466,26 +2987,54 @@ async def public_finish_revision(
             status_code=status.HTTP_409_CONFLICT,
             detail="当前稿件未处于退修状态，无需重复提交退修",
         )
-
-    sub_id = sub.id
-    curr_ver_id = curr_ver.id
-
-    # 1. Force OnlyOffice to flush any unsaved in-memory edits to MinIO via onlyoffice-callback
-    fs_res = await _force_save_onlyoffice_version(db, curr_ver, wait_timeout_sec=8.0)
-    if not fs_res.ok:
+    if not curr_ver.source_file_key or not curr_ver.source_file_key.lower().endswith(".docx"):
         raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"同步在线编辑内容失败，请先在文档中按 Ctrl+S 保存后重试（{fs_res.message}）",
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="当前版本不是 .docx 原稿，无法在线完成退修提交",
         )
 
-    # 2. Reload latest persisted .docx bytes from MinIO after forcesave callback
+    sub_id = sub.id
+
+    # 1. Force OnlyOffice to flush any unsaved in-memory edits to MinIO via onlyoffice-callback
+    #    (run BEFORE taking row locks so onlyoffice-callback can commit cleanly)
+    fs_res = await _force_save_onlyoffice_version(db, curr_ver, wait_timeout_sec=12.0)
+    if not fs_res.ok or not fs_res.synced:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"同步在线编辑内容失败或超时，请先在文档中按 Ctrl+S 保存后重试（{fs_res.message}）",
+        )
+
+    # 2. Acquire row locks & re-check state to serialize double-clicks / concurrent submissions
     db.expire_all()
-    sub = await db.get(Submission, sub_id)
-    curr_ver = await db.get(SubmissionVersion, curr_ver_id)
-    invite = (
-        await db.execute(select(SubmissionInvite).where(SubmissionInvite.token == token))
-    ).scalar_one()
-    if not sub or not curr_ver or not curr_ver.source_file_key:
+    invite = await _load_active_public_invite(
+        db, token, allow_exhausted_if_submitted=True, for_update=True
+    )
+    sub = (
+        await db.execute(
+            select(Submission)
+            .where(Submission.id == sub_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if not sub:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="关联稿件不存在")
+    if sub.status != "revision_needed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="当前稿件已完成退修提交，无需重复操作",
+        )
+
+    curr_ver = (
+        await db.execute(
+            select(SubmissionVersion)
+            .where(SubmissionVersion.submission_id == sub.id)
+            .order_by(SubmissionVersion.version_num.desc())
+            .limit(1)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if not curr_ver or not curr_ver.source_file_key:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="稿件原稿不存在")
 
     storage = get_storage()
@@ -2494,10 +3043,14 @@ async def public_finish_revision(
 
     # 3. Freeze current saved .docx as a brand-new SubmissionVersion (v{n+1})
     next_ver_num = curr_ver.version_num + 1
-    orig_fname = curr_ver.source_file_key.rsplit("/", 1)[-1]
+    orig_fname = safe_filename(curr_ver.source_file_key.rsplit("/", 1)[-1])
     if not orig_fname.lower().endswith(".docx"):
         orig_fname = f"{safe_filename(sub.title)}.docx"
-    new_source_key = f"submissions/{sub.id}/v{next_ver_num}/{orig_fname}"
+    prefix = f"submissions/{sub.id}/v{next_ver_num}/"
+    avail = max(16, 250 - len(prefix))
+    if len(orig_fname) > avail:
+        orig_fname = f"{orig_fname[: avail - 5]}.docx"
+    new_source_key = f"{prefix}{orig_fname}"
     storage.put_bytes(
         bucket=storage.bucket_drafts,
         key=new_source_key,
@@ -2505,7 +3058,7 @@ async def public_finish_revision(
         content_type=DOCX_CONTENT_TYPE,
     )
 
-    parsed_md, _ = parse_docx_bytes(latest_docx_bytes)
+    parsed_md, _ = parse_docx_bytes(latest_docx_bytes, extract_images=False)
     word_count = count_editorial_words(parsed_md)
     notes_text = (body.editor_notes or "").strip() if body else ""
 

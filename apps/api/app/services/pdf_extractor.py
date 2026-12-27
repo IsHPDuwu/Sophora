@@ -32,31 +32,40 @@ def _extract_pikepdf_boxes(pdf_bytes: bytes) -> list[dict[str, Any]]:
             trimbox = [float(x) for x in page.TrimBox] if has_trim else list(mediabox)
             bleedbox = [float(x) for x in page.BleedBox] if has_bleed else list(mediabox)
 
-            # Inspect content stream for explicit 4-color CMYK rich-black text operators
+            # Inspect content stream for explicit 4-color CMYK rich-black text fill operators
             rich_black_found: list[dict[str, Any]] = []
             try:
                 in_text = False
                 current_cmyk: tuple[float, float, float, float] | None = None
+                cmyk_stack: list[tuple[float, float, float, float] | None] = []
                 for operands, operator in pikepdf.parse_content_stream(page):
                     op = str(operator)
-                    if op == "BT":
+                    if op == "q":
+                        cmyk_stack.append(current_cmyk)
+                    elif op == "Q":
+                        current_cmyk = cmyk_stack.pop() if cmyk_stack else None
+                    elif op == "BT":
                         in_text = True
                     elif op == "ET":
                         in_text = False
-                    elif op in {"k", "K"} and len(operands) == 4:
+                    elif op == "k" and len(operands) == 4:
                         current_cmyk = tuple(float(v) for v in operands)  # type: ignore[assignment]
-                    elif op in {"g", "G", "rg", "RG"}:
+                    elif op in {"g", "rg"}:
                         current_cmyk = None
-                    elif in_text and op in {"Tj", "TJ"} and current_cmyk is not None:
+                    elif in_text and op in {"Tj", "TJ", "'", '"'} and current_cmyk is not None:
                         c, m, y, k_val = current_cmyk
                         chromatic = sum(1 for ch in (c, m, y) if ch > 0.05)
                         tac = (c + m + y + k_val) * 100.0
                         if chromatic >= 2 and k_val >= 0.4 and tac >= 180.0:
                             snippet = ""
-                            if op == "Tj" and operands:
+                            if op in {"Tj", "'"} and operands:
                                 snippet = str(operands[0])[:30]
+                            elif op == '"' and len(operands) >= 3:
+                                snippet = str(operands[2])[:30]
                             elif op == "TJ" and operands:
-                                snippet = " ".join(str(x) for x in operands[0] if isinstance(x, pikepdf.String))[:30]
+                                snippet = " ".join(
+                                    str(x) for x in operands[0] if isinstance(x, pikepdf.String)
+                                )[:30]
                             rich_black_found.append(
                                 {
                                     "text": snippet or "(四色黑文本)",
@@ -216,7 +225,7 @@ def extract_pdf_metadata_and_thumbnails(
             # 2. Extract images with effective DPI & colorspace
             images_out: list[dict[str, Any]] = []
             for img in page.get_image_info(xrefs=True):
-                ib = img.get("bbox", [0, 0, 0, 0])
+                ib = img.get("bbox") or [0, 0, 0, 0]
                 iw_pt = max(1e-3, float(ib[2] - ib[0]))
                 ih_pt = max(1e-3, float(ib[3] - ib[1]))
                 px_w = int(img.get("width", 0))
@@ -271,30 +280,41 @@ def extract_pdf_metadata_and_thumbnails(
                 )
 
             # 4. Render thumbnail & compute pixel variance for blank-page detection
-            pix = page.get_pixmap(dpi=120, alpha=False)
-            pil_img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-            gray_stat = ImageStat.Stat(pil_img.convert("L"))
-            pixel_variance = round(float(gray_stat.var[0]), 3) if gray_stat.var else 0.0
+            # Cap longest thumbnail dimension at 2400px to guard against giant-page OOM
+            max_edge_in = max(pw_pt, ph_pt) / 72.0
+            render_dpi = 120
+            if max_edge_in > 0 and max_edge_in * render_dpi > 2400:
+                render_dpi = max(24, int(2400 / max_edge_in))
 
-            if storage and delivery_id:
-                buf = io.BytesIO()
-                pil_img.save(buf, format="WEBP", quality=82, method=4)
-                thumb_key = f"thumbnails/{delivery_id}/page_{page_num:03d}.webp"
-                storage.put_bytes(
-                    storage.bucket_cache,
-                    thumb_key,
-                    buf.getvalue(),
-                    content_type="image/webp",
-                )
-                thumbnails_meta.append(
-                    {
-                        "page": page_num,
-                        "key": thumb_key,
-                        "url": storage.public_cache_url(thumb_key),
-                        "width": pil_img.width,
-                        "height": pil_img.height,
-                    }
-                )
+            pix = page.get_pixmap(dpi=render_dpi, alpha=False)
+            pil_img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+            try:
+                with pil_img.convert("L") as gray_img:
+                    gray_stat = ImageStat.Stat(gray_img)
+                    pixel_variance = round(float(gray_stat.var[0]), 3) if gray_stat.var else 0.0
+
+                if storage and delivery_id:
+                    buf = io.BytesIO()
+                    pil_img.save(buf, format="WEBP", quality=82, method=4)
+                    thumb_key = f"thumbnails/{delivery_id}/page_{page_num:03d}.webp"
+                    storage.put_bytes(
+                        storage.bucket_cache,
+                        thumb_key,
+                        buf.getvalue(),
+                        content_type="image/webp",
+                    )
+                    thumbnails_meta.append(
+                        {
+                            "page": page_num,
+                            "key": thumb_key,
+                            "url": storage.public_cache_url(thumb_key),
+                            "width": pil_img.width,
+                            "height": pil_img.height,
+                        }
+                    )
+            finally:
+                pil_img.close()
+                pix = None
 
             pages_data.append(
                 {
