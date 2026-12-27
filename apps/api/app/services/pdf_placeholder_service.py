@@ -19,6 +19,7 @@ Implements the dual-layer strategy specified in Sophora architecture docs:
 from __future__ import annotations
 
 import io
+import itertools
 import logging
 import re
 from dataclasses import dataclass, field
@@ -285,7 +286,10 @@ class FontCodec:
                     code_val = s_int + offset
                     if code_val > e_int:
                         break
-                    raw = code_val.to_bytes(width, "big")
+                    try:
+                        raw = code_val.to_bytes(width, "big")
+                    except OverflowError:
+                        break
                     text = _decode_utf16_hex(dst_hex)
                     if text:
                         code_to_str[raw] = text
@@ -304,8 +308,11 @@ class FontCodec:
                 # Guard against malformed huge ranges
                 span = min(e_int - s_int + 1, 4096)
                 for offset in range(span):
-                    raw = (s_int + offset).to_bytes(width, "big")
-                    u_bytes = (dst_int + offset).to_bytes(dst_len, "big")
+                    try:
+                        raw = (s_int + offset).to_bytes(width, "big")
+                        u_bytes = (dst_int + offset).to_bytes(dst_len, "big")
+                    except OverflowError:
+                        break
                     try:
                         text = u_bytes.decode("utf-16-be")
                     except Exception:  # noqa: BLE001
@@ -439,6 +446,10 @@ class PlaceholderReplaceStats:
     fallback_tokens: list[tuple[str, str]] = field(default_factory=list)  # (token, target_text)
 
 
+_XOBJ_CLONE_COUNTER = itertools.count(1)
+_MAX_XOBJ_DEPTH = 8
+
+
 def _rewrite_content_stream(
     owner: pikepdf.Page | pikepdf.Stream,
     resources: pikepdf.Object | None,
@@ -446,6 +457,7 @@ def _rewrite_content_stream(
     pdf: pikepdf.Pdf,
     stats: PlaceholderReplaceStats,
     visited_xobjs: set[tuple[int, int]],
+    depth: int = 0,
 ) -> bool:
     """Parse and rewrite `Tj`/`TJ` instructions in `owner` (and nested Form XObjects). Returns True if modified."""
     fonts = _load_resource_fonts(resources)
@@ -483,6 +495,7 @@ def _rewrite_content_stream(
         if (
             op_name == "Do"
             and operands
+            and depth < _MAX_XOBJ_DEPTH
             and isinstance(xobj_dict, pikepdf.Dictionary)
         ):
             xname = str(operands[0])
@@ -492,34 +505,52 @@ def _rewrite_content_stream(
                 and str(xobj.get("/Subtype", "")) == "/Form"
             ):
                 objgen = xobj.objgen
-                if objgen not in visited_xobjs:
-                    # Peek first if any placeholder exists inside this Form XObject before cloning
+                already_seen = objgen != (0, 0) and objgen in visited_xobjs
+                if not already_seen:
                     x_res = xobj.get("/Resources") or resources
                     peek_stats = PlaceholderReplaceStats()
-                    # Create an independent indirect stream copy within the same PDF so shared Form XObjects never bleed across pages
-                    form_copy = pikepdf.Stream(pdf, xobj.read_bytes())
-                    for k, v in xobj.items():
-                        if k not in {"/Length", "/Filter", "/DecodeParms"}:
-                            form_copy[k] = v
-                    sub_visited = set(visited_xobjs)
-                    sub_visited.add(objgen)
-                    if _rewrite_content_stream(
-                        form_copy, x_res, token_map, pdf, peek_stats, sub_visited
-                    ):
-                        # Attach cloned Form XObject under a page-local unique name
-                        new_xname = pikepdf.Name(f"{xname}_sp{id(form_copy) % 100000}")
-                        if isinstance(resources, pikepdf.Dictionary):
-                            if "/XObject" not in resources:
-                                resources["/XObject"] = pikepdf.Dictionary()
-                            resources["/XObject"][new_xname] = form_copy
-                            new_instructions.append(([new_xname], operator))
-                            modified = True
-                            stats.found_tokens.update(peek_stats.found_tokens)
-                            stats.native_replaced += peek_stats.native_replaced
-                            stats.removed_only += peek_stats.removed_only
-                            stats.fallback_tokens.extend(peek_stats.fallback_tokens)
-                            i += 1
-                            continue
+                    try:
+                        raw_form_bytes = xobj.read_bytes()
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("Skipping unreadable Form XObject %s: %s", xname, exc)
+                        raw_form_bytes = None
+                    if raw_form_bytes is not None:
+                        # Create an independent indirect stream copy within the same PDF so shared Form XObjects never bleed across pages
+                        form_copy = pikepdf.Stream(pdf, raw_form_bytes)
+                        for k, v in xobj.items():
+                            if k not in {"/Length", "/Filter", "/DecodeParms"}:
+                                form_copy[k] = v
+                        sub_visited = set(visited_xobjs)
+                        if objgen != (0, 0):
+                            sub_visited.add(objgen)
+                        if _rewrite_content_stream(
+                            form_copy,
+                            x_res,
+                            token_map,
+                            pdf,
+                            peek_stats,
+                            sub_visited,
+                            depth=depth + 1,
+                        ):
+                            # Attach cloned Form XObject under a guaranteed collision-free unique name
+                            if isinstance(resources, pikepdf.Dictionary):
+                                if "/XObject" not in resources:
+                                    resources["/XObject"] = pikepdf.Dictionary()
+                                target_xobjs = resources["/XObject"]
+                                new_xname = pikepdf.Name(f"{xname}_sp{next(_XOBJ_CLONE_COUNTER)}")
+                                while new_xname in target_xobjs:
+                                    new_xname = pikepdf.Name(
+                                        f"{xname}_sp{next(_XOBJ_CLONE_COUNTER)}"
+                                    )
+                                target_xobjs[new_xname] = form_copy
+                                new_instructions.append(([new_xname], operator))
+                                modified = True
+                                stats.found_tokens.update(peek_stats.found_tokens)
+                                stats.native_replaced += peek_stats.native_replaced
+                                stats.removed_only += peek_stats.removed_only
+                                stats.fallback_tokens.extend(peek_stats.fallback_tokens)
+                                i += 1
+                                continue
             new_instructions.append((operands, operator))
             i += 1
             continue

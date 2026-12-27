@@ -5,12 +5,12 @@ import io
 import logging
 import subprocess
 import tempfile
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import fitz
 import pikepdf
 import weasyprint
 from reportlab.lib.colors import CMYKColor
@@ -29,6 +29,7 @@ K55_GRAY = CMYKColor(0, 0, 0, 0.55)
 K0_WHITE = CMYKColor(0, 0, 0, 0)
 
 _REGISTERED_FONT_NAME: str | None = None
+_FONT_LOCK = threading.Lock()
 
 
 def _ensure_cjk_reportlab_font() -> str:
@@ -37,39 +38,45 @@ def _ensure_cjk_reportlab_font() -> str:
     if _REGISTERED_FONT_NAME:
         return _REGISTERED_FONT_NAME
 
-    settings = get_settings()
-    candidates: list[tuple[Path, int]] = []
-    custom_dir = Path(settings.sophora_fonts_dir)
-    if custom_dir.exists():
-        for ext in ("*.ttf", "*.TTF", "*.ttc", "*.TTC"):
-            for p in sorted(custom_dir.glob(ext)):
-                candidates.append((p, 0))
+    with _FONT_LOCK:
+        if _REGISTERED_FONT_NAME:
+            return _REGISTERED_FONT_NAME
 
-    candidates.extend(
-        [
-            (Path("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"), 0),
-            (Path("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc"), 0),
-            (Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"), 0),
-        ]
-    )
+        settings = get_settings()
+        candidates: list[tuple[Path, int]] = []
+        custom_dir = Path(settings.sophora_fonts_dir)
+        if custom_dir.exists():
+            for ext in ("*.ttf", "*.TTF", "*.ttc", "*.TTC"):
+                for p in sorted(custom_dir.glob(ext)):
+                    candidates.append((p, 0))
 
-    for font_path, sub_idx in candidates:
-        if not font_path.exists():
-            continue
-        try:
-            font_name = "SophoraEditorialCJK"
-            if font_path.suffix.lower() == ".ttc":
-                pdfmetrics.registerFont(TTFont(font_name, str(font_path), subfontIndex=sub_idx))
-            else:
-                pdfmetrics.registerFont(TTFont(font_name, str(font_path)))
-            _REGISTERED_FONT_NAME = font_name
-            logger.info("Registered ReportLab CJK font from %s", font_path)
-            return font_name
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Skipping ReportLab font candidate %s: %s", font_path, exc)
+        candidates.extend(
+            [
+                (Path("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"), 0),
+                (Path("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc"), 0),
+                (Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"), 0),
+            ]
+        )
 
-    _REGISTERED_FONT_NAME = "Helvetica"
-    return _REGISTERED_FONT_NAME
+        for font_path, sub_idx in candidates:
+            if not font_path.exists():
+                continue
+            try:
+                font_name = "SophoraEditorialCJK"
+                if font_path.suffix.lower() == ".ttc":
+                    pdfmetrics.registerFont(
+                        TTFont(font_name, str(font_path), subfontIndex=sub_idx)
+                    )
+                else:
+                    pdfmetrics.registerFont(TTFont(font_name, str(font_path)))
+                _REGISTERED_FONT_NAME = font_name
+                logger.info("Registered ReportLab CJK font from %s", font_path)
+                return font_name
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Skipping ReportLab font candidate %s: %s", font_path, exc)
+
+        _REGISTERED_FONT_NAME = "Helvetica"
+        return _REGISTERED_FONT_NAME
 
 
 def _create_k100_folio_overlay_pdf(
@@ -377,6 +384,8 @@ def _split_full_spread_cover_to_c1_c4(
     c1_buf = io.BytesIO()
     c4_buf = io.BytesIO()
     with pikepdf.open(io.BytesIO(spread_pdf_bytes)) as src:
+        if len(src.pages) == 0:
+            raise ValueError("跨页外封 PDF 不包含任何有效页面")
         first_page = src.pages[0]
         tb = (
             [float(v) for v in first_page.TrimBox]
@@ -389,17 +398,17 @@ def _split_full_spread_cover_to_c1_c4(
         # C1 is on the right side of the spread
         c1_box = [max(tx0, tx1 - single_w_pt), ty0, tx1, min(ty1, ty0 + single_h_pt)]
 
-        c1_pdf = pikepdf.Pdf.new()
-        c1_pdf.pages.append(first_page)
-        c1_pdf.pages[0].MediaBox = pikepdf.Array(c1_box)
-        c1_pdf.pages[0].CropBox = pikepdf.Array(c1_box)
-        c1_pdf.save(c1_buf)
+        with pikepdf.Pdf.new() as c1_pdf:
+            c1_pdf.pages.append(first_page)
+            c1_pdf.pages[0].MediaBox = pikepdf.Array(c1_box)
+            c1_pdf.pages[0].CropBox = pikepdf.Array(c1_box)
+            c1_pdf.save(c1_buf)
 
-        c4_pdf = pikepdf.Pdf.new()
-        c4_pdf.pages.append(first_page)
-        c4_pdf.pages[0].MediaBox = pikepdf.Array(c4_box)
-        c4_pdf.pages[0].CropBox = pikepdf.Array(c4_box)
-        c4_pdf.save(c4_buf)
+        with pikepdf.Pdf.new() as c4_pdf:
+            c4_pdf.pages.append(first_page)
+            c4_pdf.pages[0].MediaBox = pikepdf.Array(c4_box)
+            c4_pdf.pages[0].CropBox = pikepdf.Array(c4_box)
+            c4_pdf.save(c4_buf)
 
     return c1_buf.getvalue(), c4_buf.getvalue()
 
@@ -413,6 +422,7 @@ def compress_digital_pdf_with_ghostscript(raw_digital_pdf: bytes) -> bytes:
 
         cmd = [
             "gs",
+            "-dSAFER",
             "-sDEVICE=pdfwrite",
             "-dCompatibilityLevel=1.6",
             "-dNOPAUSE",
@@ -434,7 +444,11 @@ def compress_digital_pdf_with_ghostscript(raw_digital_pdf: bytes) -> bytes:
             f"-sOutputFile={out_path}",
             str(in_path),
         ]
-        res = subprocess.run(cmd, capture_output=True, timeout=180, check=False)
+        try:
+            res = subprocess.run(cmd, capture_output=True, timeout=180, check=False)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            logger.warning("Ghostscript compression unavailable/timed out, using raw PDF: %s", exc)
+            return raw_digital_pdf
         if res.returncode == 0 and out_path.exists() and out_path.stat().st_size > 0:
             return out_path.read_bytes()
         logger.warning(
@@ -471,13 +485,15 @@ def _slice_cond_cover_spread_pdf(pdf_bytes: bytes, include_p2_cover: bool) -> by
     out_buf = io.BytesIO()
     with pikepdf.open(io.BytesIO(pdf_bytes)) as src:
         total = len(src.pages)
+        if total == 0:
+            raise ValueError("条件跨页 PDF 不包含任何有效页面")
         if include_p2_cover:
             start_idx = 1 if total >= 2 else 0
         else:
             start_idx = 2 if total >= 3 else (1 if total >= 2 else 0)
-        sliced = pikepdf.Pdf.new()
-        sliced.pages.extend(src.pages[start_idx:])
-        sliced.save(out_buf)
+        with pikepdf.Pdf.new() as sliced:
+            sliced.pages.extend(src.pages[start_idx:])
+            sliced.save(out_buf)
     return out_buf.getvalue()
 
 
@@ -509,74 +525,116 @@ def assemble_issue_pdfs(
     inner_slots = [s for s in slots if s.slot_type != "cover"]
 
     # 1. Measure actual page counts (respecting conditional P1/P2 spread slicing) & build TOC snapshot
-    slot_page_counts: dict[str, int] = {}
-    slot_include_p2: dict[str, bool | None] = {}
-    toc_snapshot: list[dict[str, Any]] = []
-    running_page = 1
-    art_index = 0
-    slot_start_pages: dict[str, int | None] = {}
-
+    raw_pdf_page_counts: dict[str, int] = {}
     for s in inner_slots:
-        is_cond_spread = (
-            s.slot_type == "article"
-            and s.delivery_structure_mode == "p1_blank_p2_cond_cover"
-            and s.count_page_number
-        )
-        include_p2: bool | None = (running_page % 2 == 0) if is_cond_spread else None
-        slot_include_p2[s.slot_id] = include_p2
-
-        if s.slot_type == "toc" and toc_mode == "auto_render":
-            cnt = max(1, s.expected_pages)
-        elif s.pdf_bytes:
+        if s.pdf_bytes and not (s.slot_type == "toc" and toc_mode == "auto_render"):
             with pikepdf.open(io.BytesIO(s.pdf_bytes)) as p:
-                raw_n = len(p.pages)
-            if is_cond_spread:
-                if include_p2:
-                    cnt = max(1, raw_n - 1) if raw_n >= 2 else max(1, raw_n)
+                raw_pdf_page_counts[s.slot_id] = len(p.pages)
+
+    def _compute_inner_layout(
+        toc_page_overrides: dict[str, int] | None = None,
+    ) -> tuple[
+        dict[str, int],
+        dict[str, bool | None],
+        dict[str, int | None],
+        list[dict[str, Any]],
+    ]:
+        page_counts: dict[str, int] = {}
+        inc_p2_map: dict[str, bool | None] = {}
+        start_pages: dict[str, int | None] = {}
+        toc_rows: list[dict[str, Any]] = []
+        running_page = 1
+        art_index = 0
+
+        for s in inner_slots:
+            is_cond_spread = (
+                s.slot_type == "article"
+                and s.delivery_structure_mode == "p1_blank_p2_cond_cover"
+                and s.count_page_number
+            )
+            include_p2: bool | None = (running_page % 2 == 0) if is_cond_spread else None
+            inc_p2_map[s.slot_id] = include_p2
+
+            if s.slot_type == "toc" and (toc_mode == "auto_render" or not s.pdf_bytes):
+                override = (toc_page_overrides or {}).get(s.slot_id)
+                cnt = max(1, override if override is not None else s.expected_pages)
+            elif s.slot_id in raw_pdf_page_counts:
+                raw_n = raw_pdf_page_counts[s.slot_id]
+                if is_cond_spread:
+                    if include_p2:
+                        cnt = max(1, raw_n - 1) if raw_n >= 2 else max(1, raw_n)
+                    else:
+                        cnt = (
+                            max(1, raw_n - 2)
+                            if raw_n >= 3
+                            else max(1, raw_n - 1 if raw_n >= 2 else raw_n)
+                        )
                 else:
-                    cnt = max(1, raw_n - 2) if raw_n >= 3 else max(1, raw_n - 1 if raw_n >= 2 else raw_n)
+                    cnt = max(1, raw_n)
             else:
-                cnt = max(1, raw_n)
-        else:
-            base = max(1, s.expected_pages)
-            cnt = (base + 1) if include_p2 else base
+                base = max(1, s.expected_pages)
+                cnt = (base + 1) if include_p2 else base
 
-        slot_page_counts[s.slot_id] = cnt
+            page_counts[s.slot_id] = cnt
 
-        if s.count_page_number:
-            slot_start_pages[s.slot_id] = running_page
-            if s.include_in_toc:
-                art_index += 1
-                toc_snapshot.append(
-                    {
-                        "index": art_index,
-                        "placeholder_code": f"P_ART_{art_index:02d}",
-                        "slot_id": s.slot_id,
-                        "section_name": s.section_name,
-                        "title": s.title or s.section_name,
-                        "author": s.author or "",
-                        "start_page": running_page,
-                        "page_count": cnt,
-                        "delivery_structure_mode": s.delivery_structure_mode,
-                        "includes_p2_cover": include_p2,
-                    }
-                )
-            running_page += cnt
-        else:
-            slot_start_pages[s.slot_id] = None
+            if s.count_page_number:
+                start_pages[s.slot_id] = running_page
+                if s.include_in_toc:
+                    art_index += 1
+                    toc_rows.append(
+                        {
+                            "index": art_index,
+                            "placeholder_code": f"P_ART_{art_index:02d}",
+                            "slot_id": s.slot_id,
+                            "section_name": s.section_name,
+                            "title": s.title or s.section_name,
+                            "author": s.author or "",
+                            "start_page": running_page,
+                            "page_count": cnt,
+                            "delivery_structure_mode": s.delivery_structure_mode,
+                            "includes_p2_cover": include_p2,
+                        }
+                    )
+                running_page += cnt
+            else:
+                start_pages[s.slot_id] = None
 
-    # 2. Build 01_Inner_Body.pdf losslessly with pikepdf + native {{PAGE}}/{{SECTION}} replacement + K100 fallback
-    if progress_cb:
-        progress_cb("正在无损拼合内芯版面并原色回填母版 {{PAGE}} 页码占位符...")
+        return page_counts, inc_p2_map, start_pages, toc_rows
 
-    fallback_font_name = _ensure_cjk_reportlab_font()
-    inner_pdf = pikepdf.Pdf.new()
-    outline_entries: list[tuple[str, int]] = []  # (title, 0-based page index in inner_pdf)
+    slot_page_counts, slot_include_p2, slot_start_pages, toc_snapshot = _compute_inner_layout()
 
+    # Pre-render auto TOC slots and reconcile page numbers if WeasyPrint overflows expected_pages
+    auto_toc_bytes_by_slot: dict[str, bytes] = {}
+    toc_overflow_overrides: dict[str, int] = {}
     for s in inner_slots:
-        if s.slot_type == "toc":
-            if toc_mode == "auto_render" or not s.pdf_bytes:
-                slot_bytes = render_auto_toc_pdf(
+        if s.slot_type == "toc" and (toc_mode == "auto_render" or not s.pdf_bytes):
+            rendered = render_auto_toc_pdf(
+                publication_name=publication_name,
+                issue_name=issue_name,
+                issue_code=issue_code,
+                toc_entries=toc_snapshot,
+                page_width_mm=page_width_mm,
+                page_height_mm=page_height_mm,
+                bleed_mm=bleed_mm,
+                expected_pages=s.expected_pages,
+            )
+            auto_toc_bytes_by_slot[s.slot_id] = rendered
+            with pikepdf.open(io.BytesIO(rendered)) as tpdf:
+                actual_toc_pages = len(tpdf.pages)
+            if actual_toc_pages != slot_page_counts.get(s.slot_id):
+                toc_overflow_overrides[s.slot_id] = actual_toc_pages
+
+    if toc_overflow_overrides:
+        logger.info(
+            "Auto TOC page count exceeded expected_pages (%s); recomputing pagination & TOC",
+            toc_overflow_overrides,
+        )
+        slot_page_counts, slot_include_p2, slot_start_pages, toc_snapshot = _compute_inner_layout(
+            toc_overflow_overrides
+        )
+        for s in inner_slots:
+            if s.slot_id in auto_toc_bytes_by_slot:
+                auto_toc_bytes_by_slot[s.slot_id] = render_auto_toc_pdf(
                     publication_name=publication_name,
                     issue_name=issue_name,
                     issue_code=issue_code,
@@ -584,98 +642,111 @@ def assemble_issue_pdfs(
                     page_width_mm=page_width_mm,
                     page_height_mm=page_height_mm,
                     bleed_mm=bleed_mm,
-                    expected_pages=s.expected_pages,
+                    expected_pages=slot_page_counts.get(s.slot_id, s.expected_pages),
                 )
-            else:
-                slot_bytes = backfill_toc_placeholders_pdf(s.pdf_bytes, toc_snapshot)
-        elif s.pdf_bytes:
-            inc_p2 = slot_include_p2.get(s.slot_id)
-            if inc_p2 is not None:
-                slot_bytes = _slice_cond_cover_spread_pdf(s.pdf_bytes, include_p2_cover=inc_p2)
-            else:
-                slot_bytes = s.pdf_bytes
-        else:
-            slot_bytes = _create_placeholder_blank_page_pdf(
-                page_width_mm=page_width_mm,
-                page_height_mm=page_height_mm,
-                bleed_mm=bleed_mm,
-                label=s.title or s.section_name,
-                count=slot_page_counts.get(s.slot_id, s.expected_pages),
-            )
 
-        # Dual-layer native {{PAGE}} / {{SECTION}} placeholder replacement (or clean content-stream removal if suppressed)
-        start_pg = slot_start_pages.get(s.slot_id)
-        with pikepdf.open(io.BytesIO(slot_bytes)) as count_pdf:
-            slot_num_pages = len(count_pdf.pages)
+    # 2. Build 01_Inner_Body.pdf losslessly with pikepdf + native {{PAGE}}/{{SECTION}} replacement + K100 fallback
+    if progress_cb:
+        progress_cb("正在无损拼合内芯版面并原色回填母版 {{PAGE}} 页码占位符...")
 
-        page_token_maps: dict[int, dict[str, str]] = {}
-        for offset in range(slot_num_pages):
-            if s.suppress_page_number or start_pg is None:
-                # Suppressed / front-matter / TOC: cleanly remove any {{PAGE}} / {{SECTION}} from content stream
-                page_token_maps[offset] = {"{{PAGE}}": "", "{{SECTION}}": ""}
-            else:
-                page_token_maps[offset] = {
-                    "{{PAGE}}": f"{start_pg + offset:02d}",
-                    "{{SECTION}}": s.section_name,
-                }
-
-        slot_bytes, ph_stats = process_page_placeholders(
-            pdf_bytes=slot_bytes,
-            page_token_maps=page_token_maps,
-            fallback_font_name=fallback_font_name,
-        )
-
-        start_idx_in_pdf = len(inner_pdf.pages)
-        if s.include_in_toc:
-            bm_title = f"{s.section_name} · {s.title}" if s.title else s.section_name
-            outline_entries.append((bm_title, start_idx_in_pdf))
-        elif s.slot_type == "toc":
-            outline_entries.append(("目录", start_idx_in_pdf))
-
-        with pikepdf.open(io.BytesIO(slot_bytes)) as src:
-            num_pages = len(src.pages)
-            inner_pdf.pages.extend(src.pages)
-
-        # For legacy pages WITHOUT any {{PAGE}} master placeholder, optionally stamp pure K100 corner folio
-        if not s.suppress_page_number and start_pg is not None:
-            for offset in range(num_pages):
-                st = ph_stats.get(offset)
-                if st and "{{PAGE}}" in st.found_tokens:
-                    continue  # Already handled natively in-place (or same-color fallback)!
-                pdf_page_idx = start_idx_in_pdf + offset
-                page_obj = inner_pdf.pages[pdf_page_idx]
-                mb = [float(v) for v in page_obj.MediaBox]
-                tb = (
-                    [float(v) for v in page_obj.TrimBox]
-                    if "/TrimBox" in page_obj
-                    else list(mb)
-                )
-                ov_bytes = _create_k100_folio_overlay_pdf(
-                    media_w_pt=abs(mb[2] - mb[0]),
-                    media_h_pt=abs(mb[3] - mb[1]),
-                    trimbox_pt=[tb[0] - mb[0], tb[1] - mb[1], tb[2] - mb[0], tb[3] - mb[1]],
-                    page_number=start_pg + offset,
-                    issue_title=f"{publication_name} · {issue_code}",
-                    section_name=s.section_name,
-                    inject_running_headers=inject_running_headers,
-                )
-                _overlay_pdf_page(inner_pdf, pdf_page_idx, ov_bytes)
-
-    if len(inner_pdf.pages) == 0:
-        blank = _create_placeholder_blank_page_pdf(
-            page_width_mm, page_height_mm, bleed_mm, "空刊期占位页", 1
-        )
-        with pikepdf.open(io.BytesIO(blank)) as bpdf:
-            inner_pdf.pages.extend(bpdf.pages)
-
-    # Write Outline bookmarks into inner print PDF
-    with inner_pdf.open_outline() as outline:
-        for bm_title, page_idx in outline_entries:
-            if 0 <= page_idx < len(inner_pdf.pages):
-                outline.root.append(pikepdf.OutlineItem(bm_title, page_idx))
+    fallback_font_name = _ensure_cjk_reportlab_font()
+    outline_entries: list[tuple[str, int]] = []  # (title, 0-based page index in inner_pdf)
 
     inner_print_buf = io.BytesIO()
-    inner_pdf.save(inner_print_buf)
+    with pikepdf.Pdf.new() as inner_pdf:
+        for s in inner_slots:
+            if s.slot_type == "toc":
+                if s.slot_id in auto_toc_bytes_by_slot:
+                    slot_bytes = auto_toc_bytes_by_slot[s.slot_id]
+                else:
+                    slot_bytes = backfill_toc_placeholders_pdf(s.pdf_bytes or b"", toc_snapshot)
+            elif s.pdf_bytes:
+                inc_p2 = slot_include_p2.get(s.slot_id)
+                if inc_p2 is not None:
+                    slot_bytes = _slice_cond_cover_spread_pdf(s.pdf_bytes, include_p2_cover=inc_p2)
+                else:
+                    slot_bytes = s.pdf_bytes
+            else:
+                slot_bytes = _create_placeholder_blank_page_pdf(
+                    page_width_mm=page_width_mm,
+                    page_height_mm=page_height_mm,
+                    bleed_mm=bleed_mm,
+                    label=s.title or s.section_name,
+                    count=slot_page_counts.get(s.slot_id, s.expected_pages),
+                )
+
+            # Dual-layer native {{PAGE}} / {{SECTION}} placeholder replacement (or clean content-stream removal if suppressed)
+            start_pg = slot_start_pages.get(s.slot_id)
+            with pikepdf.open(io.BytesIO(slot_bytes)) as count_pdf:
+                slot_num_pages = len(count_pdf.pages)
+
+            page_token_maps: dict[int, dict[str, str]] = {}
+            for offset in range(slot_num_pages):
+                if s.suppress_page_number or start_pg is None:
+                    # Suppressed / front-matter / TOC: cleanly remove any {{PAGE}} / {{SECTION}} from content stream
+                    page_token_maps[offset] = {"{{PAGE}}": "", "{{SECTION}}": ""}
+                else:
+                    page_token_maps[offset] = {
+                        "{{PAGE}}": f"{start_pg + offset:02d}",
+                        "{{SECTION}}": s.section_name,
+                    }
+
+            slot_bytes, ph_stats = process_page_placeholders(
+                pdf_bytes=slot_bytes,
+                page_token_maps=page_token_maps,
+                fallback_font_name=fallback_font_name,
+            )
+
+            start_idx_in_pdf = len(inner_pdf.pages)
+            if s.include_in_toc:
+                bm_title = f"{s.section_name} · {s.title}" if s.title else s.section_name
+                outline_entries.append((bm_title, start_idx_in_pdf))
+            elif s.slot_type == "toc":
+                outline_entries.append(("目录", start_idx_in_pdf))
+
+            with pikepdf.open(io.BytesIO(slot_bytes)) as src:
+                num_pages = len(src.pages)
+                inner_pdf.pages.extend(src.pages)
+
+            # For legacy pages WITHOUT any {{PAGE}} master placeholder, optionally stamp pure K100 corner folio
+            if not s.suppress_page_number and start_pg is not None:
+                for offset in range(num_pages):
+                    st = ph_stats.get(offset)
+                    if st and "{{PAGE}}" in st.found_tokens:
+                        continue  # Already handled natively in-place (or same-color fallback)!
+                    pdf_page_idx = start_idx_in_pdf + offset
+                    page_obj = inner_pdf.pages[pdf_page_idx]
+                    mb = [float(v) for v in page_obj.MediaBox]
+                    tb = (
+                        [float(v) for v in page_obj.TrimBox]
+                        if "/TrimBox" in page_obj
+                        else list(mb)
+                    )
+                    ov_bytes = _create_k100_folio_overlay_pdf(
+                        media_w_pt=abs(mb[2] - mb[0]),
+                        media_h_pt=abs(mb[3] - mb[1]),
+                        trimbox_pt=[tb[0] - mb[0], tb[1] - mb[1], tb[2] - mb[0], tb[3] - mb[1]],
+                        page_number=start_pg + offset,
+                        issue_title=f"{publication_name} · {issue_code}",
+                        section_name=s.section_name,
+                        inject_running_headers=inject_running_headers,
+                    )
+                    _overlay_pdf_page(inner_pdf, pdf_page_idx, ov_bytes)
+
+        if len(inner_pdf.pages) == 0:
+            blank = _create_placeholder_blank_page_pdf(
+                page_width_mm, page_height_mm, bleed_mm, "空刊期占位页", 1
+            )
+            with pikepdf.open(io.BytesIO(blank)) as bpdf:
+                inner_pdf.pages.extend(bpdf.pages)
+
+        # Write Outline bookmarks into inner print PDF
+        with inner_pdf.open_outline() as outline:
+            for bm_title, page_idx in outline_entries:
+                if 0 <= page_idx < len(inner_pdf.pages):
+                    outline.root.append(pikepdf.OutlineItem(bm_title, page_idx))
+
+        inner_pdf.save(inner_print_buf)
     inner_print_bytes = inner_print_buf.getvalue()
 
     # 3. Build 00_Cover_Spread.pdf (Print track)
@@ -700,20 +771,19 @@ def assemble_issue_pdfs(
     if "FULL_SPREAD" in cover_by_pos:
         cover_print_bytes = cover_by_pos["FULL_SPREAD"]
     elif cover_by_pos:
-        cover_pdf = pikepdf.Pdf.new()
-        for pos_key in ("C1", "C2", "C3", "C4"):
-            if pos_key in cover_by_pos:
-                with pikepdf.open(io.BytesIO(cover_by_pos[pos_key])) as cp:
-                    cover_pdf.pages.extend(cp.pages)
         cbuf = io.BytesIO()
-        cover_pdf.save(cbuf)
+        with pikepdf.Pdf.new() as cover_pdf:
+            for pos_key in ("C1", "C2", "C3", "C4"):
+                if pos_key in cover_by_pos:
+                    with pikepdf.open(io.BytesIO(cover_by_pos[pos_key])) as cp:
+                        cover_pdf.pages.extend(cp.pages)
+            cover_pdf.save(cbuf)
         cover_print_bytes = cbuf.getvalue()
 
     # 4. Build Digital_Reader_{issue_code}.pdf (C1/C2 + cropped inner + C3/C4 -> Ghostscript 150 DPI -> Bookmarks)
     if progress_cb:
         progress_cb("正在生成电子传阅一体化版（裁出血 + 150 DPI 压缩 + 全刊书签）...")
 
-    digital_raw = pikepdf.Pdf.new()
     front_cover_pages = 0
 
     c1_bytes = cover_by_pos.get("C1")
@@ -732,28 +802,29 @@ def assemble_issue_pdfs(
         except Exception as exc:  # noqa: BLE001
             logger.warning("Failed splitting FULL_SPREAD cover: %s", exc)
 
-    for front_bytes in (c1_bytes, c2_bytes):
-        if front_bytes:
-            with pikepdf.open(io.BytesIO(front_bytes)) as fp:
-                for p in fp.pages:
-                    _crop_page_to_trimbox(p)
-                front_cover_pages += len(fp.pages)
-                digital_raw.pages.extend(fp.pages)
-
-    with pikepdf.open(io.BytesIO(inner_print_bytes)) as ip:
-        for p in ip.pages:
-            _crop_page_to_trimbox(p)
-        digital_raw.pages.extend(ip.pages)
-
-    for back_bytes in (c3_bytes, c4_bytes):
-        if back_bytes:
-            with pikepdf.open(io.BytesIO(back_bytes)) as bp:
-                for p in bp.pages:
-                    _crop_page_to_trimbox(p)
-                digital_raw.pages.extend(bp.pages)
-
     raw_digital_buf = io.BytesIO()
-    digital_raw.save(raw_digital_buf)
+    with pikepdf.Pdf.new() as digital_raw:
+        for front_bytes in (c1_bytes, c2_bytes):
+            if front_bytes:
+                with pikepdf.open(io.BytesIO(front_bytes)) as fp:
+                    for p in fp.pages:
+                        _crop_page_to_trimbox(p)
+                    front_cover_pages += len(fp.pages)
+                    digital_raw.pages.extend(fp.pages)
+
+        with pikepdf.open(io.BytesIO(inner_print_bytes)) as ip:
+            for p in ip.pages:
+                _crop_page_to_trimbox(p)
+            digital_raw.pages.extend(ip.pages)
+
+        for back_bytes in (c3_bytes, c4_bytes):
+            if back_bytes:
+                with pikepdf.open(io.BytesIO(back_bytes)) as bp:
+                    for p in bp.pages:
+                        _crop_page_to_trimbox(p)
+                    digital_raw.pages.extend(bp.pages)
+
+        digital_raw.save(raw_digital_buf)
 
     compressed_digital = compress_digital_pdf_with_ghostscript(raw_digital_buf.getvalue())
 
