@@ -162,6 +162,7 @@ export function StudioPage() {
 
   const mainCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const diffCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const stageOuterRef = useRef<HTMLDivElement | null>(null);
   const stageScrollRef = useRef<HTMLDivElement | null>(null);
   const prevIssueIdRef = useRef<string | null>(activeIssueId);
   const prevSlotStatusRef = useRef<string | undefined>(undefined);
@@ -446,36 +447,53 @@ export function StudioPage() {
     };
   }, [activeDelivery?.normalized_pdf_url]);
 
-  // Track scrollable PDF stage width via ResizeObserver for responsive fit-width scaling
+  // Measure the non-scrolling outer stage wrapper to completely prevent scrollbar <-> ResizeObserver oscillation
   useEffect(() => {
-    const el = stageScrollRef.current;
+    const el = stageOuterRef.current;
     if (!el) return;
 
-    const updateWidth = () => {
-      const next = el.clientWidth;
-      if (next > 0) {
-        setStageClientWidth((prev) => (Math.abs(prev - next) >= 2 ? next : prev));
-      }
+    let rafId: number | null = null;
+    const applyWidth = (rawWidth: number) => {
+      const next = Math.floor(rawWidth);
+      if (next <= 0) return;
+      setStageClientWidth((prev) => (Math.abs(prev - next) >= 4 ? next : prev));
     };
-    updateWidth();
+
+    applyWidth(el.clientWidth);
 
     if (typeof ResizeObserver === "undefined") {
-      window.addEventListener("resize", updateWidth);
-      return () => window.removeEventListener("resize", updateWidth);
+      const onResize = () => applyWidth(el.clientWidth);
+      window.addEventListener("resize", onResize);
+      return () => window.removeEventListener("resize", onResize);
     }
 
-    const observer = new ResizeObserver(updateWidth);
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      const boxWidth =
+        entry?.contentBoxSize && entry.contentBoxSize.length > 0
+          ? entry.contentBoxSize[0].inlineSize
+          : el.clientWidth;
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        applyWidth(boxWidth);
+      });
+    });
     observer.observe(el);
-    return () => observer.disconnect();
-  }, [activeDelivery?.id, activeSlot?.status, isMobile, mobilePane]);
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
+  }, [activeSlotId, isMobile, mobilePane]);
 
   const computePdfScale = (basePageWidth: number) => {
-    const horizontalPadding = isMobile ? 24 : 36;
+    // Deduct container horizontal padding + permanent vertical scrollbar gutter buffer
+    const horizontalBuffer = isMobile ? 28 : 54;
     const containerWidth =
       stageClientWidth > 0
         ? stageClientWidth
         : Math.max(320, window.innerWidth - (isMobile ? 16 : 520));
-    const availableWidth = Math.max(240, containerWidth - horizontalPadding);
+    const availableWidth = Math.max(240, containerWidth - horizontalBuffer);
     const fitWidthScale = Math.max(0.25, Math.min(2.5, availableWidth / basePageWidth));
     return zoomMode === "fit-width" ? fitWidthScale : fitWidthScale * viewerZoom;
   };
@@ -1298,6 +1316,7 @@ export function StudioPage() {
 
   const canvasPaneContent = activeSlot ? (
     <div
+      ref={stageOuterRef}
       onDragOver={(e) => {
         if (!canUpload) return;
         e.preventDefault();
@@ -1444,18 +1463,19 @@ export function StudioPage() {
         /* Case C: Delivered Slot -> PDF.js + Konva Proofing Canvas */
         <>
           {/* Compact Canvas Sub-Toolbar (Page Switcher / Zoom / Layer Checkboxes / Rerun) */}
-          <div className="h-10 px-2.5 sm:px-3 border-b border-border/70 bg-card/70 flex items-center justify-between gap-2 text-xs shrink-0 overflow-x-auto">
-            <div className="flex items-center gap-1.5 shrink-0">
+          <div className="min-h-10 py-1.5 px-2.5 sm:px-3 border-b border-border/70 bg-card/70 flex items-center justify-between gap-2 text-xs shrink-0 overflow-hidden">
+            <div className="min-w-0 flex-1 flex items-center gap-1 overflow-hidden">
               <Button
                 size="icon"
                 variant="ghost"
-                className="h-7 w-7"
+                className="h-7 w-7 shrink-0"
                 disabled={pageNumber <= 1}
                 onClick={() => setPageNumber((p) => Math.max(1, p - 1))}
+                title="上一页"
               >
                 <ChevronLeft className="h-4 w-4" />
               </Button>
-              <div className="flex items-center gap-1">
+              <div className="min-w-0 flex items-center gap-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                 {Array.from({ length: numPages }, (_, i) => i + 1).map((pNum) => {
                   const pErr = findings.filter(
                     (f) => f.level === "ERROR" && (f.page ?? 1) === pNum
@@ -1485,7 +1505,7 @@ export function StudioPage() {
                       type="button"
                       onClick={() => setPageNumber(pNum)}
                       className={cn(
-                        "h-7 px-2 rounded font-mono text-xs inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0",
+                        "h-7 px-2 rounded font-mono text-xs inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 whitespace-nowrap",
                         pageNumber === pNum
                           ? "bg-primary text-primary-foreground font-semibold"
                           : dimmed
@@ -1506,9 +1526,10 @@ export function StudioPage() {
               <Button
                 size="icon"
                 variant="ghost"
-                className="h-7 w-7"
+                className="h-7 w-7 shrink-0"
                 disabled={pageNumber >= numPages}
                 onClick={() => setPageNumber((p) => Math.min(numPages, p + 1))}
+                title="下一页"
               >
                 <ChevronRight className="h-4 w-4" />
               </Button>
@@ -1585,8 +1606,14 @@ export function StudioPage() {
           {/* Mobile inline composer when user drew a box directly on canvas */}
           {isMobile && draftComposerCard}
 
-          {/* Interactive PDF + Konva Scrollable Stage (safe centering: flush-left scroll without clipping when overflowing) */}
-          <div ref={stageScrollRef} className="flex-1 overflow-auto flatplan-grid p-2.5 sm:p-4">
+          {/* Interactive PDF + Konva Scrollable Stage (stable vertical gutter + fit-width hides x-overflow) */}
+          <div
+            ref={stageScrollRef}
+            className={cn(
+              "flex-1 overflow-y-scroll [scrollbar-gutter:stable] flatplan-grid p-2.5 sm:p-4",
+              zoomMode === "fit-width" ? "overflow-x-hidden" : "overflow-x-auto"
+            )}
+          >
             <div className="min-w-full w-fit min-h-full flex flex-col items-start">
               {viewerTool === "annotate" && (
                 <div className="mb-2.5 mx-auto">
