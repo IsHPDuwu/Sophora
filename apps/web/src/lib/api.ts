@@ -11,6 +11,7 @@ const requestClones = new WeakMap<Request, Request>();
 /** Bump session epoch so any in-flight token refresh from a prior session is ignored. */
 export function invalidateAuthSession(): void {
   authSessionEpoch += 1;
+  refreshPromise = null;
 }
 
 function shouldSkipAuthRefresh(url: string): boolean {
@@ -22,10 +23,10 @@ function shouldSkipAuthRefresh(url: string): boolean {
   );
 }
 
-export async function refreshAccessToken(): Promise<string | null> {
+export function refreshAccessToken(): Promise<string | null> {
   if (refreshPromise) return refreshPromise;
   const epochAtStart = authSessionEpoch;
-  refreshPromise = (async () => {
+  const currentPromise = (async (): Promise<string | null> => {
     try {
       const resp = await fetch("/api/v1/auth/refresh", {
         method: "POST",
@@ -48,11 +49,14 @@ export async function refreshAccessToken(): Promise<string | null> {
       return data.access_token;
     } catch {
       return null;
-    } finally {
+    }
+  })().finally(() => {
+    if (refreshPromise === currentPromise) {
       refreshPromise = null;
     }
-  })();
-  return refreshPromise;
+  });
+  refreshPromise = currentPromise;
+  return currentPromise;
 }
 
 const authMiddleware: Middleware = {
