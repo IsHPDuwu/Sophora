@@ -136,6 +136,8 @@ export function StudioPage() {
   const [mainPdfDoc, setMainPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [diffPdfDoc, setDiffPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [pdfRenderError, setPdfRenderError] = useState<string | null>(null);
+  const [zoomMode, setZoomMode] = useState<"fit-width" | "custom">("fit-width");
+  const [stageClientWidth, setStageClientWidth] = useState<number>(0);
   const [activeFindingIdx, setActiveFindingIdx] = useState<number | null>(() => {
     const raw = searchParams.get("finding");
     if (raw === null || raw.trim() === "") return null;
@@ -160,6 +162,7 @@ export function StudioPage() {
 
   const mainCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const diffCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const stageScrollRef = useRef<HTMLDivElement | null>(null);
   const prevIssueIdRef = useRef<string | null>(activeIssueId);
   const prevSlotStatusRef = useRef<string | undefined>(undefined);
 
@@ -443,6 +446,40 @@ export function StudioPage() {
     };
   }, [activeDelivery?.normalized_pdf_url]);
 
+  // Track scrollable PDF stage width via ResizeObserver for responsive fit-width scaling
+  useEffect(() => {
+    const el = stageScrollRef.current;
+    if (!el) return;
+
+    const updateWidth = () => {
+      const next = el.clientWidth;
+      if (next > 0) {
+        setStageClientWidth((prev) => (Math.abs(prev - next) >= 2 ? next : prev));
+      }
+    };
+    updateWidth();
+
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", updateWidth);
+      return () => window.removeEventListener("resize", updateWidth);
+    }
+
+    const observer = new ResizeObserver(updateWidth);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [activeDelivery?.id, activeSlot?.status, isMobile, mobilePane]);
+
+  const computePdfScale = (basePageWidth: number) => {
+    const horizontalPadding = isMobile ? 24 : 36;
+    const containerWidth =
+      stageClientWidth > 0
+        ? stageClientWidth
+        : Math.max(320, window.innerWidth - (isMobile ? 16 : 520));
+    const availableWidth = Math.max(240, containerWidth - horizontalPadding);
+    const fitWidthScale = Math.max(0.25, Math.min(2.5, availableWidth / basePageWidth));
+    return zoomMode === "fit-width" ? fitWidthScale : fitWidthScale * viewerZoom;
+  };
+
   // 1b. Render current page from loaded main PDF document (cancels previous RenderTask cleanly)
   useEffect(() => {
     let cancelled = false;
@@ -455,10 +492,7 @@ export function StudioPage() {
       .then((page) => {
         if (cancelled) return;
         const baseViewport = page.getViewport({ scale: 1 });
-        const baseScale = isMobile
-          ? Math.max(0.42, Math.min(1.15, (window.innerWidth - 28) / baseViewport.width))
-          : 1.2;
-        const viewport = page.getViewport({ scale: baseScale * viewerZoom });
+        const viewport = page.getViewport({ scale: computePdfScale(baseViewport.width) });
         const canvas = mainCanvasRef.current;
         if (!canvas) return;
         const ctx = canvas.getContext("2d");
@@ -493,7 +527,7 @@ export function StudioPage() {
       cancelled = true;
       renderTask?.cancel();
     };
-  }, [mainPdfDoc, pageNumber, viewerZoom, isMobile, mobilePane]);
+  }, [mainPdfDoc, pageNumber, viewerZoom, zoomMode, stageClientWidth, isMobile, mobilePane]);
 
   // 2a. Load comparison Diff Overlay PDF document once per compare URL
   useEffect(() => {
@@ -543,10 +577,7 @@ export function StudioPage() {
       .then((page) => {
         if (cancelled) return;
         const baseViewport = page.getViewport({ scale: 1 });
-        const baseScale = isMobile
-          ? Math.max(0.42, Math.min(1.15, (window.innerWidth - 28) / baseViewport.width))
-          : 1.2;
-        const viewport = page.getViewport({ scale: baseScale * viewerZoom });
+        const viewport = page.getViewport({ scale: computePdfScale(baseViewport.width) });
         const currentCanvas = diffCanvasRef.current;
         if (!currentCanvas) return;
         const ctx = currentCanvas.getContext("2d");
@@ -574,7 +605,7 @@ export function StudioPage() {
       cancelled = true;
       renderTask?.cancel();
     };
-  }, [diffPdfDoc, pageNumber, viewerZoom, isMobile, mobilePane]);
+  }, [diffPdfDoc, pageNumber, viewerZoom, zoomMode, stageClientWidth, isMobile, mobilePane]);
 
   const invalidateAll = () => {
     queryClient.invalidateQueries({ queryKey: ["issue-slots", activeIssueId] });
@@ -1497,18 +1528,42 @@ export function StudioPage() {
                   size="icon"
                   variant="ghost"
                   className="h-7 w-7"
-                  onClick={() => setViewerZoom(viewerZoom - 0.15)}
+                  title="缩小"
+                  onClick={() => {
+                    const base = zoomMode === "fit-width" ? 1.0 : viewerZoom;
+                    setZoomMode("custom");
+                    setViewerZoom(base - 0.15);
+                  }}
                 >
                   <ZoomOut className="h-3.5 w-3.5" />
                 </Button>
-                <span className="font-mono text-xs w-11 text-center">
-                  {Math.round(viewerZoom * 100)}%
-                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setZoomMode("fit-width");
+                    setViewerZoom(1.0);
+                    if (stageScrollRef.current) stageScrollRef.current.scrollLeft = 0;
+                  }}
+                  title="适应容器宽度（fit-width）"
+                  className={cn(
+                    "h-7 px-1.5 rounded font-mono text-xs min-w-[3.25rem] text-center transition-colors cursor-pointer",
+                    zoomMode === "fit-width"
+                      ? "bg-primary/12 text-primary font-semibold"
+                      : "text-muted-foreground hover:bg-secondary hover:text-foreground"
+                  )}
+                >
+                  {zoomMode === "fit-width" ? "适宽" : `${Math.round(viewerZoom * 100)}%`}
+                </button>
                 <Button
                   size="icon"
                   variant="ghost"
                   className="h-7 w-7"
-                  onClick={() => setViewerZoom(viewerZoom + 0.15)}
+                  title="放大"
+                  onClick={() => {
+                    const base = zoomMode === "fit-width" ? 1.0 : viewerZoom;
+                    setZoomMode("custom");
+                    setViewerZoom(base + 0.15);
+                  }}
                 >
                   <ZoomIn className="h-3.5 w-3.5" />
                 </Button>
@@ -1530,34 +1585,35 @@ export function StudioPage() {
           {/* Mobile inline composer when user drew a box directly on canvas */}
           {isMobile && draftComposerCard}
 
-          {/* Interactive PDF + Konva Scrollable Stage */}
-          <div className="flex-1 overflow-auto flatplan-grid p-2.5 sm:p-4 flex flex-col items-center">
-            {viewerTool === "annotate" && (
-              <div className="mb-2.5">
-                <Badge variant="default" className="text-xs">
-                  框选批注模式已开启：在版面任意位置拖曳拉框写批注
-                </Badge>
-              </div>
-            )}
+          {/* Interactive PDF + Konva Scrollable Stage (safe centering: flush-left scroll without clipping when overflowing) */}
+          <div ref={stageScrollRef} className="flex-1 overflow-auto flatplan-grid p-2.5 sm:p-4">
+            <div className="min-w-full w-fit min-h-full flex flex-col items-start">
+              {viewerTool === "annotate" && (
+                <div className="mb-2.5 mx-auto">
+                  <Badge variant="default" className="text-xs">
+                    框选批注模式已开启：在版面任意位置拖曳拉框写批注
+                  </Badge>
+                </div>
+              )}
 
-            {!activeDelivery.normalized_pdf_url ? (
-              <div className="my-auto max-w-md rounded-2xl border border-dashed border-border bg-card p-6 text-center space-y-2">
-                <AlertTriangle className="h-7 w-7 mx-auto text-amber-500" />
-                <div className="font-editorial text-lg font-bold">该版本暂无可在线看样的 PDF</div>
-                <p className="text-sm text-muted-foreground">
-                  可能是 .indd 打包源包正在等待转换，或尚未生成标准化预览文件；请上传印刷 PDF 或点击上方「重跑体检」。
-                </p>
-              </div>
-            ) : pdfRenderError ? (
-              <div className="my-auto max-w-md rounded-2xl border border-destructive/40 bg-card p-6 text-center space-y-2">
-                <AlertTriangle className="h-7 w-7 mx-auto text-destructive" />
-                <div className="font-semibold text-destructive">{pdfRenderError}</div>
-              </div>
-            ) : (
-            <div
-              className="relative shadow-xl border border-border bg-white select-none shrink-0"
-              style={{ width: canvasSize.width, height: canvasSize.height }}
-            >
+              {!activeDelivery.normalized_pdf_url ? (
+                <div className="m-auto max-w-md rounded-2xl border border-dashed border-border bg-card p-6 text-center space-y-2">
+                  <AlertTriangle className="h-7 w-7 mx-auto text-amber-500" />
+                  <div className="font-editorial text-lg font-bold">该版本暂无可在线看样的 PDF</div>
+                  <p className="text-sm text-muted-foreground">
+                    可能是 .indd 打包源包正在等待转换，或尚未生成标准化预览文件；请上传印刷 PDF 或点击上方「重跑体检」。
+                  </p>
+                </div>
+              ) : pdfRenderError ? (
+                <div className="m-auto max-w-md rounded-2xl border border-destructive/40 bg-card p-6 text-center space-y-2">
+                  <AlertTriangle className="h-7 w-7 mx-auto text-destructive" />
+                  <div className="font-semibold text-destructive">{pdfRenderError}</div>
+                </div>
+              ) : (
+                <div
+                  className="relative mx-auto shadow-xl border border-border bg-white select-none shrink-0"
+                  style={{ width: canvasSize.width, height: canvasSize.height }}
+                >
               <canvas ref={mainCanvasRef} className="block" />
 
               {compareDelivery && (
@@ -1683,7 +1739,7 @@ export function StudioPage() {
 
             {/* Optional Mini Page Thumbnails Strip below canvas for multi-page deliveries */}
             {thumbs.length > 1 && (
-              <div className="mt-4 flex items-center gap-2 overflow-x-auto max-w-full pb-2">
+              <div className="mt-4 mx-auto flex items-center gap-2 overflow-x-auto max-w-full pb-2">
                 {thumbs.map((th, idx) => {
                   const pNum = th.page ?? idx + 1;
                   return (
@@ -1714,6 +1770,7 @@ export function StudioPage() {
                 })}
               </div>
             )}
+            </div>
           </div>
         </>
       )}
