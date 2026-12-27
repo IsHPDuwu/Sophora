@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 import re
 import uuid
 from uuid import UUID
 
+from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -24,9 +27,32 @@ from app.schemas.common import MessageResponse, PresignedDownloadResponse
 router = APIRouter(prefix="/assets", tags=["assets"])
 
 
-def _safe_filename(name: str) -> str:
-    cleaned = re.sub(r"[^\w.\-\u4e00-\u9fff]+", "_", name.strip())
-    return cleaned[:160] or "file.bin"
+def _safe_filename(name: str, fallback: str = "file.bin") -> str:
+    base = name.strip().replace("\\", "/").rsplit("/", 1)[-1]
+    cleaned = re.sub(r"[^\w.\-\u4e00-\u9fff]+", "_", base)
+    cleaned = re.sub(r"\.{2,}", ".", cleaned).strip("._")
+    return cleaned[:160] or fallback
+
+
+def _validate_asset_file_key(file_key: str, category: str, asset_id: UUID) -> None:
+    expected_prefix = f"assets/{category}/{asset_id}/"
+    if not file_key.startswith(expected_prefix):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="非法的资产对象存储路径，请使用 upload-init 返回的 file_key",
+        )
+    tail = file_key[len(expected_prefix) :]
+    if (
+        not tail
+        or "/" in tail
+        or "\\" in tail
+        or ".." in tail
+        or any(ord(ch) < 32 for ch in tail)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="资产文件名包含非法路径或控制字符",
+        )
 
 
 @router.get("", response_model=list[AssetResponse])
@@ -79,7 +105,7 @@ async def init_asset_upload(
         )
     asset_id = uuid.uuid4()
     safe_name = _safe_filename(body.filename)
-    safe_ver = _safe_filename(body.version_tag or "v1.0")
+    safe_ver = _safe_filename(body.version_tag or "v1.0", fallback="v1.0")
     file_key = f"assets/{body.category}/{asset_id}/{safe_ver}_{safe_name}"
 
     storage = get_storage()
@@ -108,6 +134,25 @@ async def create_asset_record(
             detail="仅超级管理员可发布全站通用资产",
         )
 
+    _validate_asset_file_key(body.file_key, body.category, body.asset_id)
+
+    if await db.get(PublicAsset, body.asset_id) is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该资产 ID 已登记，请重新初始化上传",
+        )
+
+    storage = get_storage()
+    try:
+        head = await asyncio.to_thread(storage.head_object, storage.bucket_archive, body.file_key)
+    except ClientError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="未检测到已上传的资产文件，请先完成直传后再提交登记",
+        ) from exc
+
+    actual_size = int(head.get("ContentLength", body.file_size))
+
     asset = PublicAsset(
         id=body.asset_id,
         publication_id=None if body.is_global else ctx.publication.id,
@@ -115,12 +160,18 @@ async def create_asset_record(
         name=body.name,
         description=body.description,
         file_key=body.file_key,
-        file_size=body.file_size,
+        file_size=actual_size,
         version_tag=body.version_tag,
         uploaded_by=ctx.user.id,
     )
     db.add(asset)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="该资产记录已存在"
+        ) from exc
     await db.refresh(asset)
     return AssetResponse(
         id=asset.id,
@@ -173,8 +224,10 @@ async def delete_asset(
     if asset.publication_id is not None and asset.publication_id != ctx.publication.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权删除其他刊物资产")
 
-    storage = get_storage()
-    storage.delete_object(storage.bucket_archive, asset.file_key)
+    file_key = asset.file_key
     await db.delete(asset)
     await db.commit()
+
+    storage = get_storage()
+    await asyncio.to_thread(storage.delete_object, storage.bucket_archive, file_key)
     return MessageResponse(message="资产已删除")

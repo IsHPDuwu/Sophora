@@ -22,6 +22,7 @@ engine: AsyncEngine = create_async_engine(
     settings.database_url,
     echo=False,
     pool_pre_ping=True,
+    pool_recycle=1800,
     pool_size=10,
     max_overflow=20,
 )
@@ -36,7 +37,11 @@ AsyncSessionLocal = async_sessionmaker(
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
     async with AsyncSessionLocal() as session:
-        yield session
+        try:
+            yield session
+        except Exception:
+            await session.rollback()
+            raise
 
 
 def create_worker_session_factory() -> tuple[AsyncEngine, async_sessionmaker[AsyncSession]]:

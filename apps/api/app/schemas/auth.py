@@ -1,9 +1,23 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+_BASIC_EMAIL_RE = re.compile(r"^[^\s@<>\"']+@[^\s@<>\"']+\.[^\s@<>\"']+$")
+
+
+def _clean_optional_email(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if not _BASIC_EMAIL_RE.match(cleaned):
+        raise ValueError("邮箱格式无效")
+    return cleaned
 
 
 class LoginRequest(BaseModel):
@@ -49,6 +63,19 @@ class UserCreateRequest(BaseModel):
     password: str = Field(..., min_length=6, max_length=128)
     is_super_admin: bool = False
 
+    @field_validator("display_name")
+    @classmethod
+    def _strip_display_name(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("显示名称不能为空白")
+        return cleaned
+
+    @field_validator("email")
+    @classmethod
+    def _validate_email(cls, v: str | None) -> str | None:
+        return _clean_optional_email(v)
+
 
 class UserUpdateRequest(BaseModel):
     display_name: str | None = Field(default=None, min_length=1, max_length=64)
@@ -56,6 +83,21 @@ class UserUpdateRequest(BaseModel):
     password: str | None = Field(default=None, min_length=6, max_length=128)
     is_super_admin: bool | None = None
     is_active: bool | None = None
+
+    @field_validator("display_name")
+    @classmethod
+    def _strip_display_name(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("显示名称不能为空白")
+        return cleaned
+
+    @field_validator("email")
+    @classmethod
+    def _validate_email(cls, v: str | None) -> str | None:
+        return _clean_optional_email(v)
 
 
 class ChangePasswordRequest(BaseModel):

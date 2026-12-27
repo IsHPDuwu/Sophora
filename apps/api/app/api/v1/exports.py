@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+import re
 from uuid import UUID
 
 from celery.result import AsyncResult
@@ -9,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.deps import PublicationContext, get_publication_context, require_pub_roles
+from app.core.security import get_redis_client
 from app.core.storage import get_storage
 from app.models.exports import IssueExport
 from app.models.issues import Issue, IssueSlot
@@ -22,7 +25,17 @@ from app.schemas.exports import (
 from app.workers.celery_app import celery_app
 from app.workers.tasks_assembly import run_issue_assembly
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["exports"])
+
+_EXPORT_TASK_OWNER_PREFIX = "sophora:export_task_pub:"
+_EXPORT_TASK_OWNER_TTL = 86400
+_CREDENTIAL_URL_RE = re.compile(r"://[^/\s@]+@")
+
+
+def _sanitize_task_error(raw_error: str) -> str:
+    redacted = _CREDENTIAL_URL_RE.sub("://***@", raw_error)
+    return redacted[:500]
 
 
 async def _serialize_exports(
@@ -133,6 +146,16 @@ async def trigger_issue_export(
         body.force_include_unapproved,
         body.inject_running_headers,
     )
+    try:
+        redis_client = await get_redis_client()
+        await redis_client.set(
+            f"{_EXPORT_TASK_OWNER_PREFIX}{task.id}",
+            str(ctx.publication.id),
+            ex=_EXPORT_TASK_OWNER_TTL,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to record export task owner for %s: %s", task.id, exc)
+
     return ExportTaskTriggerResponse(
         task_id=task.id,
         status="queued",
@@ -143,9 +166,29 @@ async def trigger_issue_export(
 @router.get("/exports/tasks/{task_id}", response_model=ExportTaskStatusResponse)
 async def get_export_task_status(
     task_id: str,
-    _ctx: PublicationContext = Depends(get_publication_context),
+    ctx: PublicationContext = Depends(get_publication_context),
+    db: AsyncSession = Depends(get_db),
 ) -> ExportTaskStatusResponse:
-    res = AsyncResult(task_id, app=celery_app)
+    try:
+        normalized_task_id = str(UUID(task_id))
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="任务 ID 格式无效"
+        ) from exc
+
+    owner_pub_id: str | None = None
+    try:
+        redis_client = await get_redis_client()
+        owner_pub_id = await redis_client.get(f"{_EXPORT_TASK_OWNER_PREFIX}{normalized_task_id}")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to lookup export task owner for %s: %s", normalized_task_id, exc)
+
+    if owner_pub_id is not None and owner_pub_id != str(ctx.publication.id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="无权查看其他刊物的导出任务"
+        )
+
+    res = AsyncResult(normalized_task_id, app=celery_app)
     state = res.state
     progress_msg: str | None = None
     export_id: UUID | None = None
@@ -157,12 +200,27 @@ async def get_export_task_status(
         progress_msg = res.result.get("progress_message")
         eid = res.result.get("export_id")
         if eid:
-            export_id = UUID(str(eid))
+            try:
+                export_id = UUID(str(eid))
+            except ValueError:
+                export_id = None
     elif state == "FAILURE":
-        error = str(res.info)
+        error = _sanitize_task_error(str(res.info))
+
+    if export_id is not None:
+        exp_rec = await db.get(IssueExport, export_id)
+        issue = await db.get(Issue, exp_rec.issue_id) if exp_rec else None
+        if not issue or issue.publication_id != ctx.publication.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail="无权查看其他刊物的导出结果"
+            )
+    elif owner_pub_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="导出任务不存在或已过期"
+        )
 
     return ExportTaskStatusResponse(
-        task_id=task_id,
+        task_id=normalized_task_id,
         state=state,
         progress_message=progress_msg,
         export_id=export_id,

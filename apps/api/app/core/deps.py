@@ -11,12 +11,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.security import decode_token
+from app.core.security import decode_token, is_token_revoked_for_user
 from app.models.users import Publication, PublicationMember, User
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
 VALID_ROLES = frozenset({"chief_editor", "text_editor", "designer", "proofreader"})
+_BEARER_HEADERS = {"WWW-Authenticate": "Bearer"}
 
 
 @dataclass
@@ -43,6 +44,7 @@ async def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="未提供访问令牌，请先登录",
+            headers=_BEARER_HEADERS,
         )
     try:
         payload = decode_token(credentials.credentials, expected_type="access")
@@ -51,13 +53,22 @@ async def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="访问令牌无效或已过期",
+            headers=_BEARER_HEADERS,
         ) from exc
+
+    if await is_token_revoked_for_user(user_id, payload.get("iat")):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="登录凭证已失效，请重新登录",
+            headers=_BEARER_HEADERS,
+        )
 
     user = await db.get(User, user_id)
     if not user or not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="账号不存在或已被停用",
+            headers=_BEARER_HEADERS,
         )
     return user
 
@@ -108,7 +119,7 @@ async def get_publication_context(
             detail="您无权访问该刊物工作空间",
         )
 
-    roles = set(membership.roles) if membership else set()
+    roles = set(membership.roles or []) if membership else set()
     if user.is_super_admin:
         roles = roles.union(VALID_ROLES)
 

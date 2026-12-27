@@ -1,15 +1,16 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1 import assets, auth, exports, issues, preflight, publications, slots, submissions
 from app.core.config import get_settings
-from app.core.database import AsyncSessionLocal
+from app.core.database import AsyncSessionLocal, engine
+from app.core.security import close_redis_client
 from app.services.bootstrap import bootstrap_system
 
 logging.basicConfig(
@@ -19,12 +20,37 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+def _warn_if_insecure_secrets() -> None:
+    cfg = get_settings()
+    if cfg.app_env != "production":
+        return
+    if (
+        len(cfg.jwt_secret_key) < 32
+        or cfg.jwt_secret_key.startswith("dev-insecure")
+        or "CHANGE_ME" in cfg.jwt_secret_key
+    ):
+        logger.warning("SECURITY WARNING: JWT_SECRET_KEY is weak or still using a default placeholder")
+    if (
+        len(cfg.onlyoffice_jwt_secret) < 16
+        or cfg.onlyoffice_jwt_secret.startswith("dev-insecure")
+        or "CHANGE_ME" in cfg.onlyoffice_jwt_secret
+    ):
+        logger.warning(
+            "SECURITY WARNING: ONLYOFFICE_JWT_SECRET is weak or still using a default placeholder"
+        )
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    _warn_if_insecure_secrets()
     async with AsyncSessionLocal() as db:
         await bootstrap_system(db)
     logger.info("Sophora Press API startup bootstrap completed")
-    yield
+    try:
+        yield
+    finally:
+        await close_redis_client()
+        await engine.dispose()
 
 
 settings = get_settings()
@@ -43,9 +69,29 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=[
+        "Authorization",
+        "Content-Type",
+        "X-Publication-ID",
+        "Accept",
+        "Origin",
+        "X-Requested-With",
+    ],
+    expose_headers=["Content-Disposition"],
 )
+
+
+@app.middleware("http")
+async def add_security_headers(
+    request: Request,
+    call_next: Callable[[Request], Awaitable[Response]],
+) -> Response:
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    return response
+
 
 API_PREFIX = "/api/v1"
 app.include_router(auth.router, prefix=API_PREFIX)
