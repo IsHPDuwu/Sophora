@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { apiClient, extractErrorMessage, type Schemas } from "@/lib/api";
-import { formatDateTime, ROLE_LABELS } from "@/lib/utils";
+import { formatDateTime, parseNumberInput, ROLE_LABELS } from "@/lib/utils";
 import { useActiveRoles, useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -40,6 +40,18 @@ export function SettingsPage() {
   const roles = useActiveRoles();
   const isChief = roles.has("chief_editor");
   const isSuper = Boolean(user?.is_super_admin);
+
+  const [activeTab, setActiveTab] = useState<string>(() =>
+    activePublicationId ? "members" : isSuper ? "admin" : "members"
+  );
+
+  useEffect(() => {
+    if (!activePublicationId && isSuper && activeTab !== "admin") {
+      setActiveTab("admin");
+    } else if (activePublicationId && !isSuper && activeTab === "admin") {
+      setActiveTab("members");
+    }
+  }, [activePublicationId, isSuper, activeTab]);
 
   // Member add/edit modal
   const [memberModalOpen, setMemberModalOpen] = useState(false);
@@ -89,6 +101,7 @@ export function SettingsPage() {
 
   const usersQuery = useQuery({
     queryKey: ["users"],
+    enabled: isChief || isSuper,
     queryFn: async () => {
       const { data, error } = await apiClient.GET("/api/v1/users");
       if (error || !data) throw new Error(extractErrorMessage(error));
@@ -147,10 +160,14 @@ export function SettingsPage() {
       if (error || !data) throw new Error(extractErrorMessage(error));
       return data;
     },
-    onSuccess: () => {
+    onSuccess: async (_data, _vars) => {
       toast.success("已保存成员兼岗角色配置");
       setMemberModalOpen(false);
       queryClient.invalidateQueries({ queryKey: ["pub-members", activePublicationId] });
+      if (selectedUserId === user?.id) {
+        const me = await apiClient.GET("/api/v1/auth/me");
+        if (me.data) setUser(me.data);
+      }
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
@@ -172,14 +189,15 @@ export function SettingsPage() {
   const savePubSpecsMutation = useMutation({
     mutationFn: async () => {
       if (!activePublicationId) return;
+      if (!specName.trim()) throw new Error("刊物名称不能为空");
       const { data, error } = await apiClient.PATCH("/api/v1/publications/{publication_id}", {
         params: { path: { publication_id: activePublicationId } },
         body: {
           name: specName.trim(),
           description: specDesc.trim() || null,
-          default_width_mm: Number(specW) || 210,
-          default_height_mm: Number(specH) || 297,
-          default_bleed_mm: Number(specBleed) || 3,
+          default_width_mm: parseNumberInput(specW, 210, { min: 10 }),
+          default_height_mm: parseNumberInput(specH, 297, { min: 10 }),
+          default_bleed_mm: parseNumberInput(specBleed, 3, { min: 0 }),
         },
       });
       if (error || !data) throw new Error(extractErrorMessage(error));
@@ -200,7 +218,7 @@ export function SettingsPage() {
       const { data, error } = await apiClient.PATCH("/api/v1/issues/{issue_id}", {
         params: { path: { issue_id: activeIssueId } },
         body: {
-          spine_width_mm: Number(issSpine) || 0,
+          spine_width_mm: parseNumberInput(issSpine, 0, { min: 0 }),
           toc_mode: issTocMode,
           status: issStatus,
         },
@@ -254,8 +272,10 @@ export function SettingsPage() {
       });
       if (error) throw new Error(extractErrorMessage(error));
     },
-    onSuccess: () => {
+    onSuccess: async () => {
       toast.success("刊物归档状态已更新");
+      const me = await apiClient.GET("/api/v1/auth/me");
+      if (me.data) setUser(me.data);
       queryClient.invalidateQueries({ queryKey: ["publications"] });
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
@@ -330,7 +350,7 @@ export function SettingsPage() {
         </p>
       </div>
 
-      <Tabs defaultValue={activePublicationId ? "members" : "admin"}>
+      <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList className="flex flex-wrap h-auto gap-1 w-full sm:w-auto justify-start">
           <TabsTrigger value="members" disabled={!activePublicationId}>
             <Users className="h-3.5 w-3.5 mr-1.5" /> 本刊成员与兼岗角色
@@ -405,7 +425,13 @@ export function SettingsPage() {
                         variant="ghost"
                         size="icon"
                         className="h-8 w-8 text-destructive"
-                        onClick={() => removeMemberMutation.mutate(m.user_id)}
+                        title="移出本刊"
+                        aria-label={`移出成员 ${m.display_name}`}
+                        onClick={() => {
+                          if (window.confirm(`确定将「${m.display_name}」移出当前刊物工作空间吗？`)) {
+                            removeMemberMutation.mutate(m.user_id);
+                          }
+                        }}
                       >
                         <Trash2 className="h-4 w-4" />
                       </Button>
@@ -437,8 +463,9 @@ export function SettingsPage() {
                   }}
                 >
                   <div>
-                    <Label>刊物名称</Label>
+                    <Label>刊物名称 *</Label>
                     <Input
+                      required
                       disabled={!isChief}
                       value={specName}
                       onChange={(e) => setSpecName(e.target.value)}
@@ -619,12 +646,18 @@ export function SettingsPage() {
                           size="sm"
                           variant="outline"
                           className="h-8 text-xs"
-                          onClick={() =>
+                          onClick={() => {
+                            if (
+                              !p.is_archived &&
+                              !window.confirm(`确定归档刊物「${p.name}」吗？归档后可随时启封。`)
+                            ) {
+                              return;
+                            }
                             toggleArchivePubMutation.mutate({
                               pubId: p.id,
                               archived: !p.is_archived,
-                            })
-                          }
+                            });
+                          }}
                         >
                           <Archive className="h-3.5 w-3.5" /> {p.is_archived ? "启封" : "归档"}
                         </Button>
@@ -632,7 +665,9 @@ export function SettingsPage() {
                           size="sm"
                           variant={p.id === activePublicationId ? "secondary" : "default"}
                           className="h-8 text-xs"
+                          disabled={p.id === activePublicationId}
                           onClick={() => {
+                            if (p.id === activePublicationId) return;
                             setActivePublicationId(p.id);
                             queryClient.invalidateQueries();
                             toast.success(`已切换至「${p.name}」`);
@@ -693,12 +728,18 @@ export function SettingsPage() {
                           size="sm"
                           variant={u.is_active ? "ghost" : "secondary"}
                           className="h-8 text-xs"
-                          onClick={() =>
+                          onClick={() => {
+                            if (
+                              u.is_active &&
+                              !window.confirm(`确定停用账号「${u.display_name} (@${u.username})」吗？`)
+                            ) {
+                              return;
+                            }
                             updateUserMutation.mutate({
                               userId: u.id,
                               body: { is_active: !u.is_active },
-                            })
-                          }
+                            });
+                          }}
                         >
                           {u.is_active ? (
                             <>

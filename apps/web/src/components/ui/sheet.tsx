@@ -48,33 +48,63 @@ export function SheetContent({
     readStoredVw(storageKey, defaultWidthVw, minWidthVw, maxWidthVw)
   );
   const [dragging, setDragging] = React.useState(false);
+  const dragCleanupRef = React.useRef<(() => void) | null>(null);
+
+  React.useEffect(() => {
+    setWidthVw(readStoredVw(storageKey, defaultWidthVw, minWidthVw, maxWidthVw));
+  }, [storageKey, defaultWidthVw, minWidthVw, maxWidthVw]);
+
+  React.useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    };
+  }, []);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!resizable) return;
     e.preventDefault();
+    dragCleanupRef.current?.();
     setDragging(true);
 
+    const calcClampedVw = (clientX: number) => {
+      if (window.innerWidth <= 0) return defaultWidthVw;
+      const vw = ((window.innerWidth - clientX) / window.innerWidth) * 100;
+      return Math.min(maxWidthVw, Math.max(minWidthVw, Number(vw.toFixed(1))));
+    };
+
     const onMove = (ev: PointerEvent) => {
-      const vw = ((window.innerWidth - ev.clientX) / window.innerWidth) * 100;
-      const clamped = Math.min(maxWidthVw, Math.max(minWidthVw, Number(vw.toFixed(1))));
-      setWidthVw(clamped);
+      setWidthVw(calcClampedVw(ev.clientX));
+    };
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      dragCleanupRef.current = null;
     };
 
     const onUp = (ev: PointerEvent) => {
       setDragging(false);
-      const vw = ((window.innerWidth - ev.clientX) / window.innerWidth) * 100;
-      const clamped = Math.min(maxWidthVw, Math.max(minWidthVw, Number(vw.toFixed(1))));
+      const clamped = calcClampedVw(ev.clientX);
+      setWidthVw(clamped);
       try {
         window.localStorage.setItem(storageKey, String(clamped));
       } catch {
         // ignore
       }
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
+      cleanup();
     };
 
+    const onCancel = () => {
+      setDragging(false);
+      cleanup();
+    };
+
+    dragCleanupRef.current = cleanup;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
   };
 
   const resetWidth = () => {
@@ -125,7 +155,10 @@ export function SheetContent({
           </div>
         )}
         {children}
-        <DialogPrimitive.Close className="absolute right-4 top-3.5 rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer">
+        <DialogPrimitive.Close
+          aria-label="关闭抽屉"
+          className="absolute right-4 top-3.5 rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+        >
           <X className="h-4 w-4" />
         </DialogPrimitive.Close>
       </DialogPrimitive.Content>

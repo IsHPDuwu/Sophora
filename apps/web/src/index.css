@@ -100,32 +100,3 @@
   background-image: radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--border) 70%, transparent) 1px, transparent 0);
   background-size: 20px 20px;
 }
-
-/* Tiptap editor clean editorial prose styling */
-.ProseMirror {
-  outline: none;
-  min-height: 280px;
-  line-height: 1.85;
-  font-size: 16px;
-}
-.ProseMirror h1 {
-  font-family: var(--font-serif);
-  font-size: 1.625rem;
-  font-weight: 700;
-  margin: 0.75rem 0 0.5rem;
-}
-.ProseMirror h2 {
-  font-family: var(--font-serif);
-  font-size: 1.375rem;
-  font-weight: 600;
-  margin: 0.75rem 0 0.4rem;
-}
-.ProseMirror p {
-  margin: 0.5rem 0;
-}
-.ProseMirror blockquote {
-  border-left: 3px solid var(--primary);
-  padding-left: 1rem;
-  color: var(--muted-foreground);
-  margin: 0.75rem 0;
-}

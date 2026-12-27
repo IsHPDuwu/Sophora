@@ -206,7 +206,7 @@ export function registerSandboxPythonCompletions(monaco: Monaco): void {
         return { suggestions: [] };
       }
 
-      const isImportClause = /\b(?:import|from)\s+[\w,\s]*$/.test(lineBeforeWord);
+      const isImportClause = /(?:^|;)\s*(?:import\s+[\w,\s]*|from\s+)$/.test(lineBeforeWord);
 
       // 5. AST whitelist module completions
       const moduleItems = AST_WHITELIST_MODULES.map((mod, idx) => ({
@@ -282,4 +282,15 @@ export function registerSandboxPythonCompletions(monaco: Monaco): void {
     marker: MODULE_INSTANCE_MARKER,
     disposable,
   };
+}
+
+/** Dispose registered Sophora sandbox Python completions on a Monaco instance. */
+export function disposeSandboxPythonCompletions(monaco: Monaco | null | undefined): void {
+  if (!monaco) return;
+  const host = monaco as unknown as Record<string, StoredRegistration | undefined>;
+  const existing = host[PROVIDER_DISPOSABLE_KEY];
+  if (existing) {
+    existing.disposable.dispose();
+    delete host[PROVIDER_DISPOSABLE_KEY];
+  }
 }

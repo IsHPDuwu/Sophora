@@ -36,6 +36,7 @@ import {
   formatSlotPageRange,
   getSlotPipelineStage,
   getSpreadModeBadge,
+  openSafeUrl,
   SLOT_TYPE_LABELS,
 } from "@/lib/utils";
 import { useIsMobile } from "@/lib/useIsMobile";
@@ -132,9 +133,15 @@ export function StudioPage() {
   );
   const [numPages, setNumPages] = useState(1);
   const [canvasSize, setCanvasSize] = useState({ width: 580, height: 820 });
-  const [activeFindingIdx, setActiveFindingIdx] = useState<number | null>(() =>
-    searchParams.get("finding") !== null ? Number(searchParams.get("finding")) : null
-  );
+  const [mainPdfDoc, setMainPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
+  const [diffPdfDoc, setDiffPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
+  const [pdfRenderError, setPdfRenderError] = useState<string | null>(null);
+  const [activeFindingIdx, setActiveFindingIdx] = useState<number | null>(() => {
+    const raw = searchParams.get("finding");
+    if (raw === null || raw.trim() === "") return null;
+    const parsed = Number(raw);
+    return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
+  });
   const [activeAnnotationId, setActiveAnnotationId] = useState<string | null>(null);
   const [inspectorTab, setInspectorTab] = useState<"preflight" | "annotations">("annotations");
 
@@ -153,6 +160,25 @@ export function StudioPage() {
 
   const mainCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const diffCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const prevIssueIdRef = useRef<string | null>(activeIssueId);
+  const prevSlotStatusRef = useRef<string | undefined>(undefined);
+
+  // Reset slot selection & URL params when actively switching to a different issue
+  useEffect(() => {
+    if (prevIssueIdRef.current && prevIssueIdRef.current !== activeIssueId) {
+      setSelectedSlotId(null);
+      setPageNumber(1);
+      setActiveFindingIdx(null);
+      const next = new URLSearchParams(searchParams);
+      if (next.has("slotId") || next.has("page") || next.has("finding")) {
+        next.delete("slotId");
+        next.delete("page");
+        next.delete("finding");
+        setSearchParams(next, { replace: true });
+      }
+    }
+    prevIssueIdRef.current = activeIssueId;
+  }, [activeIssueId]);
 
   // Sync URL ?tab= / ?slotId= / ?page= / ?finding=
   useEffect(() => {
@@ -172,9 +198,12 @@ export function StudioPage() {
       const parsed = Math.max(1, Number(pPage) || 1);
       setPageNumber(parsed);
     }
-    if (pFinding !== null) {
-      setActiveFindingIdx(Number(pFinding));
-      setInspectorTab("preflight");
+    if (pFinding !== null && pFinding.trim() !== "") {
+      const parsedFinding = Number(pFinding);
+      if (Number.isInteger(parsedFinding) && parsedFinding >= 0) {
+        setActiveFindingIdx(parsedFinding);
+        setInspectorTab("preflight");
+      }
     }
   }, [searchParams]);
 
@@ -278,6 +307,54 @@ export function StudioPage() {
     }
   }, [deliveries, selectedDeliveryId]);
 
+  // Prevent comparing a delivery with itself
+  useEffect(() => {
+    if (compareDeliveryId && compareDeliveryId === activeDelivery?.id) {
+      setCompareDeliveryId("");
+    }
+  }, [activeDelivery?.id, compareDeliveryId]);
+
+  // Refresh deliveries immediately when active slot finishes preflight_running
+  useEffect(() => {
+    if (
+      prevSlotStatusRef.current === "preflight_running" &&
+      activeSlot?.status &&
+      activeSlot.status !== "preflight_running" &&
+      activeSlotId
+    ) {
+      queryClient.invalidateQueries({ queryKey: ["slot-deliveries", activeSlotId] });
+    }
+    prevSlotStatusRef.current = activeSlot?.status;
+  }, [activeSlotId, activeSlot?.status, queryClient]);
+
+  // Clear in-progress draft annotation box on page/delivery/slot/tool change
+  useEffect(() => {
+    setIsDrawing(false);
+    setDrawStart(null);
+    setDraftBox(null);
+  }, [pageNumber, activeDelivery?.id, activeSlotId]);
+
+  useEffect(() => {
+    if (viewerTool !== "annotate") {
+      setIsDrawing(false);
+      setDrawStart(null);
+    }
+  }, [viewerTool]);
+
+  // End Konva box-draw safely even if pointer is released outside the stage
+  useEffect(() => {
+    if (!isDrawing) return;
+    const finishDrawing = () => setIsDrawing(false);
+    window.addEventListener("mouseup", finishDrawing);
+    window.addEventListener("pointerup", finishDrawing);
+    window.addEventListener("pointercancel", finishDrawing);
+    return () => {
+      window.removeEventListener("mouseup", finishDrawing);
+      window.removeEventListener("pointerup", finishDrawing);
+      window.removeEventListener("pointercancel", finishDrawing);
+    };
+  }, [isDrawing]);
+
   // Annotations of active delivery
   const annotationsQuery = useQuery({
     queryKey: ["delivery-annotations", activeDelivery?.id],
@@ -314,29 +391,68 @@ export function StudioPage() {
   // Smartly pick inspector tab when delivery loads
   useEffect(() => {
     if (!activeDelivery) return;
+    const reportLen = (activeDelivery.preflight_report ?? []).length;
     if (searchParams.get("finding") !== null) {
       setInspectorTab("preflight");
-    } else if (!activeDelivery.preflight_passed && findings.length > 0) {
+    } else if (!activeDelivery.preflight_passed && reportLen > 0) {
       setInspectorTab("preflight");
     } else {
       setInspectorTab("annotations");
     }
   }, [activeDelivery?.id]);
 
-  // Render main PDF page via PDF.js
+  // 1a. Load main PDF document once per delivery URL (cleanly destroys worker/doc on change or unmount)
   useEffect(() => {
     let cancelled = false;
+    let loadedDoc: pdfjsLib.PDFDocumentProxy | null = null;
     const pdfUrl = activeDelivery?.normalized_pdf_url;
-    if ((isMobile && mobilePane !== "canvas") || !pdfUrl || !mainCanvasRef.current) return;
+
+    setMainPdfDoc(null);
+    setPdfRenderError(null);
+    if (!pdfUrl) {
+      setNumPages(1);
+      return;
+    }
 
     const loadingTask = pdfjsLib.getDocument({ url: pdfUrl, withCredentials: false });
     loadingTask.promise
-      .then(async (pdf) => {
-        if (cancelled) return;
+      .then((pdf) => {
+        if (cancelled) {
+          pdf.destroy().catch(() => {});
+          return;
+        }
+        loadedDoc = pdf;
         setNumPages(pdf.numPages);
-        const clampedPage = Math.min(Math.max(1, pageNumber), pdf.numPages);
-        if (clampedPage !== pageNumber) setPageNumber(clampedPage);
-        const page = await pdf.getPage(clampedPage);
+        setPageNumber((prev) => Math.min(Math.max(1, prev), pdf.numPages));
+        setMainPdfDoc(pdf);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          const msg = `PDF 加载失败：${String(err)}`;
+          setPdfRenderError(msg);
+          toast.error(msg);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      if (loadedDoc) {
+        loadedDoc.destroy().catch(() => {});
+      }
+      loadingTask.destroy().catch(() => {});
+    };
+  }, [activeDelivery?.normalized_pdf_url]);
+
+  // 1b. Render current page from loaded main PDF document (cancels previous RenderTask cleanly)
+  useEffect(() => {
+    let cancelled = false;
+    let renderTask: pdfjsLib.RenderTask | null = null;
+    if ((isMobile && mobilePane !== "canvas") || !mainPdfDoc || !mainCanvasRef.current) return;
+
+    const clampedPage = Math.min(Math.max(1, pageNumber), mainPdfDoc.numPages);
+    mainPdfDoc
+      .getPage(clampedPage)
+      .then((page) => {
         if (cancelled) return;
         const baseViewport = page.getViewport({ scale: 1 });
         const baseScale = isMobile
@@ -347,56 +463,118 @@ export function StudioPage() {
         if (!canvas) return;
         const ctx = canvas.getContext("2d");
         if (!ctx) return;
-        canvas.width = Math.floor(viewport.width);
-        canvas.height = Math.floor(viewport.height);
-        setCanvasSize({ width: canvas.width, height: canvas.height });
-        await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+
+        const cssW = Math.floor(viewport.width);
+        const cssH = Math.floor(viewport.height);
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.floor(cssW * dpr);
+        canvas.height = Math.floor(cssH * dpr);
+        canvas.style.width = `${cssW}px`;
+        canvas.style.height = `${cssH}px`;
+        setCanvasSize({ width: cssW, height: cssH });
+
+        renderTask = page.render({
+          canvasContext: ctx,
+          viewport,
+          canvas,
+          transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
+        });
+        return renderTask.promise;
       })
-      .catch((err) => {
-        if (!cancelled) {
-          toast.error(`PDF 渲染失败：${String(err)}`);
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        if (err && typeof err === "object" && "name" in err && err.name === "RenderingCancelledException") {
+          return;
         }
+        toast.error(`PDF 渲染失败：${String(err)}`);
       });
 
     return () => {
       cancelled = true;
-      loadingTask.destroy().catch(() => {});
+      renderTask?.cancel();
     };
-  }, [activeDelivery?.normalized_pdf_url, pageNumber, viewerZoom, isMobile, mobilePane]);
+  }, [mainPdfDoc, pageNumber, viewerZoom, isMobile, mobilePane]);
 
-  // Render translucent Diff Overlay comparison version
+  // 2a. Load comparison Diff Overlay PDF document once per compare URL
   useEffect(() => {
     let cancelled = false;
+    let loadedDoc: pdfjsLib.PDFDocumentProxy | null = null;
     const diffUrl = compareDelivery?.normalized_pdf_url;
-    if ((isMobile && mobilePane !== "canvas") || !diffUrl || !diffCanvasRef.current) return;
+
+    setDiffPdfDoc(null);
+    if (!diffUrl) return;
 
     const loadingTask = pdfjsLib.getDocument({ url: diffUrl, withCredentials: false });
     loadingTask.promise
-      .then(async (pdf) => {
-        if (cancelled) return;
-        const clampedPage = Math.min(Math.max(1, pageNumber), pdf.numPages);
-        const page = await pdf.getPage(clampedPage);
+      .then((pdf) => {
+        if (cancelled) {
+          pdf.destroy().catch(() => {});
+          return;
+        }
+        loadedDoc = pdf;
+        setDiffPdfDoc(pdf);
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      if (loadedDoc) {
+        loadedDoc.destroy().catch(() => {});
+      }
+      loadingTask.destroy().catch(() => {});
+    };
+  }, [compareDelivery?.normalized_pdf_url]);
+
+  // 2b. Render matching page of Diff Overlay PDF (clears canvas if compare PDF lacks that page)
+  useEffect(() => {
+    let cancelled = false;
+    let renderTask: pdfjsLib.RenderTask | null = null;
+    const canvas = diffCanvasRef.current;
+    if ((isMobile && mobilePane !== "canvas") || !diffPdfDoc || !canvas) return;
+
+    if (pageNumber > diffPdfDoc.numPages) {
+      const ctx = canvas.getContext("2d");
+      ctx?.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
+
+    diffPdfDoc
+      .getPage(pageNumber)
+      .then((page) => {
         if (cancelled) return;
         const baseViewport = page.getViewport({ scale: 1 });
         const baseScale = isMobile
           ? Math.max(0.42, Math.min(1.15, (window.innerWidth - 28) / baseViewport.width))
           : 1.2;
         const viewport = page.getViewport({ scale: baseScale * viewerZoom });
-        const canvas = diffCanvasRef.current;
-        if (!canvas) return;
-        const ctx = canvas.getContext("2d");
+        const currentCanvas = diffCanvasRef.current;
+        if (!currentCanvas) return;
+        const ctx = currentCanvas.getContext("2d");
         if (!ctx) return;
-        canvas.width = Math.floor(viewport.width);
-        canvas.height = Math.floor(viewport.height);
-        await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+
+        const cssW = Math.floor(viewport.width);
+        const cssH = Math.floor(viewport.height);
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        currentCanvas.width = Math.floor(cssW * dpr);
+        currentCanvas.height = Math.floor(cssH * dpr);
+        currentCanvas.style.width = `${cssW}px`;
+        currentCanvas.style.height = `${cssH}px`;
+
+        renderTask = page.render({
+          canvasContext: ctx,
+          viewport,
+          canvas: currentCanvas,
+          transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
+        });
+        return renderTask.promise;
       })
       .catch(() => {});
 
     return () => {
       cancelled = true;
-      loadingTask.destroy().catch(() => {});
+      renderTask?.cancel();
     };
-  }, [compareDelivery?.normalized_pdf_url, pageNumber, viewerZoom, isMobile, mobilePane]);
+  }, [diffPdfDoc, pageNumber, viewerZoom, isMobile, mobilePane]);
 
   const invalidateAll = () => {
     queryClient.invalidateQueries({ queryKey: ["issue-slots", activeIssueId] });
@@ -444,8 +622,10 @@ export function StudioPage() {
       if (compResp.error || !compResp.data) {
         throw new Error(extractErrorMessage(compResp.error, "触发沙箱体检失败"));
       }
+      let resolvedCount = 0;
+      let failedCount = 0;
       if (opts.resolveAnnIds.length > 0) {
-        await Promise.allSettled(
+        const results = await Promise.allSettled(
           opts.resolveAnnIds.map((annId) =>
             apiClient.PATCH("/api/v1/annotations/{annotation_id}", {
               params: { path: { annotation_id: annId } },
@@ -453,14 +633,24 @@ export function StudioPage() {
             })
           )
         );
+        for (const r of results) {
+          if (r.status === "fulfilled" && !r.value.error) {
+            resolvedCount += 1;
+          } else {
+            failedCount += 1;
+          }
+        }
       }
-      return { delivery: compResp.data, resolvedCount: opts.resolveAnnIds.length };
+      return { delivery: compResp.data, resolvedCount, failedCount };
     },
-    onSuccess: ({ delivery, resolvedCount }) => {
+    onSuccess: ({ delivery, resolvedCount, failedCount }) => {
       toast.success(
         `v${delivery.version_num} 已上传并进入无网沙箱体检` +
           (resolvedCount > 0 ? `，已同步标为已修改 ${resolvedCount} 条批注` : "")
       );
+      if (failedCount > 0) {
+        toast.warning(`有 ${failedCount} 条批注未能自动标记为已修改，请稍后手动更新`);
+      }
       setUploadDialogOpen(false);
       setUploadFile(null);
       setCheckedAnnIds([]);
@@ -552,7 +742,9 @@ export function StudioPage() {
       toast.error(extractErrorMessage(error));
       return;
     }
-    window.open(data.download_url, "_blank", "noopener,noreferrer");
+    if (!openSafeUrl(data.download_url)) {
+      toast.error("素材包下载链接无效");
+    }
   };
 
   const handleDroppedFile = (file: File) => {
@@ -1041,7 +1233,20 @@ export function StudioPage() {
             )}
             variant={readyToApprove ? "default" : "secondary"}
             disabled={approveMutation.isPending}
-            onClick={() => approveMutation.mutate(!activeDelivery.preflight_passed)}
+            onClick={() => {
+              const force = !activeDelivery.preflight_passed;
+              if (
+                (!readyToApprove) &&
+                !window.confirm(
+                  force
+                    ? "当前版本尚有未通过的沙箱体检项，确认以主编特权强制签发过审吗？"
+                    : "当前版本仍有未核验销项的校对批注，确认直接签发过审吗？"
+                )
+              ) {
+                return;
+              }
+              approveMutation.mutate(force);
+            }}
             title={
               readyToApprove
                 ? "体检通过且所有批注已核验，可立即签发过审"
@@ -1068,7 +1273,9 @@ export function StudioPage() {
         setDragOverCanvas(true);
       }}
       onDragLeave={(e) => {
-        if (e.currentTarget === e.target) setDragOverCanvas(false);
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setDragOverCanvas(false);
+        }
       }}
       onDrop={(e) => {
         e.preventDefault();
@@ -1333,6 +1540,20 @@ export function StudioPage() {
               </div>
             )}
 
+            {!activeDelivery.normalized_pdf_url ? (
+              <div className="my-auto max-w-md rounded-2xl border border-dashed border-border bg-card p-6 text-center space-y-2">
+                <AlertTriangle className="h-7 w-7 mx-auto text-amber-500" />
+                <div className="font-editorial text-lg font-bold">该版本暂无可在线看样的 PDF</div>
+                <p className="text-sm text-muted-foreground">
+                  可能是 .indd 打包源包正在等待转换，或尚未生成标准化预览文件；请上传印刷 PDF 或点击上方「重跑体检」。
+                </p>
+              </div>
+            ) : pdfRenderError ? (
+              <div className="my-auto max-w-md rounded-2xl border border-destructive/40 bg-card p-6 text-center space-y-2">
+                <AlertTriangle className="h-7 w-7 mx-auto text-destructive" />
+                <div className="font-semibold text-destructive">{pdfRenderError}</div>
+              </div>
+            ) : (
             <div
               className="relative shadow-xl border border-border bg-white select-none shrink-0"
               style={{ width: canvasSize.width, height: canvasSize.height }}
@@ -1400,7 +1621,7 @@ export function StudioPage() {
                       })}
 
                     {viewerShowAnnotations &&
-                      pageAnnotations.map((a, idx) => {
+                      pageAnnotations.map((a) => {
                         const b = a.bbox as {
                           x?: number;
                           y?: number;
@@ -1418,6 +1639,7 @@ export function StudioPage() {
                               ? "#0284c7"
                               : "#c23b2b";
                         const isFocused = activeAnnotationId === a.id;
+                        const globalNumber = annotations.indexOf(a) + 1;
                         return (
                           <Fragment key={a.id}>
                             <Rect
@@ -1432,7 +1654,7 @@ export function StudioPage() {
                             <KonvaText
                               x={x + 2}
                               y={Math.max(2, y - 16)}
-                              text={`#${idx + 1} ${a.status.toUpperCase()}`}
+                              text={`#${globalNumber} ${a.status.toUpperCase()}`}
                               fontSize={12}
                               fontStyle="bold"
                               fill={color}
@@ -1457,6 +1679,7 @@ export function StudioPage() {
                 </Stage>
               </div>
             </div>
+            )}
 
             {/* Optional Mini Page Thumbnails Strip below canvas for multi-page deliveries */}
             {thumbs.length > 1 && (

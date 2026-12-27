@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { components } from "@/api/schema";
@@ -79,12 +80,20 @@ export const useAppStore = create<AppState>()(
       viewerShowAnnotations: true,
 
       setAuth: (accessToken, user) => {
+        const prevUser = get().user;
         const currentPub = get().activePublicationId;
         const validPub =
           user.memberships.find((m) => m.publication_id === currentPub)?.publication_id ??
           user.memberships[0]?.publication_id ??
           null;
-        set({ accessToken, user, activePublicationId: validPub });
+        const userChanged = Boolean(prevUser && prevUser.id !== user.id);
+        const pubChanged = validPub !== currentPub;
+        set({
+          accessToken,
+          user,
+          activePublicationId: validPub,
+          ...(userChanged || pubChanged ? { activeIssueId: null } : {}),
+        });
       },
 
       setUser: (user) => {
@@ -93,7 +102,11 @@ export const useAppStore = create<AppState>()(
           user.memberships.find((m) => m.publication_id === currentPub)?.publication_id ??
           user.memberships[0]?.publication_id ??
           null;
-        set({ user, activePublicationId: validPub });
+        set({
+          user,
+          activePublicationId: validPub,
+          ...(validPub !== currentPub ? { activeIssueId: null } : {}),
+        });
       },
 
       clearAuth: () =>
@@ -102,9 +115,24 @@ export const useAppStore = create<AppState>()(
           user: null,
           activePublicationId: null,
           activeIssueId: null,
+          commandPaletteOpen: false,
+          createIssueModalOpen: false,
+          viewerZoom: 1.0,
+          viewerTool: "pan",
+          viewerDiffOpacity: 0.45,
+          viewerShowPreflightBoxes: true,
+          viewerShowAnnotations: true,
         }),
 
-      setActivePublicationId: (id) => set({ activePublicationId: id, activeIssueId: null }),
+      setActivePublicationId: (id) => {
+        if (id === get().activePublicationId) return;
+        set({
+          activePublicationId: id,
+          activeIssueId: null,
+          createIssueModalOpen: false,
+          viewerTool: "pan",
+        });
+      },
       setActiveIssueId: (id) => set({ activeIssueId: id }),
       setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
       setCreateIssueModalOpen: (createIssueModalOpen) => set({ createIssueModalOpen }),
@@ -135,11 +163,15 @@ export const useAppStore = create<AppState>()(
       version: 1,
       migrate: (persistedState: unknown, version: number) => {
         const state = (persistedState ?? {}) as Record<string, unknown>;
+        const validTheme =
+          state.theme === "system" || state.theme === "light" || state.theme === "dark"
+            ? state.theme
+            : "system";
         if (version < 1) {
           // Upgrade legacy light/dark-only storage to follow system by default
           return { ...state, theme: "system" };
         }
-        return state;
+        return { ...state, theme: validTheme };
       },
       partialize: (state) => ({
         activePublicationId: state.activePublicationId,
@@ -150,13 +182,21 @@ export const useAppStore = create<AppState>()(
   )
 );
 
-export function useActiveRoles(): Set<string> {
+const SUPER_ADMIN_ROLES: ReadonlySet<string> = new Set([
+  "chief_editor",
+  "text_editor",
+  "designer",
+  "proofreader",
+]);
+const EMPTY_ROLES: ReadonlySet<string> = new Set();
+
+export function useActiveRoles(): ReadonlySet<string> {
   const user = useAppStore((s) => s.user);
   const pubId = useAppStore((s) => s.activePublicationId);
-  if (!user) return new Set();
-  if (user.is_super_admin) {
-    return new Set(["chief_editor", "text_editor", "designer", "proofreader"]);
-  }
-  const m = user.memberships.find((item) => item.publication_id === pubId);
-  return new Set(m?.roles ?? []);
+  return useMemo(() => {
+    if (!user) return EMPTY_ROLES;
+    if (user.is_super_admin) return SUPER_ADMIN_ROLES;
+    const m = user.memberships.find((item) => item.publication_id === pubId);
+    return new Set(m?.roles ?? []);
+  }, [user, pubId]);
 }

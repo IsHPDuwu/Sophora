@@ -5,6 +5,65 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+/** Validate URL protocol (http/https only) before opening in a new tab. */
+export function openSafeUrl(rawUrl: string | null | undefined): boolean {
+  if (!rawUrl || typeof window === "undefined") return false;
+  try {
+    const parsed = new URL(rawUrl, window.location.origin);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return false;
+    }
+    window.open(parsed.href, "_blank", "noopener,noreferrer");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Copy text to clipboard with safe fallback for restricted/non-HTTPS contexts. */
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // fall through to textarea fallback
+    }
+  }
+  if (typeof document === "undefined") return false;
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "-9999px";
+  textarea.style.left = "-9999px";
+  document.body.appendChild(textarea);
+  try {
+    textarea.select();
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    textarea.remove();
+  }
+}
+
+/** Parse numeric form inputs without silently discarding valid `0` values. */
+export function parseNumberInput(
+  raw: string,
+  fallback: number,
+  options?: { min?: number; max?: number; integer?: boolean }
+): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) return fallback;
+  let value = options?.integer ? Math.round(parsed) : parsed;
+  if (options?.min !== undefined) value = Math.max(options.min, value);
+  if (options?.max !== undefined) value = Math.min(options.max, value);
+  return value;
+}
+
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   const units = ["B", "KB", "MB", "GB"];

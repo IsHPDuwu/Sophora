@@ -1,17 +1,36 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { apiClient, extractErrorMessage } from "@/lib/api";
+import { apiClient, extractErrorMessage, invalidateAuthSession } from "@/lib/api";
 import { useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/input";
 
+function getSafeRedirectTarget(state: unknown): string {
+  if (state && typeof state === "object" && "from" in state) {
+    const raw = (state as { from?: unknown }).from;
+    if (
+      typeof raw === "string" &&
+      raw.startsWith("/") &&
+      !raw.startsWith("//") &&
+      !raw.startsWith("/login")
+    ) {
+      return raw;
+    }
+  }
+  return "/";
+}
+
 export function LoginPage() {
   const navigate = useNavigate();
+  const location = useLocation();
+  const user = useAppStore((s) => s.user);
+  const accessToken = useAppStore((s) => s.accessToken);
   const setAuth = useAppStore((s) => s.setAuth);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const redirectTarget = getSafeRedirectTarget(location.state);
 
   const loginMutation = useMutation({
     mutationFn: async () => {
@@ -22,12 +41,17 @@ export function LoginPage() {
       return data;
     },
     onSuccess: (data) => {
+      invalidateAuthSession();
       setAuth(data.access_token, data.user);
       toast.success(`欢迎回来，${data.user.display_name}`);
-      navigate("/", { replace: true });
+      navigate(redirectTarget, { replace: true });
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
+
+  if (user && accessToken) {
+    return <Navigate to={redirectTarget} replace />;
+  }
 
   return (
     <div className="min-h-screen grid lg:grid-cols-2 bg-background">

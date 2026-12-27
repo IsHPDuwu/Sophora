@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { apiClient, extractErrorMessage } from "@/lib/api";
-import { cn, formatDateTime, getSpreadModeBadge } from "@/lib/utils";
+import { cn, copyTextToClipboard, formatDateTime, getSpreadModeBadge, openSafeUrl } from "@/lib/utils";
 import { useIsMobile } from "@/lib/useIsMobile";
 import { useActiveRoles, useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
@@ -38,7 +38,10 @@ export function AssemblyExportPage() {
   const [versionLabel, setVersionLabel] = useState("一校清样合刊");
   const [forceUnapproved, setForceUnapproved] = useState(true);
   const [injectHeaders, setInjectHeaders] = useState(true);
-  const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
+  const [activeTask, setActiveTask] = useState<{ taskId: string; issueId: string } | null>(null);
+
+  const activeTaskId = activeTask?.taskId ?? null;
+  const isCurrentIssueExporting = Boolean(activeTask && activeTask.issueId === activeIssueId);
 
   const dashboardQuery = useQuery({
     queryKey: ["issue-dashboard", activeIssueId],
@@ -79,22 +82,34 @@ export function AssemblyExportPage() {
 
   useEffect(() => {
     const st = taskStatusQuery.data;
-    if (!st) return;
+    if (!st || !activeTask) return;
     if (st.state === "SUCCESS") {
       toast.success("全刊双轨拼版导出完成！");
-      setActiveTaskId(null);
-      queryClient.invalidateQueries({ queryKey: ["issue-exports", activeIssueId] });
+      const targetIssueId = activeTask.issueId;
+      setActiveTask(null);
+      queryClient.invalidateQueries({ queryKey: ["issue-exports", targetIssueId] });
     } else if (st.state === "FAILURE") {
       toast.error(`合刊失败：${st.error ?? "未知错误"}`);
-      setActiveTaskId(null);
+      setActiveTask(null);
+    } else if (st.state === "REVOKED") {
+      toast.error("拼版导出任务已取消");
+      setActiveTask(null);
     }
-  }, [taskStatusQuery.data, activeIssueId, queryClient]);
+  }, [taskStatusQuery.data, activeTask, queryClient]);
+
+  useEffect(() => {
+    if (taskStatusQuery.isError && activeTask) {
+      toast.error(`查询导出任务状态失败：${extractErrorMessage(taskStatusQuery.error)}`);
+      setActiveTask(null);
+    }
+  }, [taskStatusQuery.isError, taskStatusQuery.error, activeTask]);
 
   const triggerExportMutation = useMutation({
     mutationFn: async () => {
       if (!activeIssueId) throw new Error("请先选择刊期");
+      const issueIdAtTrigger = activeIssueId;
       const { data, error } = await apiClient.POST("/api/v1/issues/{issue_id}/exports", {
-        params: { path: { issue_id: activeIssueId } },
+        params: { path: { issue_id: issueIdAtTrigger } },
         body: {
           version_label: versionLabel.trim() || "合成版本",
           force_include_unapproved: forceUnapproved,
@@ -102,11 +117,11 @@ export function AssemblyExportPage() {
         },
       });
       if (error || !data) throw new Error(extractErrorMessage(error));
-      return data;
+      return { res: data, issueId: issueIdAtTrigger };
     },
-    onSuccess: (res) => {
+    onSuccess: ({ res, issueId }) => {
       toast.success(res.message);
-      setActiveTaskId(res.task_id);
+      setActiveTask({ taskId: res.task_id, issueId });
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
   });
@@ -159,8 +174,12 @@ export function AssemblyExportPage() {
     const text = tocPreview
       .map((item) => `{{${item.code}}}\tP${String(item.startPage).padStart(2, "0")}\t[${item.section}] ${item.title}`)
       .join("\n");
-    await navigator.clipboard.writeText(text || "暂无目录条目");
-    toast.success("已复制目录占位符对照表到剪贴板");
+    const ok = await copyTextToClipboard(text || "暂无目录条目");
+    if (ok) {
+      toast.success("已复制目录占位符对照表到剪贴板");
+    } else {
+      toast.error("复制到剪贴板失败，请手动选取复制");
+    }
   };
 
   const healthChecks = [
@@ -280,7 +299,7 @@ export function AssemblyExportPage() {
             </label>
           </div>
 
-          {activeTaskId && (
+          {isCurrentIssueExporting && (
             <div className="rounded-lg border border-primary/30 bg-accent/50 p-3 text-sm flex items-center gap-2.5">
               <Loader2 className="h-4 w-4 animate-spin text-primary shrink-0" />
               <div>
@@ -294,11 +313,15 @@ export function AssemblyExportPage() {
 
           <Button
             className="w-full h-10"
-            disabled={!isChief || triggerExportMutation.isPending || Boolean(activeTaskId)}
+            disabled={!isChief || triggerExportMutation.isPending || Boolean(activeTask)}
             onClick={() => triggerExportMutation.mutate()}
           >
             <Printer className="h-4 w-4" />
-            {activeTaskId ? "正在拼版合成..." : "生成双轨成刊包"}
+            {isCurrentIssueExporting
+              ? "正在拼版合成..."
+              : activeTask
+                ? "其他刊期拼版任务运行中..."
+                : "生成双轨成刊包"}
           </Button>
           {!isChief && (
             <p className="text-xs text-muted-foreground text-center">
@@ -416,9 +439,11 @@ export function AssemblyExportPage() {
                         size="sm"
                         variant="outline"
                         className="h-8 text-xs"
-                        onClick={() =>
-                          window.open(exp.cover_print_url!, "_blank", "noopener,noreferrer")
-                        }
+                        onClick={() => {
+                          if (!openSafeUrl(exp.cover_print_url)) {
+                            toast.error("外封下载链接无效");
+                          }
+                        }}
                       >
                         <FileArchive className="h-3.5 w-3.5 text-primary" /> 00_Cover_Spread.pdf
                       </Button>
@@ -427,9 +452,11 @@ export function AssemblyExportPage() {
                       <Button
                         size="sm"
                         className="h-8 text-xs"
-                        onClick={() =>
-                          window.open(exp.inner_print_url!, "_blank", "noopener,noreferrer")
-                        }
+                        onClick={() => {
+                          if (!openSafeUrl(exp.inner_print_url)) {
+                            toast.error("内芯下载链接无效");
+                          }
+                        }}
                       >
                         <Download className="h-3.5 w-3.5" /> 01_Inner_Body.pdf
                       </Button>
@@ -446,9 +473,11 @@ export function AssemblyExportPage() {
                       size="sm"
                       variant="secondary"
                       className="h-8 text-xs w-full justify-start"
-                      onClick={() =>
-                        window.open(exp.digital_reader_url!, "_blank", "noopener,noreferrer")
-                      }
+                      onClick={() => {
+                        if (!openSafeUrl(exp.digital_reader_url)) {
+                          toast.error("电子版下载链接无效");
+                        }
+                      }}
                     >
                       <Sparkles className="h-3.5 w-3.5 text-primary" /> 下载电子阅读一体化 PDF
                     </Button>
@@ -484,7 +513,19 @@ export function AssemblyExportPage() {
         </Button>
       </div>
 
-      {activeIssue &&
+      {dashboardQuery.isLoading ? (
+        <div className="flex-1 flex items-center justify-center p-8 text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin mr-2" /> 正在加载拼版与成刊工坊...
+        </div>
+      ) : dashboardQuery.isError ? (
+        <div className="flex-1 flex flex-col items-center justify-center p-8 gap-3 text-sm text-destructive">
+          <div>加载刊期合刊状态失败：{extractErrorMessage(dashboardQuery.error)}</div>
+          <Button size="sm" variant="outline" onClick={() => dashboardQuery.refetch()}>
+            重新加载
+          </Button>
+        </div>
+      ) : (
+        activeIssue &&
         (isMobile ? (
           <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
             {leftPaneContent}
@@ -519,7 +560,8 @@ export function AssemblyExportPage() {
               {rightPaneContent}
             </ResizablePanel>
           </ResizablePanelGroup>
-        ))}
+        ))
+      )}
     </div>
   );
 }

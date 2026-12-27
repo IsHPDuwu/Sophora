@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, FileBox, FolderArchive, Plus, Sparkles, Trash2, Type } from "lucide-react";
 import { toast } from "sonner";
 import { apiClient, extractErrorMessage, uploadToPresignedUrl } from "@/lib/api";
-import { ASSET_CATEGORY_LABELS, formatBytes, formatDateTime } from "@/lib/utils";
+import { ASSET_CATEGORY_LABELS, formatBytes, formatDateTime, openSafeUrl } from "@/lib/utils";
 import { useActiveRoles, useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -36,6 +36,7 @@ export function AssetsHubPage() {
 
   const assetsQuery = useQuery({
     queryKey: ["assets", activePublicationId, categoryFilter],
+    enabled: Boolean(activePublicationId),
     queryFn: async () => {
       const { data, error } = await apiClient.GET("/api/v1/assets", {
         params: { query: categoryFilter ? { category: categoryFilter } : {} },
@@ -83,8 +84,11 @@ export function AssetsHubPage() {
     onSuccess: () => {
       toast.success("视觉资产已直传归档至永久存储桶");
       setUploadOpen(false);
+      setCategory("indesign_template");
       setName("");
       setDescription("");
+      setVersionTag("v1.0");
+      setIsGlobal(false);
       setFile(null);
       queryClient.invalidateQueries({ queryKey: ["assets"] });
     },
@@ -113,7 +117,9 @@ export function AssetsHubPage() {
       toast.error(extractErrorMessage(error, "获取下载链接失败"));
       return;
     }
-    window.open(data.download_url, "_blank", "noopener,noreferrer");
+    if (!openSafeUrl(data.download_url)) {
+      toast.error("下载链接无效，请稍后重试");
+    }
   };
 
   const categoryIcon = (cat: string) => {
@@ -199,7 +205,13 @@ export function AssetsHubPage() {
                     size="icon"
                     variant="outline"
                     className="h-8 w-8 text-destructive"
-                    onClick={() => deleteMutation.mutate(asset.id)}
+                    title="删除资产"
+                    aria-label={`删除资产 ${asset.name}`}
+                    onClick={() => {
+                      if (window.confirm(`确定删除视觉资产「${asset.name}」吗？此操作不可撤销。`)) {
+                        deleteMutation.mutate(asset.id);
+                      }
+                    }}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </Button>
@@ -208,7 +220,17 @@ export function AssetsHubPage() {
             </CardContent>
           </Card>
         ))}
-        {(assetsQuery.data ?? []).length === 0 && !assetsQuery.isLoading && (
+        {assetsQuery.isError && (
+          <div className="col-span-full rounded-xl border border-destructive/40 bg-destructive/5 py-10 text-center space-y-2">
+            <div className="text-sm font-medium text-destructive">
+              加载视觉资产列表失败：{extractErrorMessage(assetsQuery.error)}
+            </div>
+            <Button size="sm" variant="outline" onClick={() => assetsQuery.refetch()}>
+              重新加载
+            </Button>
+          </div>
+        )}
+        {(assetsQuery.data ?? []).length === 0 && !assetsQuery.isLoading && !assetsQuery.isError && (
           <div className="col-span-full rounded-xl border border-dashed border-border py-14 text-center space-y-2">
             <FolderArchive className="h-8 w-8 mx-auto text-muted-foreground/60" />
             <div className="text-base font-medium">暂无视觉母版资产</div>
@@ -227,7 +249,19 @@ export function AssetsHubPage() {
       </div>
 
       {/* Upload Dialog */}
-      <Dialog open={uploadOpen} onOpenChange={setUploadOpen}>
+      <Dialog
+        open={uploadOpen}
+        onOpenChange={(open) => {
+          setUploadOpen(open);
+          if (!open) {
+            setName("");
+            setDescription("");
+            setVersionTag("v1.0");
+            setIsGlobal(false);
+            setFile(null);
+          }
+        }}
+      >
         <DialogContent>
           <DialogHeader>
             <DialogTitle>上传公共视觉资产</DialogTitle>
