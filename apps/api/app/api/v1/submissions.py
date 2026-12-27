@@ -631,7 +631,7 @@ async def _load_active_public_invite(
 ) -> SubmissionInvite:
     stmt = select(SubmissionInvite).where(SubmissionInvite.token == token)
     if for_update:
-        stmt = stmt.with_for_update()
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
     invite = (await db.execute(stmt)).scalar_one_or_none()
     if not invite:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="约稿链接无效或已被撤销")
@@ -737,15 +737,17 @@ async def stage_public_docx(
     db: AsyncSession = Depends(get_db),
 ) -> StageDocxResponse:
     invite = await _load_active_public_invite(db, token)
+    invite_token = invite.token
     if invite.submission_id:
         existing_sub = await db.get(Submission, invite.submission_id)
         _ensure_public_upload_allowed(existing_sub)
+    await db.rollback()
 
     raw_bytes = await _read_upload_bounded(file, MAX_DOCX_BYTES, "单个 .docx 文稿文件")
     clean_name = _validate_docx_upload(file.filename, file.content_type, raw_bytes)
 
     storage = get_storage()
-    staged_key = f"staged/{invite.token}/{uuid4().hex}.docx"
+    staged_key = f"staged/{invite_token}/{uuid4().hex}.docx"
     storage.put_bytes(
         bucket=storage.bucket_cache,
         key=staged_key,
@@ -782,6 +784,12 @@ async def public_magic_submit(
     images: list[UploadFile] = File(default=[]),
     db: AsyncSession = Depends(get_db),
 ) -> SubmissionResponse:
+    # Lightweight non-locking pre-check BEFORE reading any uploaded file bytes into RAM
+    preview_invite = await _load_active_public_invite(db, token, for_update=False)
+    if preview_invite.submission_id:
+        _ensure_public_upload_allowed(await db.get(Submission, preview_invite.submission_id))
+    await db.rollback()
+
     clean_title, clean_author, clean_subtitle, clean_contact, clean_notes = (
         _validate_submission_form_fields(title, author_name, subtitle, author_contact, editor_notes)
     )
@@ -865,7 +873,10 @@ async def public_magic_submit(
     if invite.submission_id:
         sub = (
             await db.execute(
-                select(Submission).where(Submission.id == invite.submission_id).with_for_update()
+                select(Submission)
+                .where(Submission.id == invite.submission_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
             )
         ).scalar_one_or_none()
         if not sub:
