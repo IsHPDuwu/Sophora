@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -21,6 +21,8 @@ import {
   formatSlotPageRange,
   getSlotPipelineStage,
   getSpreadModeBadge,
+  openSafeUrl,
+  parseNumberInput,
   SLOT_TYPE_LABELS,
 } from "@/lib/utils";
 import { useActiveRoles, useAppStore } from "@/stores/appStore";
@@ -74,8 +76,10 @@ export function SlotWorkDrawer({
   const [sourceType, setSourceType] = useState<"pdf" | "indd_archive">("pdf");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
 
+  const prevStatusRef = useRef<string | undefined>(slot?.status);
+
   useEffect(() => {
-    if (slot) {
+    if (open && slot) {
       setSectionName(slot.section_name);
       setCoverPos((slot.cover_position as typeof coverPos) || "FULL_SPREAD");
       setStructureMode(
@@ -92,7 +96,19 @@ export function SlotWorkDrawer({
       setSelectedFile(null);
       setTab(initialTab);
     }
-  }, [slot?.id, initialTab]);
+  }, [slot?.id, open, initialTab]);
+
+  // Refresh deliveries immediately when preflight completes and slot exits preflight_running
+  useEffect(() => {
+    if (
+      prevStatusRef.current === "preflight_running" &&
+      slot?.status &&
+      slot.status !== "preflight_running"
+    ) {
+      queryClient.invalidateQueries({ queryKey: ["slot-deliveries", slot.id] });
+    }
+    prevStatusRef.current = slot?.status;
+  }, [slot?.id, slot?.status, queryClient]);
 
   const deliveriesQuery = useQuery({
     queryKey: ["slot-deliveries", slot?.id],
@@ -125,7 +141,7 @@ export function SlotWorkDrawer({
           section_name: sectionName.trim(),
           cover_position: slot.slot_type === "cover" ? coverPos : null,
           delivery_structure_mode: slot.slot_type === "article" ? structureMode : "standard",
-          expected_pages: Number(expectedPages) || 1,
+          expected_pages: parseNumberInput(expectedPages, 1, { min: 1, max: 200, integer: true }),
           suppress_page_number: slot.slot_type === "cover" ? true : suppressPg,
           include_in_toc: slot.slot_type === "article" ? includeToc : false,
           submission_id: submissionId || null,
@@ -238,7 +254,9 @@ export function SlotWorkDrawer({
       toast.error(extractErrorMessage(error));
       return;
     }
-    window.open(data.download_url, "_blank", "noopener,noreferrer");
+    if (!openSafeUrl(data.download_url)) {
+      toast.error("素材包下载链接无效");
+    }
   };
 
   if (!slot) return null;
@@ -372,7 +390,11 @@ export function SlotWorkDrawer({
                     e.preventDefault();
                     setDragActive(true);
                   }}
-                  onDragLeave={() => setDragActive(false)}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                      setDragActive(false);
+                    }
+                  }}
                   onDrop={(e) => {
                     e.preventDefault();
                     setDragActive(false);
@@ -435,7 +457,18 @@ export function SlotWorkDrawer({
                     <Button
                       size="sm"
                       className="h-8 text-xs"
-                      onClick={() => approveMutation.mutate(!latest.preflight_passed)}
+                      onClick={() => {
+                        const force = !latest.preflight_passed;
+                        if (
+                          force &&
+                          !window.confirm(
+                            "该版本尚未通过沙箱印前体检，确认以主编特权强制签发「可合刊」吗？"
+                          )
+                        ) {
+                          return;
+                        }
+                        approveMutation.mutate(force);
+                      }}
                       disabled={approveMutation.isPending}
                     >
                       <CheckCircle2 className="h-3.5 w-3.5" /> 签发可合刊
@@ -665,7 +698,15 @@ export function SlotWorkDrawer({
                     type="button"
                     variant="ghost"
                     className="text-destructive hover:text-destructive"
-                    onClick={() => deleteSlotMutation.mutate()}
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          `确定删除坑位「${slot.section_name}」及其全部交付版本和批注吗？此操作不可撤销。`
+                        )
+                      ) {
+                        deleteSlotMutation.mutate();
+                      }
+                    }}
                     disabled={deleteSlotMutation.isPending}
                   >
                     <Trash2 className="h-4 w-4" /> 删除此坑位

@@ -30,9 +30,9 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
-import { apiClient, extractErrorMessage } from "@/lib/api";
+import { apiClient, extractErrorMessage, invalidateAuthSession } from "@/lib/api";
 import { useIsMobile } from "@/lib/useIsMobile";
-import { cn, getInitials, ISSUE_STATUS_LABELS, ROLE_LABELS } from "@/lib/utils";
+import { cn, getInitials, ISSUE_STATUS_LABELS, parseNumberInput, ROLE_LABELS } from "@/lib/utils";
 import { useActiveRoles, useAppStore, type ThemePreference } from "@/stores/appStore";
 import { CommandPalette } from "@/components/layout/CommandPalette";
 import { Button } from "@/components/ui/button";
@@ -100,6 +100,21 @@ export function AppShell() {
     setMobileMenuOpen(false);
   }, [location.pathname, location.search]);
 
+  // Close mobile drawer on Escape key
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileMenuOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mobileMenuOpen]);
+
+  const isSuper = Boolean(user?.is_super_admin);
+  const isChief = isSuper || roles.has("chief_editor");
+  const isTextEditor = isChief || roles.has("text_editor");
+  const isVisual = isChief || roles.has("designer") || roles.has("proofreader");
+
   // Create Publication modal
   const [createPubOpen, setCreatePubOpen] = useState(false);
   const [pubName, setPubName] = useState("");
@@ -132,20 +147,21 @@ export function AppShell() {
   });
 
   useEffect(() => {
+    if (!issuesQuery.isSuccess) return;
     const list = issuesQuery.data ?? [];
     if (list.length > 0 && (!activeIssueId || !list.some((i) => i.id === activeIssueId))) {
       setActiveIssueId(list[0].id);
     } else if (list.length === 0 && activeIssueId) {
       setActiveIssueId(null);
     }
-  }, [issuesQuery.data, activeIssueId, setActiveIssueId]);
+  }, [issuesQuery.isSuccess, issuesQuery.data, activeIssueId, setActiveIssueId]);
 
   const activeIssue = (issuesQuery.data ?? []).find((i) => i.id === activeIssueId) ?? null;
 
   // Live lightweight queries for sidebar role todo badges
   const slotsQuery = useQuery({
     queryKey: ["issue-slots", activeIssueId],
-    enabled: Boolean(activePublicationId && activeIssueId),
+    enabled: Boolean(activePublicationId && activeIssueId && isVisual),
     queryFn: async () => {
       const { data, error } = await apiClient.GET("/api/v1/issues/{issue_id}/slots", {
         params: { path: { issue_id: activeIssueId! } },
@@ -157,7 +173,7 @@ export function AppShell() {
 
   const subsQuery = useQuery({
     queryKey: ["submissions", activePublicationId],
-    enabled: Boolean(activePublicationId),
+    enabled: Boolean(activePublicationId && isTextEditor),
     queryFn: async () => {
       const { data, error } = await apiClient.GET("/api/v1/submissions");
       if (error || !data) throw new Error(extractErrorMessage(error));
@@ -188,9 +204,9 @@ export function AppShell() {
           name: pubName.trim(),
           slug: pubSlug.trim().toLowerCase(),
           description: pubDesc.trim() || null,
-          default_width_mm: Number(pubW) || 210,
-          default_height_mm: Number(pubH) || 297,
-          default_bleed_mm: Number(pubBleed) || 3,
+          default_width_mm: parseNumberInput(pubW, 210, { min: 10 }),
+          default_height_mm: parseNumberInput(pubH, 297, { min: 10 }),
+          default_bleed_mm: parseNumberInput(pubBleed, 3, { min: 0 }),
         },
       });
       if (error || !data) throw new Error(extractErrorMessage(error, "创建刊物失败"));
@@ -205,6 +221,9 @@ export function AppShell() {
       setPubName("");
       setPubSlug("");
       setPubDesc("");
+      setPubW("210");
+      setPubH("297");
+      setPubBleed("3");
       queryClient.invalidateQueries();
     },
     onError: (err) => toast.error(extractErrorMessage(err)),
@@ -216,7 +235,7 @@ export function AppShell() {
         body: {
           name: issueName.trim(),
           issue_code: issueCode.trim(),
-          spine_width_mm: Number(spineW) || 0,
+          spine_width_mm: parseNumberInput(spineW, 0, { min: 0 }),
           toc_mode: tocMode,
         },
       });
@@ -229,6 +248,8 @@ export function AppShell() {
       setCreateIssueModalOpen(false);
       setIssueName("");
       setIssueCode("");
+      setSpineW("6.0");
+      setTocMode("auto_render");
       queryClient.invalidateQueries({ queryKey: ["issues"] });
       navigate("/flatplan");
     },
@@ -252,6 +273,7 @@ export function AppShell() {
   });
 
   const handleLogout = async () => {
+    invalidateAuthSession();
     try {
       await apiClient.POST("/api/v1/auth/logout");
     } catch {
@@ -276,11 +298,6 @@ export function AppShell() {
 
   const memberships = user?.memberships ?? [];
   const activePub = memberships.find((m) => m.publication_id === activePublicationId);
-
-  const isSuper = Boolean(user?.is_super_admin);
-  const isChief = isSuper || roles.has("chief_editor");
-  const isTextEditor = isChief || roles.has("text_editor");
-  const isVisual = isChief || roles.has("designer") || roles.has("proofreader");
 
   const activePubRoleSummary = activePub
     ? activePub.roles.map((r) => ROLE_LABELS[r] ?? r).join("·") || (isSuper ? "系统超管" : "成员")
@@ -367,7 +384,7 @@ export function AppShell() {
 
   const approvalPct =
     activeIssue && activeIssue.slot_count > 0
-      ? Math.round((activeIssue.approved_slot_count / activeIssue.slot_count) * 100)
+      ? Math.min(100, Math.max(0, Math.round((activeIssue.approved_slot_count / activeIssue.slot_count) * 100)))
       : 0;
 
   const themeOptions: Array<{
@@ -401,7 +418,7 @@ export function AppShell() {
           side={side}
           align="end"
           sideOffset={8}
-          className="z-50 w-44 rounded-xl border border-border bg-popover p-1.5 shadow-xl"
+          className="z-[60] w-44 rounded-xl border border-border bg-popover p-1.5 shadow-xl"
         >
           <div className="px-2 py-1 text-xs font-semibold text-muted-foreground">外观主题</div>
           {themeOptions.map((opt) => {
@@ -711,6 +728,7 @@ export function AppShell() {
                     variant="ghost"
                     size="icon"
                     className="h-8 w-8"
+                    aria-label="关闭导航菜单"
                     onClick={() => setMobileMenuOpen(false)}
                   >
                     <X className="h-4 w-4" />
@@ -788,6 +806,8 @@ export function AppShell() {
                       variant="ghost"
                       size="icon"
                       className="h-8 w-8"
+                      title="修改密码"
+                      aria-label="修改密码"
                       onClick={() => {
                         setMobileMenuOpen(false);
                         setPwdOpen(true);
@@ -799,6 +819,8 @@ export function AppShell() {
                       variant="ghost"
                       size="icon"
                       className="h-8 w-8 text-destructive"
+                      title="退出登录"
+                      aria-label="退出登录"
                       onClick={handleLogout}
                     >
                       <LogOut className="h-4 w-4" />

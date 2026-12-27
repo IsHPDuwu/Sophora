@@ -36,6 +36,7 @@ import {
   getInitials,
   getSlotPipelineStage,
   getSpreadModeBadge,
+  parseNumberInput,
   SLOT_TYPE_LABELS,
 } from "@/lib/utils";
 import { useActiveRoles, useAppStore } from "@/stores/appStore";
@@ -480,21 +481,39 @@ export function FlatplanConsolePage() {
     },
   });
 
+  // Reset drawer selection when switching issues
+  useEffect(() => {
+    setDrawerSlotId(null);
+  }, [activeIssueId]);
+
   // React to Cmd+K query params (?action=new-slot or ?slotId=...)
   useEffect(() => {
     const action = searchParams.get("action");
     const slotIdParam = searchParams.get("slotId");
     if (action === "new-slot" && activeIssueId) {
-      setAddSlotOpen(true);
-      searchParams.delete("action");
-      setSearchParams(searchParams, { replace: true });
+      if (isChief) {
+        setSlotType("article");
+        setStructureMode("standard");
+        setSectionName("");
+        setExpectedPages("2");
+        setSuppressPg(false);
+        setIncludeToc(true);
+        setSubmissionId("");
+        setDesignerId("");
+        setProfileId("");
+        setAddSlotOpen(true);
+      }
+      const next = new URLSearchParams(searchParams);
+      next.delete("action");
+      setSearchParams(next, { replace: true });
     } else if (slotIdParam) {
       setDrawerSlotId(slotIdParam);
       setDrawerInitialTab("delivery");
-      searchParams.delete("slotId");
-      setSearchParams(searchParams, { replace: true });
+      const next = new URLSearchParams(searchParams);
+      next.delete("slotId");
+      setSearchParams(next, { replace: true });
     }
-  }, [searchParams, activeIssueId, setSearchParams]);
+  }, [searchParams, activeIssueId, isChief, setSearchParams]);
 
   const dash = dashboardQuery.data ?? null;
   const allSlots = useMemo(
@@ -567,7 +586,7 @@ export function FlatplanConsolePage() {
           slot_type: slotType,
           cover_position: slotType === "cover" ? coverPos : null,
           delivery_structure_mode: slotType === "article" ? structureMode : "standard",
-          expected_pages: Number(expectedPages) || 1,
+          expected_pages: parseNumberInput(expectedPages, 1, { min: 1, max: 200, integer: true }),
           suppress_page_number: slotType === "cover" ? true : suppressPg,
           include_in_toc: slotType === "article" ? includeToc : false,
           submission_id: submissionId || null,
@@ -778,7 +797,22 @@ export function FlatplanConsolePage() {
             </button>
           </div>
           {isChief && (
-            <Button size="sm" className="h-8" onClick={() => setAddSlotOpen(true)}>
+            <Button
+              size="sm"
+              className="h-8"
+              onClick={() => {
+                setSlotType("article");
+                setStructureMode("standard");
+                setSectionName("");
+                setExpectedPages("2");
+                setSuppressPg(false);
+                setIncludeToc(true);
+                setSubmissionId("");
+                setDesignerId("");
+                setProfileId("");
+                setAddSlotOpen(true);
+              }}
+            >
               <Plus className="h-4 w-4" /> 新增坑位
             </Button>
           )}
@@ -1074,7 +1108,10 @@ export function FlatplanConsolePage() {
                             onClick={() =>
                               navigate(`/studio?slotId=${cell.slot.id}&page=${cell.relPage}`)
                             }
-                            className="relative aspect-[210/297] bg-white overflow-hidden group cursor-pointer text-left"
+                            className={cn(
+                              "relative aspect-[210/297] overflow-hidden group cursor-pointer text-left",
+                              cell.thumbUrl ? "bg-white" : "bg-secondary/70"
+                            )}
                           >
                             {cell.thumbUrl ? (
                               <img
@@ -1084,7 +1121,7 @@ export function FlatplanConsolePage() {
                                 loading="lazy"
                               />
                             ) : (
-                              <div className="w-full h-full bg-secondary/40 flex flex-col items-center justify-center p-2 text-center">
+                              <div className="w-full h-full flex flex-col items-center justify-center p-2 text-center">
                                 <span className="font-mono text-sm font-bold text-primary">
                                   P{cell.physicalPage}
                                 </span>
@@ -1116,6 +1153,15 @@ export function FlatplanConsolePage() {
                 ))}
               </div>
             </div>
+          </div>
+        ) : dashboardQuery.isError ? (
+          <div className="py-16 text-center space-y-3">
+            <div className="text-sm text-destructive">
+              加载电子落版总控台失败：{extractErrorMessage(dashboardQuery.error)}
+            </div>
+            <Button size="sm" variant="outline" onClick={() => dashboardQuery.refetch()}>
+              重新加载
+            </Button>
           </div>
         ) : (
           <div className="py-16 text-center text-sm text-muted-foreground">正在加载电子落版总控台...</div>

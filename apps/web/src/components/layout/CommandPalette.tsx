@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -38,18 +38,20 @@ export function CommandPalette() {
   const roles = useActiveRoles();
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
-  // Cmd/Ctrl + K global shortcut
+  // Cmd/Ctrl + K global shortcut (registered once)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setCommandPaletteOpen(!commandPaletteOpen);
+        const state = useAppStore.getState();
+        state.setCommandPaletteOpen(!state.commandPaletteOpen);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [commandPaletteOpen, setCommandPaletteOpen]);
+  }, []);
 
   useEffect(() => {
     if (commandPaletteOpen) {
@@ -247,6 +249,13 @@ export function CommandPalette() {
     setSelectedIndex(0);
   }, [query]);
 
+  const activeIndex = filtered.length > 0 ? Math.min(selectedIndex, filtered.length - 1) : 0;
+
+  useEffect(() => {
+    if (!commandPaletteOpen) return;
+    itemRefs.current[activeIndex]?.scrollIntoView({ block: "nearest" });
+  }, [activeIndex, commandPaletteOpen]);
+
   const grouped = useMemo(() => {
     const groups: Array<{ name: string; items: Array<CommandItem & { flatIdx: number }> }> = [];
     const map = new Map<string, Array<CommandItem & { flatIdx: number }>>();
@@ -263,21 +272,22 @@ export function CommandPalette() {
   }, [filtered]);
 
   const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (filtered.length === 0) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       setSelectedIndex((i) => Math.min(filtered.length - 1, i + 1));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setSelectedIndex((i) => Math.max(0, i - 1));
-    } else if (e.key === "Enter" && filtered[selectedIndex]) {
+    } else if (e.key === "Enter" && filtered[activeIndex]) {
       e.preventDefault();
-      filtered[selectedIndex].onSelect();
+      filtered[activeIndex].onSelect();
     }
   };
 
   return (
     <Dialog open={commandPaletteOpen} onOpenChange={setCommandPaletteOpen}>
-      <DialogContent className="max-w-xl p-0 overflow-hidden gap-0">
+      <DialogContent hideCloseButton className="max-w-xl p-0 overflow-hidden gap-0">
         <DialogTitle className="sr-only">全局指令面板</DialogTitle>
         <div className="flex items-center border-b border-border px-4 h-12 gap-2.5">
           <Search className="h-4 w-4 text-muted-foreground shrink-0" />
@@ -309,12 +319,15 @@ export function CommandPalette() {
                   {g.items.map((item) => (
                     <button
                       key={item.id}
+                      ref={(el) => {
+                        itemRefs.current[item.flatIdx] = el;
+                      }}
                       type="button"
                       onMouseEnter={() => setSelectedIndex(item.flatIdx)}
                       onClick={item.onSelect}
                       className={cn(
                         "w-full flex items-center gap-3 rounded-lg px-2.5 py-2 text-left transition-colors cursor-pointer",
-                        selectedIndex === item.flatIdx
+                        activeIndex === item.flatIdx
                           ? "bg-accent text-accent-foreground"
                           : "hover:bg-secondary/60"
                       )}

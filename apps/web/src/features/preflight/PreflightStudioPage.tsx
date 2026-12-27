@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import Editor from "@monaco-editor/react";
+import Editor, { type Monaco } from "@monaco-editor/react";
 import {
   CheckCircle2,
   ClipboardCopy,
@@ -16,9 +16,12 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { apiClient, extractErrorMessage, type Schemas } from "@/lib/api";
-import { cn } from "@/lib/utils";
+import { cn, copyTextToClipboard } from "@/lib/utils";
 import { useIsMobile } from "@/lib/useIsMobile";
-import { registerSandboxPythonCompletions } from "@/features/preflight/registerSandboxCompletions";
+import {
+  disposeSandboxPythonCompletions,
+  registerSandboxPythonCompletions,
+} from "@/features/preflight/registerSandboxCompletions";
 import { useActiveRoles, useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -65,6 +68,28 @@ export function PreflightStudioPage() {
   const [ruleDesc, setRuleDesc] = useState("");
   const [ruleSeverity, setRuleSeverity] = useState<"ERROR" | "WARNING">("ERROR");
   const [dryRunResult, setDryRunResult] = useState<DryRunResult | null>(null);
+  const monacoRef = useRef<Monaco | null>(null);
+
+  // Clean up Monaco completion provider and rule models on unmount
+  useEffect(() => {
+    return () => {
+      const monaco = monacoRef.current;
+      if (!monaco) return;
+      disposeSandboxPythonCompletions(monaco);
+      for (const model of monaco.editor.getModels()) {
+        if (model.uri.toString().startsWith("sophora://preflight/")) {
+          model.dispose();
+        }
+      }
+      monacoRef.current = null;
+    };
+  }, []);
+
+  // Reset editor selection and dry-run result when switching publication
+  useEffect(() => {
+    setSelectedRuleId(null);
+    setDryRunResult(null);
+  }, [activePublicationId]);
 
   // New rule modal
   const [newRuleOpen, setNewRuleOpen] = useState(false);
@@ -83,6 +108,7 @@ export function PreflightStudioPage() {
 
   const rulesQuery = useQuery({
     queryKey: ["preflight-rules", activePublicationId],
+    enabled: Boolean(activePublicationId),
     queryFn: async () => {
       const { data, error } = await apiClient.GET("/api/v1/preflight/rules");
       if (error || !data) throw new Error(extractErrorMessage(error));
@@ -92,6 +118,7 @@ export function PreflightStudioPage() {
 
   const profilesQuery = useQuery({
     queryKey: ["preflight-profiles", activePublicationId],
+    enabled: Boolean(activePublicationId),
     queryFn: async () => {
       const { data, error } = await apiClient.GET("/api/v1/preflight/profiles");
       if (error || !data) throw new Error(extractErrorMessage(error));
@@ -112,12 +139,18 @@ export function PreflightStudioPage() {
       setRuleDesc(selectedRule.description ?? "");
       setRuleSeverity(selectedRule.default_severity === "WARNING" ? "WARNING" : "ERROR");
       setDryRunResult(null);
+    } else {
+      setEditorCode("");
+      setRuleName("");
+      setRuleDesc("");
+      setDryRunResult(null);
     }
   }, [selectedRule?.id]);
 
   const saveRuleMutation = useMutation({
     mutationFn: async () => {
       if (!selectedRule) throw new Error("未选择规则");
+      if (!ruleName.trim()) throw new Error("规则名称不能为空");
       const { data, error } = await apiClient.PATCH("/api/v1/preflight/rules/{rule_id}", {
         params: { path: { rule_id: selectedRule.id } },
         body: {
@@ -233,8 +266,12 @@ export function PreflightStudioPage() {
       selectedRule && selectedRule.target_type === targetType
         ? `${data.prompt_text}\n\n## 参考现有模板源码 (${selectedRule.code})\n\`\`\`python\n${selectedRule.script_code}\n\`\`\`\n`
         : data.prompt_text;
-    await navigator.clipboard.writeText(fullText);
-    toast.success("已复制《沙箱 API 契约与 LLM 编写提示词》到剪贴板，可直接发给外部 AI 生成规则");
+    const ok = await copyTextToClipboard(fullText);
+    if (ok) {
+      toast.success("已复制《沙箱 API 契约与 LLM 编写提示词》到剪贴板，可直接发给外部 AI 生成规则");
+    } else {
+      toast.error("复制到剪贴板失败，请检查浏览器权限");
+    }
   };
 
   const openCreateProfileDialog = () => {
@@ -261,6 +298,9 @@ export function PreflightStudioPage() {
 
   const saveProfileMutation = useMutation({
     mutationFn: async () => {
+      if (!pfName.trim()) {
+        throw new Error("请输入方案名称");
+      }
       const parsedBindings = pfBindings.map((b) => {
         let params: Record<string, unknown> = {};
         if (b.paramsText.trim()) {
@@ -428,7 +468,13 @@ export function PreflightStudioPage() {
                   size="icon"
                   variant="ghost"
                   className="h-8 w-8 text-destructive"
-                  onClick={() => deleteRuleMutation.mutate(selectedRule.id)}
+                  title="删除自定义规则"
+                  aria-label={`删除规则 ${selectedRule.name}`}
+                  onClick={() => {
+                    if (window.confirm(`确定删除自定义规则「${selectedRule.name}」吗？`)) {
+                      deleteRuleMutation.mutate(selectedRule.id);
+                    }
+                  }}
                 >
                   <Trash2 className="h-4 w-4" />
                 </Button>
@@ -462,10 +508,14 @@ export function PreflightStudioPage() {
       <div className="flex-1 min-h-[260px]">
         <Editor
           height="100%"
+          path={`sophora://preflight/${selectedRule.id}.py`}
           defaultLanguage="python"
           theme={resolvedTheme === "dark" ? "vs-dark" : "vs"}
           value={editorCode}
-          beforeMount={registerSandboxPythonCompletions}
+          beforeMount={(monaco) => {
+            monacoRef.current = monaco;
+            registerSandboxPythonCompletions(monaco);
+          }}
           onChange={(val) => setEditorCode(val ?? "")}
           options={{
             readOnly: selectedRule.is_builtin || !isChief,
@@ -741,7 +791,12 @@ export function PreflightStudioPage() {
                             variant="ghost"
                             className="h-8 w-8 text-destructive"
                             title="删除方案"
-                            onClick={() => deleteProfileMutation.mutate(pf.id)}
+                            aria-label={`删除方案 ${pf.name}`}
+                            onClick={() => {
+                              if (window.confirm(`确定删除预检方案「${pf.name}」吗？`)) {
+                                deleteProfileMutation.mutate(pf.id);
+                              }
+                            }}
                           >
                             <Trash2 className="h-4 w-4" />
                           </Button>

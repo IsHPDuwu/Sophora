@@ -48,7 +48,6 @@ export default defineConfig({
           pdfjs: ["pdfjs-dist"],
           konva: ["konva", "react-konva"],
           monaco: ["@monaco-editor/react"],
-          tiptap: ["@tiptap/react", "@tiptap/starter-kit"],
         },
       },
     },
