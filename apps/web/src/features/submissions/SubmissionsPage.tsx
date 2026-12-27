@@ -450,9 +450,14 @@ export function SubmissionsPage() {
           params: { path: { submission_id: subId, version_id: versionId } },
         }
       );
-      if (error || !data || !data.ok) {
+      if (error || !data || !data.ok || !data.synced) {
         toast.warning(
-          `同步在线编辑内容遇到异常：${data?.message || extractErrorMessage(error)}`
+          `同步在线编辑内容未确认落盘：${
+            data?.message ||
+            (data?.ok && !data.synced
+              ? "等待落盘超时，请稍候或在文档中按 Ctrl+S 保存后重试"
+              : extractErrorMessage(error))
+          }`
         );
         return false;
       }

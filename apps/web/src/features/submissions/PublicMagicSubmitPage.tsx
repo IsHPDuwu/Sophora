@@ -54,8 +54,12 @@ interface LocalImageItem {
 }
 
 const MIN_RECOMMENDED_EDGE_PX = 1200;
-const MAX_IMAGE_BYTES = 50 * 1024 * 1024;
-const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|tiff?|avif)$/i;
+const MAX_IMAGE_BYTES = 30 * 1024 * 1024;
+const MAX_IMAGES_COUNT = 50;
+const MAX_IMAGES_TOTAL_BYTES = 200 * 1024 * 1024;
+const SVG_EXT_RE = /\.svgz?$/i;
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|tiff?|heic|heif|avif)$/i;
+const IMAGE_INPUT_ACCEPT = ".jpg,.jpeg,.png,.webp,.tif,.tiff,.bmp,.gif,.heic,.heif,.avif";
 
 function readImageDimensions(url: string): Promise<{ width: number; height: number }> {
   return new Promise((resolve, reject) => {
@@ -287,10 +291,14 @@ export function PublicMagicSubmitPage() {
                 params: { path: { token } },
               }
             );
-            if (!error && data?.ok) {
+            if (!error && data?.ok && data.synced) {
               syncedOk = true;
             } else {
-              failDetail = data?.message || extractErrorMessage(error, "强制保存失败");
+              failDetail =
+                data?.message ||
+                (data?.ok && !data.synced
+                  ? "强制保存尚未完成落盘（等待超时），请稍候或在文档中按 Ctrl+S 后重试"
+                  : extractErrorMessage(error, "强制保存失败"));
             }
           } catch (err) {
             failDetail = extractErrorMessage(err, "强制保存请求异常");
@@ -461,19 +469,61 @@ export function PublicMagicSubmitPage() {
   const handleAddImages = (files: FileList | File[] | null | undefined) => {
     if (!files || files.length === 0 || !canUploadLocalDocx || isActionBusy) return;
     const incoming = Array.from(files);
-    const validFormatImages = incoming.filter(
+
+    const isSvgFile = (f: File) =>
+      f.type.toLowerCase().includes("svg") || SVG_EXT_RE.test(f.name);
+    const hasSvg = incoming.some(isSvgFile);
+    if (hasSvg) {
+      toast.warning("不支持上传 SVG 矢量图，请改传 PNG/JPG/TIFF/WebP 等位图原图");
+    }
+
+    const nonSvgIncoming = incoming.filter((f) => !isSvgFile(f));
+    const validFormatImages = nonSvgIncoming.filter(
       (f) => f.type.startsWith("image/") || IMAGE_EXT_RE.test(f.name)
     );
-    if (validFormatImages.length < incoming.length) {
-      toast.warning("已自动忽略非图片格式文件，配图区仅支持图片文件");
+    if (validFormatImages.length < nonSvgIncoming.length) {
+      toast.warning("已自动忽略非图片格式文件，配图区仅支持常见位图格式");
     }
-    const validImages = validFormatImages.filter((f) => f.size > 0 && f.size <= MAX_IMAGE_BYTES);
-    if (validImages.length < validFormatImages.length) {
-      toast.warning("已忽略空文件或超过 50MB 的图片文件");
-    }
-    if (validImages.length === 0) return;
 
-    const newItems: LocalImageItem[] = validImages.map((file) => {
+    const validSizedImages = validFormatImages.filter(
+      (f) => f.size > 0 && f.size <= MAX_IMAGE_BYTES
+    );
+    if (validSizedImages.length < validFormatImages.length) {
+      toast.warning("已忽略空文件或超过 30MB 的单张图片");
+    }
+
+    const currentItems = galleryImagesRef.current;
+    let totalBytes = currentItems.reduce((sum, item) => sum + item.file.size, 0);
+    let skippedByCount = 0;
+    let skippedByTotalSize = 0;
+    const acceptedFiles: File[] = [];
+
+    for (const file of validSizedImages) {
+      if (currentItems.length + acceptedFiles.length >= MAX_IMAGES_COUNT) {
+        skippedByCount += 1;
+        continue;
+      }
+      if (totalBytes + file.size > MAX_IMAGES_TOTAL_BYTES) {
+        skippedByTotalSize += 1;
+        continue;
+      }
+      acceptedFiles.push(file);
+      totalBytes += file.size;
+    }
+
+    if (skippedByCount > 0) {
+      toast.warning(`单次提交最多附带 ${MAX_IMAGES_COUNT} 张配图，超出部分已自动忽略`);
+    }
+    if (skippedByTotalSize > 0) {
+      toast.warning("单次提交配图总大小不可超过 200MB，超出部分已自动忽略");
+    }
+
+    if (imageInputRef.current) {
+      imageInputRef.current.value = "";
+    }
+    if (acceptedFiles.length === 0) return;
+
+    const newItems: LocalImageItem[] = acceptedFiles.map((file) => {
       const objectUrl = URL.createObjectURL(file);
       activeUrlsRef.current.add(objectUrl);
       return {
@@ -505,10 +555,6 @@ export function PublicMagicSubmitPage() {
           );
         });
     });
-
-    if (imageInputRef.current) {
-      imageInputRef.current.value = "";
-    }
   };
 
   const handleRemoveImage = (id: string) => {
@@ -1610,7 +1656,7 @@ export function PublicMagicSubmitPage() {
                         ref={imageInputRef}
                         type="file"
                         multiple
-                        accept="image/*"
+                        accept={IMAGE_INPUT_ACCEPT}
                         className="hidden"
                         onChange={(e) => handleAddImages(e.target.files)}
                       />
