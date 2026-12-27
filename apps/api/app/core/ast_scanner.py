@@ -7,6 +7,7 @@ import string
 from dataclasses import dataclass
 
 MAX_SCRIPT_LENGTH = 65_536
+_MAX_FORMAT_NESTING_DEPTH = 4
 
 ALLOWED_IMPORTS = frozenset(
     {"re", "math", "datetime", "json", "statistics", "collections", "itertools"}
@@ -50,7 +51,9 @@ FORBIDDEN_NAMES = FORBIDDEN_CALLS | frozenset(
     }
 )
 
-# Frame / generator / coroutine / traceback / code introspection and stdlib leaked submodules
+# Frame / generator / coroutine / traceback / code introspection, format_map,
+# and transitive stdlib module attributes exposed on ALLOWED_IMPORTS.
+# Note: all underscore-prefixed attributes (`attr.startswith("_")`) are also blocked.
 FORBIDDEN_ATTRS = frozenset(
     {
         # Frame & traceback & generator/coroutine escapes
@@ -82,10 +85,12 @@ FORBIDDEN_ATTRS = frozenset(
         "im_func",
         "im_self",
         "im_class",
+        # Format-string reflection helper (blocked even if aliased without calling)
+        "format_map",
         # Transitive module attributes exposed on Python 3.12 allowed stdlib modules
-        # (e.g. statistics.sys, collections._sys, re.enum.sys, json.codecs.builtins)
+        # (e.g. statistics.sys, statistics.random._os, statistics.numbers, collections.abc,
+        #  re.enum.sys, re.sre_compile, json.codecs.builtins)
         "sys",
-        "_sys",
         "os",
         "builtins",
         "codecs",
@@ -94,12 +99,11 @@ FORBIDDEN_ATTRS = frozenset(
         "copyreg",
         "importlib",
         "modules",
-        "_constants",
-        "_parser",
-        "_casefix",
-        "_compiler",
-        "_sre",
-        "_collections_abc",
+        "random",
+        "numbers",
+        "abc",
+        "sre_compile",
+        "sre_parse",
         "scanner",
         "decoder",
         "encoder",
@@ -133,6 +137,9 @@ FORBIDDEN_IMPORT_TARGETS = frozenset(
         "encoder",
         "random",
         "numbers",
+        "abc",
+        "sre_compile",
+        "sre_parse",
     }
 )
 
@@ -155,12 +162,22 @@ FORBIDDEN_DUNDER_DEF_NAMES = frozenset(
 _FORMATTER = string.Formatter()
 
 
-def _check_format_literal(fmt_str: str) -> str | None:
-    """Reject str.format() literals using attribute (.) or subscript ([) traversal in field names."""
+def _is_forbidden_attr(attr: str) -> bool:
+    return attr.startswith("_") or attr in FORBIDDEN_ATTRS
+
+
+def _check_format_literal(fmt_str: str, depth: int = 0) -> str | None:
+    """Recursively reject str.format() literals using attribute (.) or subscript ([) traversal."""
+    if depth > _MAX_FORMAT_NESTING_DEPTH:
+        return "format 模板嵌套层级过深，请改用 f-string"
     try:
-        for _literal, field_name, _spec, _conv in _FORMATTER.parse(fmt_str):
+        for _literal, field_name, spec, _conv in _FORMATTER.parse(fmt_str):
             if field_name and ("." in field_name or "[" in field_name):
                 return f"禁止在 format 模板字段 '{field_name}' 中进行属性或下标反射访问"
+            if spec and ("{" in spec or "}" in spec):
+                nested_err = _check_format_literal(spec, depth=depth + 1)
+                if nested_err:
+                    return nested_err
     except ValueError as exc:
         return f"format 模板语法无效：{exc}"
     return None
@@ -203,7 +220,9 @@ def scan_preflight_script(script_code: str) -> ASTScanResult:
     has_validate_fn = False
     for stmt in tree.body:
         if isinstance(stmt, ast.AsyncFunctionDef) and stmt.name == "validate":
-            errors.append("入口函数 validate 不能声明为 async def，请使用普通同步函数 def validate(target, context)")
+            errors.append(
+                "入口函数 validate 不能声明为 async def，请使用普通同步函数 def validate(target, context)"
+            )
         elif isinstance(stmt, ast.FunctionDef) and stmt.name == "validate":
             has_validate_fn = True
             pos_args = list(stmt.args.posonlyargs) + list(stmt.args.args)
@@ -212,6 +231,26 @@ def scan_preflight_script(script_code: str) -> ASTScanResult:
             required_kwonly = sum(1 for d in stmt.args.kw_defaults if d is None)
             if (total_pos < 2 and not stmt.args.vararg) or required_pos > 2 or required_kwonly > 0:
                 errors.append("validate 函数必须可接收两个位置参数：def validate(target, context)")
+
+    # First pass: validate direct `"...".format(...)` calls and whitelist only safe `.format` nodes
+    # so aliasing `fn = "{0.__class__}".format` or `fn = str.format` is blocked.
+    safe_format_attr_nodes: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr == "format":
+                if (
+                    isinstance(node.func.value, ast.Constant)
+                    and isinstance(node.func.value.value, str)
+                ):
+                    fmt_err = _check_format_literal(node.func.value.value)
+                    if fmt_err:
+                        errors.append(f"第 {node.lineno} 行：{fmt_err}")
+                    else:
+                        safe_format_attr_nodes.add(id(node.func))
+                else:
+                    errors.append(
+                        f"第 {node.lineno} 行：禁止对非常量字符串调用 '.format()'，请改用 f-string"
+                    )
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -233,7 +272,9 @@ def scan_preflight_script(script_code: str) -> ASTScanResult:
             else:
                 for alias in node.names:
                     if alias.name == "*":
-                        errors.append(f"第 {node.lineno} 行：禁止使用通配符导入 'from {node.module} import *'")
+                        errors.append(
+                            f"第 {node.lineno} 行：禁止使用通配符导入 'from {node.module} import *'"
+                        )
                     elif alias.name.startswith("_") or alias.name in FORBIDDEN_IMPORT_TARGETS:
                         errors.append(
                             f"第 {node.lineno} 行：禁止从 '{node.module}' 导入受限符号 '{alias.name}'"
@@ -254,26 +295,26 @@ def scan_preflight_script(script_code: str) -> ASTScanResult:
                     errors.append(f"第 {node.lineno} 行：禁止调用危险内置函数 '{node.func.id}()'")
                 elif node.func.id == "type" and (len(node.args) != 1 or node.keywords):
                     errors.append(f"第 {node.lineno} 行：禁止使用多参数 type() 动态构造类型")
-            elif isinstance(node.func, ast.Attribute):
-                attr = node.func.attr
-                if attr == "format_map":
-                    errors.append(f"第 {node.lineno} 行：禁止调用 'format_map()'，请改用 f-string")
-                elif attr == "format":
-                    if (
-                        isinstance(node.func.value, ast.Constant)
-                        and isinstance(node.func.value.value, str)
-                    ):
-                        fmt_err = _check_format_literal(node.func.value.value)
-                        if fmt_err:
-                            errors.append(f"第 {node.lineno} 行：{fmt_err}")
-                    else:
-                        errors.append(
-                            f"第 {node.lineno} 行：禁止对非常量字符串调用 '.format()'，请改用 f-string"
-                        )
 
         elif isinstance(node, ast.Attribute):
-            if node.attr.startswith("__") or node.attr in FORBIDDEN_ATTRS:
-                errors.append(f"第 {node.lineno} 行：禁止访问敏感或反射属性 '{node.attr}'")
+            if _is_forbidden_attr(node.attr):
+                errors.append(f"第 {node.lineno} 行：禁止访问敏感、私有或反射属性 '{node.attr}'")
+            elif node.attr == "format" and id(node) not in safe_format_attr_nodes:
+                errors.append(
+                    f"第 {node.lineno} 行：禁止引用或非字面量调用 '.format'，请改用 f-string"
+                )
+
+        elif isinstance(node, ast.MatchClass):
+            for attr in node.kwd_attrs:
+                if _is_forbidden_attr(attr):
+                    errors.append(
+                        f"第 {node.lineno} 行：禁止在 match/case 模式匹配中访问敏感或私有属性 '{attr}'"
+                    )
+
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            for ident in node.names:
+                if ident in FORBIDDEN_NAMES:
+                    errors.append(f"第 {node.lineno} 行：禁止声明受限标识符 '{ident}'")
 
         elif isinstance(node, ast.Name):
             if node.id in FORBIDDEN_NAMES:
