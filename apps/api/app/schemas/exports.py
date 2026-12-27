@@ -4,13 +4,21 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class ExportTriggerRequest(BaseModel):
     version_label: str = Field(..., min_length=1, max_length=64)
     force_include_unapproved: bool = False
     inject_running_headers: bool = True
+
+    @field_validator("version_label")
+    @classmethod
+    def _strip_label(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("导出版本标签不能为空白")
+        return cleaned
 
 
 class ExportTaskTriggerResponse(BaseModel):

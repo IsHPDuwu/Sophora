@@ -113,7 +113,13 @@ class S3StorageService:
             logger.warning("Failed to set read policy on %s: %s", self.bucket_cache, exc)
 
         # Try setting bucket CORS if supported (MinIO also respects MINIO_API_CORS_ALLOW_ORIGIN)
-        cors_origins = list(dict.fromkeys([*self.settings.cors_origin_list, self.settings.app_url]))
+        cors_origins = [
+            origin
+            for origin in dict.fromkeys(
+                [*self.settings.cors_origin_list, self.settings.app_url.rstrip("/")]
+            )
+            if origin and origin != "*"
+        ]
         cors_config = {
             "CORSRules": [
                 {
@@ -149,7 +155,11 @@ class S3StorageService:
 
     def get_bytes(self, bucket: str, key: str) -> bytes:
         resp = self.client.get_object(Bucket=bucket, Key=key)
-        return resp["Body"].read()
+        body = resp["Body"]
+        try:
+            return body.read()
+        finally:
+            body.close()
 
     def download_to_file(self, bucket: str, key: str, local_path: str) -> None:
         self.client.download_file(bucket, key, local_path)
@@ -194,8 +204,10 @@ class S3StorageService:
     def delete_object(self, bucket: str, key: str) -> None:
         try:
             self.client.delete_object(Bucket=bucket, Key=key)
-        except ClientError:
-            pass
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code", "")
+            if code not in {"NoSuchKey", "404"}:
+                logger.warning("Failed to delete S3 object %s/%s: %s", bucket, key, exc)
 
     def presign_put(
         self,
@@ -225,16 +237,26 @@ class S3StorageService:
     ) -> str:
         params: dict[str, Any] = {"Bucket": bucket, "Key": key}
         if download_filename:
+            # Strip directory components and header control characters to prevent CRLF/header injection
+            clean_name = re.sub(
+                r"[\r\n\x00-\x1f\x7f]+",
+                "",
+                download_filename.replace("\\", "/").rsplit("/", 1)[-1],
+            ).strip()
+            if not clean_name:
+                clean_name = "download"
             ascii_fallback = (
-                re.sub(r"[^\x20-\x7e]+", "_", download_filename)
+                re.sub(r"[^\x20-\x7e]+", "_", clean_name)
                 .replace('"', "")
                 .replace("\\", "")
-                .strip("_")
+                .replace(";", "_")
+                .strip("_ ")
             )
             if not ascii_fallback or ascii_fallback.startswith("."):
-                ext = f".{download_filename.rsplit('.', 1)[-1]}" if "." in download_filename else ""
-                ascii_fallback = f"download{ext}"
-            encoded = quote(download_filename, safe="")
+                raw_ext = clean_name.rsplit(".", 1)[-1] if "." in clean_name else ""
+                safe_ext = re.sub(r"[^a-zA-Z0-9]+", "", raw_ext)[:16]
+                ascii_fallback = f"download.{safe_ext}" if safe_ext else "download"
+            encoded = quote(clean_name, safe="")
             disp = "inline" if inline else "attachment"
             params["ResponseContentDisposition"] = (
                 f"{disp}; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded}"
@@ -242,7 +264,7 @@ class S3StorageService:
         elif inline:
             params["ResponseContentDisposition"] = "inline"
         if response_content_type:
-            params["ResponseContentType"] = response_content_type
+            params["ResponseContentType"] = re.sub(r"[\r\n\x00-\x1f\x7f]+", "", response_content_type)
         return self.public_client.generate_presigned_url(
             "get_object",
             Params=params,
@@ -251,7 +273,8 @@ class S3StorageService:
 
     def public_cache_url(self, key: str) -> str:
         base = self.settings.s3_public_endpoint.rstrip("/")
-        return f"{base}/{self.bucket_cache}/{key.lstrip('/')}"
+        safe_key = quote(key.lstrip("/"), safe="/")
+        return f"{base}/{self.bucket_cache}/{safe_key}"
 
     def upload_stream(
         self,

@@ -1,16 +1,22 @@
 from __future__ import annotations
 
+import asyncio
+import re
 from uuid import UUID
 
+from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.deps import PublicationContext, get_publication_context, require_pub_roles
 from app.core.storage import get_storage
 from app.models.issues import Issue, IssueSlot, ProofreadAnnotation, SlotDelivery
-from app.models.users import User
+from app.models.preflight import PreflightProfile
+from app.models.submissions import Submission
+from app.models.users import PublicationMember, User
 from app.schemas.common import MessageResponse
 from app.schemas.issues import (
     AnnotationCreateRequest,
@@ -28,17 +34,109 @@ from app.services.issue_service import (
     serialize_delivery,
     serialize_slots,
 )
-from app.services.submission_service import safe_filename
 from app.workers.celery_app import celery_app
 from app.workers.tasks_preflight import run_delivery_preflight
 
 router = APIRouter(tags=["slots"])
+_UPLOAD_CHUNK_SIZE = 1024 * 1024
+
+
+def _safe_key_segment(name: str, fallback: str = "file.bin") -> str:
+    base = name.strip().replace("\\", "/").rsplit("/", 1)[-1]
+    cleaned = re.sub(r"[^\w.\-\u4e00-\u9fff]+", "_", base)
+    cleaned = re.sub(r"\.{2,}", ".", cleaned).strip("._")
+    return cleaned[:160] or fallback
+
+
+def _validate_delivery_source_key(
+    source_file_key: str,
+    issue_code: str,
+    slot_id: UUID,
+    version_num: int,
+) -> None:
+    code = _safe_key_segment(issue_code, fallback="issue")
+    expected_prefix = f"deliveries/{code}/{slot_id}/v{version_num}/raw_"
+    if not source_file_key.startswith(expected_prefix):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="非法的交付对象存储路径，请使用 deliveries/init 返回的 file_key",
+        )
+    tail = source_file_key[len(expected_prefix) :]
+    if (
+        not tail
+        or "/" in tail
+        or "\\" in tail
+        or ".." in tail
+        or any(ord(ch) < 32 for ch in tail)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="交付对象路径包含非法字符",
+        )
+
+
+async def _validate_slot_references(
+    db: AsyncSession,
+    publication_id: UUID,
+    *,
+    submission_id: UUID | None = None,
+    designer_id: UUID | None = None,
+    preflight_profile_id: UUID | None = None,
+) -> None:
+    if submission_id is not None:
+        sub = await db.get(Submission, submission_id)
+        if not sub or sub.publication_id != publication_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="指定稿件不存在或不属于当前刊物工作空间",
+            )
+    if preflight_profile_id is not None:
+        prof = await db.get(PreflightProfile, preflight_profile_id)
+        if not prof or prof.publication_id != publication_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="指定预检方案不存在或不属于当前刊物工作空间",
+            )
+        if prof.target_type != "pdf":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="版面坑位仅支持绑定 PDF 类型的印前预检方案",
+            )
+    if designer_id is not None:
+        designer = await db.get(User, designer_id)
+        if not designer:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="指定责任美编用户不存在"
+            )
+        if not designer.is_super_admin:
+            membership = (
+                await db.execute(
+                    select(PublicationMember).where(
+                        PublicationMember.publication_id == publication_id,
+                        PublicationMember.user_id == designer_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if not membership:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="指定责任美编不是当前刊物工作空间成员",
+                )
 
 
 async def _get_slot_and_issue(
-    db: AsyncSession, slot_id: UUID, pub_id: UUID
+    db: AsyncSession,
+    slot_id: UUID,
+    pub_id: UUID,
+    *,
+    for_update: bool = False,
 ) -> tuple[IssueSlot, Issue]:
-    slot = await db.get(IssueSlot, slot_id)
+    if for_update:
+        slot = (
+            await db.execute(select(IssueSlot).where(IssueSlot.id == slot_id).with_for_update())
+        ).scalar_one_or_none()
+    else:
+        slot = await db.get(IssueSlot, slot_id)
     if not slot:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="坑位不存在")
     issue = await db.get(Issue, slot.issue_id)
@@ -66,6 +164,17 @@ async def update_slot(
 ) -> SlotResponse:
     slot, issue = await _get_slot_and_issue(db, slot_id, ctx.publication.id)
     provided = body.model_fields_set
+
+    await _validate_slot_references(
+        db,
+        ctx.publication.id,
+        submission_id=body.submission_id if "submission_id" in provided else None,
+        designer_id=body.designer_id if "designer_id" in provided else None,
+        preflight_profile_id=(
+            body.preflight_profile_id if "preflight_profile_id" in provided else None
+        ),
+    )
+
     nullable_fields = {"cover_position", "submission_id", "designer_id", "preflight_profile_id"}
     for field in (
         "section_name",
@@ -87,13 +196,20 @@ async def update_slot(
             setattr(slot, field, val)
     if slot.slot_type != "article":
         slot.delivery_structure_mode = "standard"
-    if slot.slot_type == "cover":
+    if slot.slot_type != "cover":
+        slot.cover_position = None
+    else:
         slot.count_page_number = False
         slot.suppress_page_number = True
         slot.include_in_toc = False
     if slot.status == "empty" and (slot.designer_id or slot.submission_id):
         slot.status = "assigned"
-    elif slot.status == "assigned" and not slot.designer_id and not slot.submission_id and not slot.current_delivery_id:
+    elif (
+        slot.status == "assigned"
+        and not slot.designer_id
+        and not slot.submission_id
+        and not slot.current_delivery_id
+    ):
         slot.status = "empty"
 
     await recompute_issue_page_numbers(db, issue.id)
@@ -152,8 +268,8 @@ async def init_delivery_upload(
         )
     ).scalar_one()
     next_v = int(max_v) + 1
-    fname = safe_filename(body.filename)
-    code = safe_filename(issue.issue_code)
+    fname = _safe_key_segment(body.filename, fallback="layout.pdf")
+    code = _safe_key_segment(issue.issue_code, fallback="issue")
     file_key = f"deliveries/{code}/{slot.id}/v{next_v}/raw_{fname}"
 
     storage = get_storage()
@@ -179,18 +295,39 @@ async def _finalize_delivery_record(
     source_file_key: str,
     uploader_id: UUID,
 ) -> SlotDeliveryResponse:
+    existing_ver = (
+        await db.execute(
+            select(SlotDelivery).where(
+                SlotDelivery.slot_id == slot.id,
+                SlotDelivery.version_num == version_num,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing_ver is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"该坑位交付版本 v{version_num} 已存在，请重新初始化上传",
+        )
+
     storage = get_storage()
-    code = safe_filename(issue.issue_code)
+    code = _safe_key_segment(issue.issue_code, fallback="issue")
     normalized_key: str | None = None
 
     if source_type == "pdf":
         normalized_key = f"deliveries/{code}/{slot.id}/v{version_num}/normalized.pdf"
-        storage.copy_object(
-            storage.bucket_drafts,
-            source_file_key,
-            storage.bucket_drafts,
-            normalized_key,
-        )
+        try:
+            await asyncio.to_thread(
+                storage.copy_object,
+                storage.bucket_drafts,
+                source_file_key,
+                storage.bucket_drafts,
+                normalized_key,
+            )
+        except ClientError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="对象存储归档交付文件失败，请稍后重试",
+            ) from exc
 
     delivery = SlotDelivery(
         slot_id=slot.id,
@@ -216,7 +353,11 @@ async def _finalize_delivery_record(
         # Route .indd archive to optional Windows InDesign worker queue
         celery_app.send_task(
             "sophora.indesign.convert",
-            args=[str(delivery.id), source_file_key, f"deliveries/{code}/{slot.id}/v{version_num}/normalized.pdf"],
+            args=[
+                str(delivery.id),
+                source_file_key,
+                f"deliveries/{code}/{slot.id}/v{version_num}/normalized.pdf",
+            ],
             queue="queue_indesign",
         )
 
@@ -230,13 +371,31 @@ async def complete_delivery_upload(
     ctx: PublicationContext = Depends(require_pub_roles("chief_editor", "designer")),
     db: AsyncSession = Depends(get_db),
 ) -> SlotDeliveryResponse:
-    slot, issue = await _get_slot_and_issue(db, slot_id, ctx.publication.id)
+    slot, issue = await _get_slot_and_issue(db, slot_id, ctx.publication.id, for_update=True)
+    _validate_delivery_source_key(
+        body.source_file_key,
+        issue.issue_code,
+        slot.id,
+        body.version_num,
+    )
+
     storage = get_storage()
-    if not storage.object_exists(storage.bucket_drafts, body.source_file_key):
+    try:
+        head = await asyncio.to_thread(
+            storage.head_object, storage.bucket_drafts, body.source_file_key
+        )
+    except ClientError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="未检测到已上传的对象文件，请先完成直传后再提交确认",
+        ) from exc
+
+    if int(head.get("ContentLength", 0)) <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="上传的对象文件为空，请重新上传",
         )
+
     return await _finalize_delivery_record(
         db=db,
         slot=slot,
@@ -258,7 +417,31 @@ async def direct_upload_delivery(
 ) -> SlotDeliveryResponse:
     if source_type not in {"pdf", "indd_archive"}:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不支持的交付类型")
-    slot, issue = await _get_slot_and_issue(db, slot_id, ctx.publication.id)
+
+    max_bytes = get_settings().max_direct_upload_bytes
+    chunks: list[bytes] = []
+    total_size = 0
+    while True:
+        chunk = await file.read(_UPLOAD_CHUNK_SIZE)
+        if not chunk:
+            break
+        total_size += len(chunk)
+        if total_size > max_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail=f"文件体积超过单次中转上传上限（{max_bytes // (1024 * 1024)}MB），请改用前端直传模式",
+            )
+        chunks.append(chunk)
+    raw_bytes = b"".join(chunks)
+    if not raw_bytes:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="上传文件不能为空")
+    if source_type == "pdf" and b"%PDF-" not in raw_bytes[:1024]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="文件头校验失败：请上传有效的 PDF 印刷文件",
+        )
+
+    slot, issue = await _get_slot_and_issue(db, slot_id, ctx.publication.id, for_update=True)
     max_v = (
         await db.execute(
             select(func.coalesce(func.max(SlotDelivery.version_num), 0)).where(
@@ -267,18 +450,25 @@ async def direct_upload_delivery(
         )
     ).scalar_one()
     next_v = int(max_v) + 1
-    fname = safe_filename(file.filename or "layout.pdf")
-    code = safe_filename(issue.issue_code)
+    fname = _safe_key_segment(file.filename or "layout.pdf", fallback="layout.pdf")
+    code = _safe_key_segment(issue.issue_code, fallback="issue")
     file_key = f"deliveries/{code}/{slot.id}/v{next_v}/raw_{fname}"
 
-    raw_bytes = await file.read()
     storage = get_storage()
-    storage.put_bytes(
-        storage.bucket_drafts,
-        file_key,
-        raw_bytes,
-        file.content_type or "application/pdf",
-    )
+    try:
+        await asyncio.to_thread(
+            storage.put_bytes,
+            storage.bucket_drafts,
+            file_key,
+            raw_bytes,
+            file.content_type or "application/pdf",
+        )
+    except ClientError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="写入对象存储失败，请稍后重试",
+        ) from exc
+
     return await _finalize_delivery_record(
         db=db,
         slot=slot,
@@ -300,6 +490,11 @@ async def rerun_delivery_preflight(
     if not delivery:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="交付版本不存在")
     slot, _issue = await _get_slot_and_issue(db, delivery.slot_id, ctx.publication.id)
+    if delivery.source_type == "indd_archive" and not delivery.normalized_pdf_key:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="该交付为 InDesign 源包，尚未完成 PDF 转换，暂无法执行印前体检",
+        )
     if slot.current_delivery_id == delivery.id:
         slot.status = "preflight_running"
         await db.commit()
@@ -314,9 +509,11 @@ async def approve_slot(
     ctx: PublicationContext = Depends(require_pub_roles("chief_editor")),
     db: AsyncSession = Depends(get_db),
 ) -> SlotResponse:
-    slot, issue = await _get_slot_and_issue(db, slot_id, ctx.publication.id)
+    slot, issue = await _get_slot_and_issue(db, slot_id, ctx.publication.id, for_update=True)
     if not slot.current_delivery_id:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="该坑位尚未上传任何版面交付物")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="该坑位尚未上传任何版面交付物"
+        )
     delivery = await db.get(SlotDelivery, slot.current_delivery_id)
     if not delivery:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="最新交付记录不存在")
@@ -343,16 +540,29 @@ async def approve_slot(
 
     # Archive approved source to sophora-archive per storage spec
     storage = get_storage()
-    code = safe_filename(issue.issue_code)
-    orig_fname = delivery.source_file_key.rsplit("/", 1)[-1].removeprefix("raw_")
+    code = _safe_key_segment(issue.issue_code, fallback="issue")
+    orig_fname = _safe_key_segment(
+        delivery.source_file_key.rsplit("/", 1)[-1].removeprefix("raw_"),
+        fallback="source.pdf",
+    )
     archive_key = f"approved-sources/{code}/{slot.id}/v{delivery.version_num}_{orig_fname}"
-    if storage.object_exists(storage.bucket_drafts, delivery.source_file_key):
-        storage.copy_object(
-            storage.bucket_drafts,
-            delivery.source_file_key,
-            storage.bucket_archive,
-            archive_key,
+    try:
+        exists = await asyncio.to_thread(
+            storage.object_exists, storage.bucket_drafts, delivery.source_file_key
         )
+        if exists:
+            await asyncio.to_thread(
+                storage.copy_object,
+                storage.bucket_drafts,
+                delivery.source_file_key,
+                storage.bucket_archive,
+                archive_key,
+            )
+    except ClientError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="归档已签发源文件至永久存储桶失败，请稍后重试",
+        ) from exc
 
     slot.status = "approved"
     await db.commit()
@@ -454,7 +664,7 @@ async def create_annotation(
         author_id=ctx.user.id,
     )
     db.add(ann)
-    if slot.status == "approved":
+    if slot.current_delivery_id == delivery.id and slot.status == "approved":
         slot.status = "layout_revision"
     await db.commit()
     await db.refresh(ann)
@@ -481,7 +691,13 @@ async def update_annotation_status(
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN, detail="仅美编或主编可将批注标为已修改"
             )
+        if ann.status == "verified" and not ctx.has_any_role("chief_editor", "proofreader"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="已核验销项的批注仅可由校对或主编变更状态",
+            )
         ann.status = "fixed"
+        ann.resolved_by = None
     elif body.status == "verified":
         if not ctx.has_any_role("chief_editor", "proofreader"):
             raise HTTPException(

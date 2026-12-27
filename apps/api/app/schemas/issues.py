@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 IssueStatus = Literal["planning", "in_production", "ready_to_publish", "archived"]
 TocMode = Literal["auto_render", "indd_placeholder"]
@@ -27,23 +27,57 @@ AnnotationStatus = Literal["open", "fixed", "verified"]
 class IssueCreateRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=128)
     issue_code: str = Field(..., min_length=1, max_length=32)
-    page_width_mm: Decimal | None = None
-    page_height_mm: Decimal | None = None
-    bleed_mm: Decimal | None = None
-    spine_width_mm: Decimal = Decimal("0.00")
+    page_width_mm: Decimal | None = Field(
+        default=None, gt=Decimal("0"), le=Decimal("2000.00"), allow_inf_nan=False
+    )
+    page_height_mm: Decimal | None = Field(
+        default=None, gt=Decimal("0"), le=Decimal("2000.00"), allow_inf_nan=False
+    )
+    bleed_mm: Decimal | None = Field(
+        default=None, ge=Decimal("0"), le=Decimal("50.00"), allow_inf_nan=False
+    )
+    spine_width_mm: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0"), le=Decimal("500.00"), allow_inf_nan=False
+    )
     toc_mode: TocMode = "auto_render"
     editorial_board_meta: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("name", "issue_code")
+    @classmethod
+    def _strip_non_empty(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("字段不能为空白")
+        return cleaned
 
 
 class IssueUpdateRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=128)
     status: IssueStatus | None = None
-    page_width_mm: Decimal | None = None
-    page_height_mm: Decimal | None = None
-    bleed_mm: Decimal | None = None
-    spine_width_mm: Decimal | None = None
+    page_width_mm: Decimal | None = Field(
+        default=None, gt=Decimal("0"), le=Decimal("2000.00"), allow_inf_nan=False
+    )
+    page_height_mm: Decimal | None = Field(
+        default=None, gt=Decimal("0"), le=Decimal("2000.00"), allow_inf_nan=False
+    )
+    bleed_mm: Decimal | None = Field(
+        default=None, ge=Decimal("0"), le=Decimal("50.00"), allow_inf_nan=False
+    )
+    spine_width_mm: Decimal | None = Field(
+        default=None, ge=Decimal("0"), le=Decimal("500.00"), allow_inf_nan=False
+    )
     toc_mode: TocMode | None = None
     editorial_board_meta: dict[str, Any] | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _strip_name(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("刊期名称不能为空白")
+        return cleaned
 
 
 class IssueResponse(BaseModel):
@@ -78,7 +112,15 @@ class SlotCreateRequest(BaseModel):
     submission_id: UUID | None = None
     designer_id: UUID | None = None
     preflight_profile_id: UUID | None = None
-    sort_order: int | None = None
+    sort_order: int | None = Field(default=None, ge=0, le=10000)
+
+    @field_validator("section_name")
+    @classmethod
+    def _strip_section_name(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("栏目名称不能为空白")
+        return cleaned
 
 
 class SlotUpdateRequest(BaseModel):
@@ -93,6 +135,16 @@ class SlotUpdateRequest(BaseModel):
     designer_id: UUID | None = None
     preflight_profile_id: UUID | None = None
     status: SlotStatus | None = None
+
+    @field_validator("section_name")
+    @classmethod
+    def _strip_section_name(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("栏目名称不能为空白")
+        return cleaned
 
 
 class FlatplanReorderRequest(BaseModel):
@@ -163,6 +215,22 @@ class DeliveryUploadInitRequest(BaseModel):
     source_type: Literal["pdf", "indd_archive"] = "pdf"
     content_type: str = Field(default="application/pdf", max_length=128)
 
+    @field_validator("filename")
+    @classmethod
+    def _strip_filename(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("文件名不能为空白")
+        return cleaned
+
+    @field_validator("content_type")
+    @classmethod
+    def _sanitize_content_type(cls, v: str) -> str:
+        cleaned = v.strip()
+        if "\r" in cleaned or "\n" in cleaned:
+            raise ValueError("Content-Type 包含非法换行符")
+        return cleaned or "application/octet-stream"
+
 
 class DeliveryUploadInitResponse(BaseModel):
     version_num: int
@@ -173,22 +241,30 @@ class DeliveryUploadInitResponse(BaseModel):
 
 
 class DeliveryCompleteRequest(BaseModel):
-    version_num: int
+    version_num: int = Field(..., ge=1)
     source_type: Literal["pdf", "indd_archive"] = "pdf"
-    source_file_key: str
+    source_file_key: str = Field(..., min_length=1, max_length=255)
 
 
 class AnnotationBBox(BaseModel):
-    x: float = Field(..., ge=0.0, le=1.0)
-    y: float = Field(..., ge=0.0, le=1.0)
-    w: float = Field(..., gt=0.0, le=1.0)
-    h: float = Field(..., gt=0.0, le=1.0)
+    x: float = Field(..., ge=0.0, le=1.0, allow_inf_nan=False)
+    y: float = Field(..., ge=0.0, le=1.0, allow_inf_nan=False)
+    w: float = Field(..., gt=0.0, le=1.0, allow_inf_nan=False)
+    h: float = Field(..., gt=0.0, le=1.0, allow_inf_nan=False)
 
 
 class AnnotationCreateRequest(BaseModel):
-    page_number: int = Field(..., ge=1)
+    page_number: int = Field(..., ge=1, le=5000)
     bbox: AnnotationBBox
-    comment: str = Field(..., min_length=1)
+    comment: str = Field(..., min_length=1, max_length=4000)
+
+    @field_validator("comment")
+    @classmethod
+    def _strip_comment(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("批注内容不能为空白")
+        return cleaned
 
 
 class AnnotationStatusUpdateRequest(BaseModel):

@@ -4,6 +4,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -81,7 +82,13 @@ async def create_publication(
             roles=["chief_editor", "text_editor", "designer", "proofreader"],
         )
     )
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="刊物 Slug 标识已存在"
+        ) from exc
     await db.refresh(pub)
     return PublicationResponse.model_validate(pub)
 
@@ -111,6 +118,7 @@ async def update_publication(
         if body.is_archived is not None:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅系统超管可归档或启封刊物")
 
+    provided = body.model_fields_set
     for field in (
         "name",
         "description",
@@ -119,8 +127,10 @@ async def update_publication(
         "default_bleed_mm",
         "is_archived",
     ):
+        if field not in provided:
+            continue
         val = getattr(body, field)
-        if val is not None:
+        if val is not None or field == "description":
             setattr(pub, field, val)
     await db.commit()
     await db.refresh(pub)
@@ -167,6 +177,15 @@ async def upsert_current_member(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"包含无效角色：{', '.join(sorted(invalid))}",
         )
+    if (
+        body.user_id == ctx.user.id
+        and not ctx.is_super_admin
+        and "chief_editor" not in body.roles
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="不能撤销自己的主编角色，以免失去管理权限",
+        )
     user = await db.get(User, body.user_id)
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标用户不存在")
@@ -191,7 +210,13 @@ async def upsert_current_member(
         )
         db.add(member)
 
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="该成员已在当前刊物工作空间中，请重试"
+        ) from exc
     await db.refresh(member)
     return MemberResponse(
         id=member.id,
@@ -211,6 +236,10 @@ async def remove_current_member(
     ctx: PublicationContext = Depends(require_pub_roles("chief_editor")),
     db: AsyncSession = Depends(get_db),
 ) -> MessageResponse:
+    if user_id == ctx.user.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="不能将自己移出当前刊物工作空间"
+        )
     existing = (
         await db.execute(
             select(PublicationMember).where(

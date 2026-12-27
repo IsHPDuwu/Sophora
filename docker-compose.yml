@@ -37,7 +37,7 @@ services:
     volumes:
       - /srv/sophora-data/redis:/data
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli -a ${REDIS_PASSWORD} ping | grep -q PONG"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"${REDIS_PASSWORD}\" redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -51,7 +51,7 @@ services:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-sophora_minio}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
       MINIO_API_CORS_ALLOW_ORIGIN: ${CORS_ORIGINS:-https://sop.hpdnya.com}
-      MINIO_BROWSER_REDIRECT_URL: https://storage.sop.hpdnya.com
+      MINIO_BROWSER_REDIRECT_URL: ${S3_PUBLIC_ENDPOINT:-https://storage.sop.hpdnya.com}
     ports:
       - "127.0.0.1:19000:9000"
       - "127.0.0.1:19001:9001"
@@ -68,7 +68,7 @@ services:
       JWT_HEADER: Authorization
       JWT_IN_BODY: "true"
       ALLOW_PRIVATE_IP_ADDRESS: "true"
-      ALLOW_META_IP_ADDRESS: "true"
+      ALLOW_META_IP_ADDRESS: "false"
       USE_UNAUTHORIZED_STORAGE: "true"
       WOPI_ENABLED: "false"
       METRICS_ENABLED: "false"

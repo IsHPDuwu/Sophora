@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -22,10 +23,13 @@ class Settings(BaseSettings):
 
     # Auth / JWT
     jwt_secret_key: str = "dev-insecure-secret-change-me"
-    jwt_algorithm: str = "HS256"
+    jwt_algorithm: Literal["HS256", "HS384", "HS512"] = "HS256"
     jwt_access_token_expire_minutes: int = 15
     jwt_refresh_token_expire_days: int = 7
     cookie_secure: bool = True
+
+    # Upload guardrails
+    max_direct_upload_bytes: int = 200 * 1024 * 1024
 
     # Bootstrap Super Admin
     initial_super_admin_user: str = "admin"
@@ -69,7 +73,11 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> list[str]:
-        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+        return [
+            o.strip().rstrip("/")
+            for o in self.cors_origins.split(",")
+            if o.strip() and o.strip() != "*"
+        ]
 
     @property
     def presets_dir(self) -> Path:
