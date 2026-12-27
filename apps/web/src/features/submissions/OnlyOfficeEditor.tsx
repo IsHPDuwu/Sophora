@@ -21,9 +21,14 @@ declare global {
 }
 
 const scriptLoadPromises = new Map<string, Promise<void>>();
+const SCRIPT_LOAD_TIMEOUT_MS = 30_000;
+const SLOW_LOADING_HINT_MS = 15_000;
 
-function loadOnlyOfficeScript(scriptUrl: string): Promise<void> {
-  if (typeof window !== "undefined" && window.DocsAPI?.DocEditor) {
+function loadOnlyOfficeScript(scriptUrl: string, forceReload = false): Promise<void> {
+  if (typeof window === "undefined") {
+    return Promise.reject(new Error("当前环境不支持加载 OnlyOffice 文档服务"));
+  }
+  if (window.DocsAPI?.DocEditor) {
     return Promise.resolve();
   }
   const existing = scriptLoadPromises.get(scriptUrl);
@@ -31,20 +36,45 @@ function loadOnlyOfficeScript(scriptUrl: string): Promise<void> {
 
   const promise = new Promise<void>((resolve, reject) => {
     const script = document.createElement("script");
-    script.src = scriptUrl;
+    let settled = false;
+
+    const cleanup = () => {
+      script.onload = null;
+      script.onerror = null;
+      window.clearTimeout(timeoutId);
+    };
+
+    const fail = (message: string) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      scriptLoadPromises.delete(scriptUrl);
+      script.remove();
+      reject(new Error(message));
+    };
+
+    const timeoutId = window.setTimeout(() => {
+      fail("加载 OnlyOffice Docs 脚本超时，请确认文档服务已启动并可访问");
+    }, SCRIPT_LOAD_TIMEOUT_MS);
+
+    script.src = forceReload
+      ? `${scriptUrl}${scriptUrl.includes("?") ? "&" : "?"}_t=${Date.now()}`
+      : scriptUrl;
     script.async = true;
     script.onload = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      scriptLoadPromises.delete(scriptUrl);
       if (window.DocsAPI?.DocEditor) {
         resolve();
       } else {
-        scriptLoadPromises.delete(scriptUrl);
+        script.remove();
         reject(new Error("OnlyOffice DocsAPI 未初始化，请检查代理路径 /onlyoffice/"));
       }
     };
     script.onerror = () => {
-      scriptLoadPromises.delete(scriptUrl);
-      script.remove();
-      reject(new Error("无法加载 OnlyOffice Docs 脚本，请确认文档服务已启动"));
+      fail("无法加载 OnlyOffice Docs 脚本，请确认文档服务已启动");
     };
     document.head.appendChild(script);
   });
@@ -54,7 +84,8 @@ function loadOnlyOfficeScript(scriptUrl: string): Promise<void> {
 }
 
 function resolveDocumentServerBase(configuredUrl: string): string {
-  const trimmed = configuredUrl.replace(/\/+$/, "");
+  const trimmed = configuredUrl.trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
   if (typeof window !== "undefined") {
     try {
       const parsed = new URL(trimmed, window.location.origin);
@@ -79,8 +110,10 @@ interface OnlyOfficeEditorProps {
   loadingSubtitle?: string;
   fallbackButtonLabel?: string;
   onDirtyChange?: (isDirty: boolean) => void;
+  onDocumentSaved?: () => void;
   onFallbackMsPreview?: () => void;
   onHistoryClose?: () => Promise<unknown> | void;
+  onRetry?: () => Promise<unknown> | void;
 }
 
 export function OnlyOfficeEditor({
@@ -94,8 +127,10 @@ export function OnlyOfficeEditor({
   loadingSubtitle = "支持原生 Word 排版编辑、修订追踪与批注气泡（自动保存并支持 Ctrl+S 实时落盘）",
   fallbackButtonLabel = "切换至 MS 预览",
   onDirtyChange,
+  onDocumentSaved,
   onFallbackMsPreview,
   onHistoryClose,
+  onRetry,
 }: OnlyOfficeEditorProps) {
   const rawId = useId();
   const containerId = `sophora-onlyoffice-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
@@ -104,12 +139,19 @@ export function OnlyOfficeEditor({
   const isDirtyRef = useRef(false);
   const onDirtyRef = useRef(onDirtyChange);
   onDirtyRef.current = onDirtyChange;
+  const onDocumentSavedRef = useRef(onDocumentSaved);
+  onDocumentSavedRef.current = onDocumentSaved;
   const onHistoryCloseRef = useRef(onHistoryClose);
   onHistoryCloseRef.current = onHistoryClose;
+  const onRetryRef = useRef(onRetry);
+  onRetryRef.current = onRetry;
+  const retryTimerRef = useRef<number | null>(null);
+  const hadLoadErrorRef = useRef(false);
 
   const historyEnabled = enableHistory ?? Boolean(submissionId && versionId);
 
   const [loading, setLoading] = useState(true);
+  const [loadingSlow, setLoadingSlow] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
 
@@ -129,18 +171,73 @@ export function OnlyOfficeEditor({
   }, []);
 
   useEffect(() => {
+    return () => {
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleRetry = () => {
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    const beforeJson = latestConfigJsonRef.current;
+    if (onRetryRef.current) {
+      setErrorMsg(null);
+      setLoading(true);
+      setLoadingSlow(false);
+      void Promise.resolve(onRetryRef.current())
+        .then(() => {
+          retryTimerRef.current = window.setTimeout(() => {
+            retryTimerRef.current = null;
+            if (latestConfigJsonRef.current === beforeJson) {
+              setRetryTick((t) => t + 1);
+            }
+          }, 60);
+        })
+        .catch(() => {
+          setRetryTick((t) => t + 1);
+        });
+    } else {
+      setRetryTick((t) => t + 1);
+    }
+  };
+
+  useEffect(() => {
     let cancelled = false;
+    let historyDataReqSeq = 0;
+    let closingHistory = false;
+    let historyCloseTimerId: number | null = null;
+    let slowLoadingTimerId: number | null = null;
+
     isDirtyRef.current = false;
     onDirtyRef.current?.(false);
     setLoading(true);
+    setLoadingSlow(false);
     setErrorMsg(null);
 
     const serverBase = resolveDocumentServerBase(documentServerUrl);
+    if (!serverBase) {
+      setLoading(false);
+      setErrorMsg("未配置 OnlyOffice 文档服务地址");
+      return;
+    }
     const scriptUrl = `${serverBase}/web-apps/apps/api/documents/api.js`;
 
     // Recreate a fresh mount target inside hostRef so DocEditor never clashes with React's DOM node
     const hostEl = hostRef.current;
     if (!hostEl) return;
+    if (editorRef.current) {
+      try {
+        editorRef.current.destroyEditor();
+      } catch {
+        // ignore stale instance cleanup errors
+      }
+      editorRef.current = null;
+    }
     hostEl.innerHTML = "";
     const mountEl = document.createElement("div");
     mountEl.id = containerId;
@@ -148,10 +245,30 @@ export function OnlyOfficeEditor({
     mountEl.style.height = "100%";
     hostEl.appendChild(mountEl);
 
-    loadOnlyOfficeScript(scriptUrl)
+    slowLoadingTimerId = window.setTimeout(() => {
+      if (!cancelled) setLoadingSlow(true);
+    }, SLOW_LOADING_HINT_MS);
+
+    const markReady = () => {
+      if (cancelled) return;
+      if (slowLoadingTimerId !== null) {
+        window.clearTimeout(slowLoadingTimerId);
+        slowLoadingTimerId = null;
+      }
+      setLoading(false);
+      setLoadingSlow(false);
+    };
+
+    loadOnlyOfficeScript(scriptUrl, retryTick > 0 || hadLoadErrorRef.current)
       .then(() => {
+        hadLoadErrorRef.current = false;
         if (cancelled) return;
         const parsedConfig = JSON.parse(configJson) as Record<string, unknown>;
+        const existingEvents =
+          parsedConfig.events && typeof parsedConfig.events === "object"
+            ? (parsedConfig.events as Record<string, unknown>)
+            : {};
+
         const historyEvents: Record<string, unknown> =
           historyEnabled && submissionId && versionId
             ? {
@@ -167,19 +284,24 @@ export function OnlyOfficeEditor({
                     );
                     if (cancelled) return;
                     if (error || !data) {
-                      toast.error(`加载版本历史失败：${extractErrorMessage(error)}`);
+                      const msg = extractErrorMessage(error, "加载版本历史失败");
+                      toast.error(`加载版本历史失败：${msg}`);
+                      editorRef.current?.refreshHistory?.({ error: msg });
                       return;
                     }
                     editorRef.current?.refreshHistory?.(data as unknown as Record<string, unknown>);
                   } catch (err) {
                     if (!cancelled) {
-                      toast.error(`加载版本历史失败：${extractErrorMessage(err)}`);
+                      const msg = extractErrorMessage(err, "加载版本历史失败");
+                      toast.error(`加载版本历史失败：${msg}`);
+                      editorRef.current?.refreshHistory?.({ error: msg });
                     }
                   }
                 },
                 onRequestHistoryData: async (ev: { data?: number | string }) => {
                   const rev = Number(ev?.data);
-                  if (!Number.isFinite(rev) || rev < 1) return;
+                  if (!Number.isInteger(rev) || rev < 1) return;
+                  const reqId = ++historyDataReqSeq;
                   try {
                     const { data, error } = await apiClient.GET(
                       "/api/v1/submissions/{submission_id}/versions/{version_id}/onlyoffice-history/{rev}",
@@ -189,27 +311,36 @@ export function OnlyOfficeEditor({
                         },
                       }
                     );
-                    if (cancelled) return;
+                    if (cancelled || reqId !== historyDataReqSeq) return;
                     if (error || !data) {
-                      toast.error(`加载修订 v${rev} 差异失败：${extractErrorMessage(error)}`);
+                      const msg = extractErrorMessage(error, `加载修订 v${rev} 差异失败`);
+                      toast.error(`加载修订 v${rev} 差异失败：${msg}`);
+                      editorRef.current?.setHistoryData?.({ error: msg, version: rev });
                       return;
                     }
                     editorRef.current?.setHistoryData?.(data as unknown as Record<string, unknown>);
                   } catch (err) {
-                    if (!cancelled) {
-                      toast.error(`加载修订 v${rev} 差异失败：${extractErrorMessage(err)}`);
+                    if (!cancelled && reqId === historyDataReqSeq) {
+                      const msg = extractErrorMessage(err, `加载修订 v${rev} 差异失败`);
+                      toast.error(`加载修订 v${rev} 差异失败：${msg}`);
+                      editorRef.current?.setHistoryData?.({ error: msg, version: rev });
                     }
                   }
                 },
                 onRequestHistoryClose: () => {
-                  if (cancelled) return;
+                  if (cancelled || closingHistory) return;
+                  closingHistory = true;
                   const beforeJson = latestConfigJsonRef.current;
                   if (onHistoryCloseRef.current) {
                     void Promise.resolve(onHistoryCloseRef.current())
                       .then(() => {
-                        if (!cancelled && latestConfigJsonRef.current === beforeJson) {
-                          setRetryTick((t) => t + 1);
-                        }
+                        if (cancelled) return;
+                        historyCloseTimerId = window.setTimeout(() => {
+                          historyCloseTimerId = null;
+                          if (!cancelled && latestConfigJsonRef.current === beforeJson) {
+                            setRetryTick((t) => t + 1);
+                          }
+                        }, 60);
                       })
                       .catch(() => {
                         if (!cancelled) setRetryTick((t) => t + 1);
@@ -226,28 +357,33 @@ export function OnlyOfficeEditor({
           width: "100%",
           height: "100%",
           events: {
-            onAppReady: () => {
-              if (!cancelled) setLoading(false);
-            },
-            onDocumentReady: () => {
-              if (!cancelled) setLoading(false);
-            },
+            ...existingEvents,
+            onAppReady: markReady,
+            onDocumentReady: markReady,
             onDocumentStateChange: (ev: { data?: boolean }) => {
+              if (cancelled) return;
+              const wasDirty = isDirtyRef.current;
               const dirty = Boolean(ev?.data);
               isDirtyRef.current = dirty;
-              if (!cancelled && onDirtyRef.current) {
-                onDirtyRef.current(dirty);
+              onDirtyRef.current?.(dirty);
+              if (wasDirty && !dirty) {
+                onDocumentSavedRef.current?.();
               }
             },
             ...historyEvents,
             onError: (ev: { data?: { errorCode?: number; errorDescription?: string } | string }) => {
               if (cancelled) return;
+              if (slowLoadingTimerId !== null) {
+                window.clearTimeout(slowLoadingTimerId);
+                slowLoadingTimerId = null;
+              }
               const desc =
                 typeof ev?.data === "string"
                   ? ev.data
                   : ev?.data?.errorDescription ||
                     (ev?.data?.errorCode ? `错误码 ${ev.data.errorCode}` : "文档加载失败");
               setLoading(false);
+              setLoadingSlow(false);
               setErrorMsg(`OnlyOffice 编辑器报错：${desc}`);
             },
           },
@@ -259,14 +395,31 @@ export function OnlyOfficeEditor({
         editorRef.current = new window.DocsAPI.DocEditor(containerId, fullConfig);
       })
       .catch((err: unknown) => {
+        hadLoadErrorRef.current = true;
         if (cancelled) return;
+        if (slowLoadingTimerId !== null) {
+          window.clearTimeout(slowLoadingTimerId);
+          slowLoadingTimerId = null;
+        }
         setLoading(false);
+        setLoadingSlow(false);
         setErrorMsg(err instanceof Error ? err.message : "加载 OnlyOffice 文档服务失败");
       });
 
     return () => {
       cancelled = true;
-      isDirtyRef.current = false;
+      if (slowLoadingTimerId !== null) {
+        window.clearTimeout(slowLoadingTimerId);
+        slowLoadingTimerId = null;
+      }
+      if (historyCloseTimerId !== null) {
+        window.clearTimeout(historyCloseTimerId);
+        historyCloseTimerId = null;
+      }
+      if (isDirtyRef.current) {
+        isDirtyRef.current = false;
+        onDirtyRef.current?.(false);
+      }
       if (editorRef.current) {
         try {
           editorRef.current.destroyEditor();
@@ -301,6 +454,23 @@ export function OnlyOfficeEditor({
             <div className="text-sm font-medium text-foreground">{loadingTitle}</div>
             <div className="text-xs text-muted-foreground">{loadingSubtitle}</div>
           </div>
+          {loadingSlow && (
+            <div className="pt-2 space-y-2 max-w-md">
+              <div className="text-xs text-muted-foreground">
+                文档服务启动耗时较长（首次冷启动约需 20～40 秒），您可继续等待，或选择重试 / 切换预览。
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <Button type="button" size="sm" variant="outline" onClick={handleRetry}>
+                  <RefreshCw className="h-3.5 w-3.5" /> 重新连接
+                </Button>
+                {onFallbackMsPreview && (
+                  <Button type="button" size="sm" onClick={onFallbackMsPreview}>
+                    <Eye className="h-3.5 w-3.5" /> {fallbackButtonLabel}
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -316,12 +486,7 @@ export function OnlyOfficeEditor({
             </div>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => setRetryTick((t) => t + 1)}
-            >
+            <Button type="button" size="sm" variant="outline" onClick={handleRetry}>
               <RefreshCw className="h-3.5 w-3.5" /> 重新连接
             </Button>
             {onFallbackMsPreview && (
