@@ -19,6 +19,15 @@ sop.hpdnya.com {
 		reverse_proxy 127.0.0.1:8100
 	}
 
+	handle_path /onlyoffice/* {
+		reverse_proxy 127.0.0.1:8088 {
+			header_up Host {http.request.host}
+			header_up X-Forwarded-Host {http.request.host}/onlyoffice
+			header_up X-Forwarded-Proto https
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+
 	handle {
 		root * /root/project/Sophora/apps/web/dist
 		try_files {path} /index.html

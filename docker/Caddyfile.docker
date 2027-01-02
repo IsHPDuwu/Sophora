@@ -1,0 +1,40 @@
+# Standalone Docker Compose Caddy gateway (used with `docker compose --profile fullstack up -d`)
+# Set APP_DOMAIN, STORAGE_DOMAIN, and ACME_EMAIL in .env
+
+{$APP_DOMAIN:sop.hpdnya.com} {
+	tls {$ACME_EMAIL:admin@example.com}
+	encode zstd gzip
+
+	handle /api/* {
+		reverse_proxy api:8100
+	}
+
+	handle /openapi.json {
+		reverse_proxy api:8100
+	}
+
+	handle_path /onlyoffice/* {
+		reverse_proxy onlyoffice:80 {
+			header_up Host {http.request.host}
+			header_up X-Forwarded-Host {http.request.host}/onlyoffice
+			header_up X-Forwarded-Proto https
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+
+	handle {
+		reverse_proxy web:80
+	}
+}
+
+{$STORAGE_DOMAIN:storage.sop.hpdnya.com} {
+	tls {$ACME_EMAIL:admin@example.com}
+
+	reverse_proxy minio:9000 {
+		header_up Host {http.request.host}
+		transport http {
+			read_timeout 300s
+			write_timeout 300s
+		}
+	}
+}
